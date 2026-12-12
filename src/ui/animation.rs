@@ -82,8 +82,26 @@ impl SizeAnimation {
         if progress >= 1.0 {
             return (self.to.0, self.to.1, true);
         }
-        let width = self.from.0 + (self.to.0 - self.from.0) * progress;
-        let height = self.from.1 + (self.to.1 - self.from.1) * progress;
+        // Page switches only change height. Keep those transitions monotonic.
+        let bounce = self.from.0 != self.to.0;
+        let phase = now.saturating_duration_since(self.start_time).as_secs_f32()
+            / self.duration.as_secs_f32();
+        let axis = |from: f32, to: f32, limit: f32| {
+            let delta = to - from;
+            if !bounce {
+                return from + delta * progress;
+            }
+            // Bound the rebound even for a tall panel closing into the 8px strip.
+            let peak = to + (delta * 0.05).clamp(-limit, limit).max(-to * 0.25);
+            const PEAK_TIME: f32 = 0.68;
+            if phase < PEAK_TIME {
+                from + (peak - from) * smoothstep(phase / PEAK_TIME)
+            } else {
+                peak + (to - peak) * smoothstep((phase - PEAK_TIME) / (1.0 - PEAK_TIME))
+            }
+        };
+        let width = axis(self.from.0, self.to.0, 18.0);
+        let height = axis(self.from.1, self.to.1, 10.0);
         (width, height, false)
     }
 }
@@ -97,28 +115,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn size_changes_follow_one_curve_at_the_requested_speed() {
-        let expanded = (340.0, 162.0);
+    fn opening_and_closing_bounce_then_settle_at_the_configured_duration() {
         let started = Instant::now();
         for resting in [(150.0, 35.0), (64.0, 8.0)] {
-            for (from, to, ms) in [(resting, expanded, 200), (expanded, resting, 850)] {
-                let duration = Duration::from_millis(ms);
-                let animation = SizeAnimation::new(from, to, started, duration);
-                assert_eq!(animation.sample(started), (from.0, from.1, false));
-                let mut previous = 0.0;
-                for frame in 1..ms {
-                    let (width, height, finished) =
-                        animation.sample(started + Duration::from_millis(frame));
-                    let width_progress = (width - from.0) / (to.0 - from.0);
-                    let height_progress = (height - from.1) / (to.1 - from.1);
-                    assert!(width_progress >= previous && width_progress <= 1.0);
-                    assert!((width_progress - height_progress).abs() < 0.0001);
-                    assert!(!finished);
-                    previous = width_progress;
+            for expanded in [(480.0, 162.0), (480.0, 395.0)] {
+                for (from, to, ms) in [(resting, expanded, 200), (expanded, resting, 850)] {
+                    let duration = Duration::from_millis(ms);
+                    let animation = SizeAnimation::new(from, to, started, duration);
+                    assert_eq!(animation.sample(started), (from.0, from.1, false));
+                    let (w, h, done) = animation.sample(started + duration.mul_f32(0.68));
+                    assert!(!done);
+                    assert!((w - to.0) * (to.0 - from.0) > 0.0);
+                    assert!((h - to.1) * (to.1 - from.1) > 0.0);
+                    assert!(w > 0.0 && h > 0.0 && w <= 500.0 && h <= to.1 + 10.0);
+                    assert_eq!(animation.sample(started + duration), (to.0, to.1, true));
                 }
-                let midpoint = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0, false);
-                assert_eq!(animation.sample(started + duration / 2), midpoint);
-                assert_eq!(animation.sample(started + duration), (to.0, to.1, true));
             }
         }
     }
@@ -127,11 +138,11 @@ mod tests {
     fn switching_to_a_shorter_panel_never_shrinks_past_its_height() {
         let started = Instant::now();
         let duration = Duration::from_millis(675);
-        let resize = SizeAnimation::new((340.0, 412.0), (340.0, 162.0), started, duration);
+        let resize = SizeAnimation::new((480.0, 412.0), (480.0, 162.0), started, duration);
         let mut previous = 412.0;
         for ms in 0..=675 {
             let (width, height, _) = resize.sample(started + Duration::from_millis(ms));
-            assert_eq!(width, 340.0);
+            assert_eq!(width, 480.0);
             assert!(height <= previous && height >= 162.0);
             previous = height;
         }

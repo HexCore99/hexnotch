@@ -9,4 +9,5 @@ mod notification_history;
 pub mod notifications;
 pub mod startup;
 mod streams;
+pub mod tray;
 pub mod window;

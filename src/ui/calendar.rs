@@ -89,12 +89,12 @@ fn month_arrow(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(26.0))
+        .size(px(30.0))
         .flex()
         .items_center()
         .justify_center()
         .rounded_md()
-        .text_size(px(20.0))
+        .text_size(px(26.0))
         .child(icon)
         .when(month.is_none(), |arrow| arrow.opacity(0.4))
         .when_some(month, |arrow, month| {

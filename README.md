@@ -9,7 +9,7 @@ wi-notch requires **Windows 11 x64**. It is distributed as a portable, unsigned 
 1. Download the `-windows-x64.exe` asset from the [latest GitHub release](https://github.com/HexCore99/wi-notch/releases/latest).
 2. Run the executable, then hover over the notch. Use the side arrows to switch pages, click the date to open the calendar, or select the gear to open Settings.
 
-On builds with startup support, wi-notch opens when you sign in to Windows by default. You can change this in **Settings → General → Open on startup**. To close a running instance, end `wi-notch.exe` in Task Manager.
+On builds with startup support, wi-notch opens when you sign in to Windows by default. You can change this in **Settings → General → Open on startup**. Click or right-click the wi-notch tray icon to open **Settings** or **Quit**. If the icon is hidden, open the arrow beside the Windows clock.
 
 ## Features
 

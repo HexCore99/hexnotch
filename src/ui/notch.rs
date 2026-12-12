@@ -31,17 +31,20 @@ use crate::windows::media::SessionManager;
 use crate::windows::notifications::{
     Access, Listener, Snapshot, Toast, ToastKey, open_notification, read_artwork, read_icon,
 };
+use crate::windows::tray::{Command as TrayCommand, Tray};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use clipboard::Clipboard;
 use gpui::{prelude::*, *};
 use playback_wave::{PEAK_INTERVAL, ReactiveWave, WaveFrame};
 use pomodoro::{PROMPT_HEIGHT, Pomodoro};
 use semver::Version;
-use shelf::{SHELF_WIDTH, Shelf};
+use shelf::Shelf;
 
 const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const PAGE_ARROW_WIDTH: f32 = 24.0;
-const PAGE_ARROW_HEIGHT: f32 = 26.0;
+const PAGE_ARROW_HEIGHT: f32 = 32.0;
+const HOVER_EXIT_DELAY: Duration = Duration::from_secs(2);
+const PREVIEW_WIDTH: f32 = 340.0;
 const SURFACE_PADDING: f32 = 20.0;
 const UPDATE_BANNER_DURATION: Duration = Duration::from_secs(8);
 pub(super) const PAGE_BODY_WIDTH: f32 = EXPANDED_SIZE.0 - PAGE_ARROW_WIDTH * 2.0;
@@ -96,7 +99,7 @@ pub struct Notch {
     animation: Option<SizeAnimation>,
     closing_panel: Option<ClosingPanel>,
     page_switch: Option<(Instant, PageDirection, Page)>,
-    page_hover_hold: Option<Task<()>>,
+    hover_exit: Option<(Instant, Task<()>)>,
     volume_stretch: f32,
     displays: Vec<Monitor>,
     _placement_watch: Task<()>,
@@ -130,7 +133,7 @@ pub struct Notch {
 impl Notch {
     pub fn surface_size(compact_height: f32, screen: Size<Pixels>) -> Size<Pixels> {
         size(
-            px(SHELF_WIDTH.max(clipboard::WIDTH) + SURFACE_PADDING).min(screen.width),
+            px(EXPANDED_SIZE.0 + SURFACE_PADDING).min(screen.width),
             px(compact_height + TOOLBAR_HEIGHT + MAX_LIST_HEIGHT + PROMPT_HEIGHT)
                 .max(px(compact_height
                     + shelf::MAX_BODY_HEIGHT.max(clipboard::BODY_HEIGHT)
@@ -331,6 +334,30 @@ impl Notch {
             }
         })
         .detach();
+        match Tray::register(window) {
+            Ok((tray, commands)) => {
+                cx.on_app_quit(move |_, _| {
+                    tray.remove();
+                    async {}
+                })
+                .detach();
+                cx.spawn(async move |this, cx| {
+                    while let Ok(command) = commands.recv().await {
+                        if this
+                            .update(cx, |notch, cx| match command {
+                                TrayCommand::Settings => notch.open_settings_page(None, cx),
+                                TrayCommand::Quit => cx.quit(),
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(error) => eprintln!("Could not initialize the tray icon: {error}"),
+        }
         let drop_state = DropState::default();
         drop_state.set_enabled(shelf_visible);
         let mut shelf = Shelf::default();
@@ -371,7 +398,7 @@ impl Notch {
             animation: None,
             closing_panel: None,
             page_switch: None,
-            page_hover_hold: None,
+            hover_exit: None,
             volume_stretch: 0.0,
             displays,
             _placement_watch: placement_watch,
@@ -407,6 +434,25 @@ impl Notch {
         notch.sync_prayer_refresh(cx);
         notch.sync_placement(window, cx);
         notch
+    }
+
+    fn track_hover(&mut self, inside: bool, now: Instant, cx: &mut Context<Self>) {
+        if self.hovered && !inside && matches!(self.mode, Mode::Expanded(_) | Mode::Notifications) {
+            // Wake the renderer even when the mouse stays still. Recheck the pointer
+            // on that frame so a return before the deadline cancels the collapse.
+            let (deadline, _) = self.hover_exit.get_or_insert_with(|| {
+                let wake = cx.spawn(async move |notch, cx| {
+                    cx.background_executor().timer(HOVER_EXIT_DELAY).await;
+                    let _ = notch.update(cx, |_, cx| cx.notify());
+                });
+                (now + HOVER_EXIT_DELAY, wake)
+            });
+            if now < *deadline {
+                return;
+            }
+        }
+        self.hover_exit = None;
+        self.hovered = inside;
     }
 
     fn hover_mode(&self) -> Mode {
@@ -467,8 +513,8 @@ impl Notch {
         if !matches!(mode, Mode::Expanded(_)) && self.closing_panel.is_none() {
             self.page_switch = None;
         }
-        if !matches!(mode, Mode::Expanded(_)) {
-            self.page_hover_hold = None;
+        if !matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
+            self.hover_exit = None;
         }
         if !matches!(mode, Mode::Preview(_)) {
             self.preview_timeout = None;
@@ -662,26 +708,6 @@ impl Notch {
         };
         self.page = Some(page);
         self.page_switch = Some((Instant::now(), direction, previous));
-        // A narrower page can resize out from under the arrow the user just clicked.
-        // Keep the page open until the pointer moves, even outside the new window region.
-        self.page_hover_hold = crate::windows::window::cursor_screen_position().map(|anchor| {
-            cx.spawn(async move |notch, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(50))
-                        .await;
-                    if !crate::windows::window::cursor_screen_position().is_some_and(|cursor| {
-                        cursor.x.abs_diff(anchor.x) <= 3 && cursor.y.abs_diff(anchor.y) <= 3
-                    }) {
-                        break;
-                    }
-                }
-                let _ = notch.update(cx, |notch, cx| {
-                    notch.page_hover_hold = None;
-                    cx.notify();
-                });
-            })
-        });
         self.set_mode(Mode::Expanded(self.page), cx);
     }
 
@@ -712,7 +738,7 @@ impl Notch {
             .items_center()
             .justify_center()
             .rounded_md()
-            .text_size(px(20.0))
+            .text_size(px(26.0))
             .text_color(rgb(0xffffff))
             .opacity(opacity)
             .cursor_pointer()
@@ -1153,8 +1179,7 @@ impl Notch {
             .map(|monitor| monitor.bounds.size)
             .unwrap_or_else(|| window.viewport_size());
         let surface = Self::surface_size(self.compact_size.1, screen);
-        let shelf_width = f32::from(screen.width).min(SHELF_WIDTH);
-        let clipboard_width = f32::from(screen.width).min(clipboard::WIDTH);
+        let page_width = f32::from(screen.width).min(EXPANDED_SIZE.0);
         let update_banner = self.update_banner(now, cx);
         let pomodoro_prompt = self.pomodoro.awaiting_choice();
         let prompt_height = if pomodoro_prompt { PROMPT_HEIGHT } else { 0.0 };
@@ -1182,7 +1207,7 @@ impl Notch {
         }
         let hovered = !self.clipboard.dismissed
             && update_banner.is_none()
-            && (window_hovered || self.page_hover_hold.is_some())
+            && window_hovered
             && resting_size.is_none_or(|(width, height)| {
                 // During a resize, only the centered resting area should open the player.
                 let width = width.min(self.width);
@@ -1191,8 +1216,10 @@ impl Notch {
                 let bounds = Bounds::new(point(inset, px(0.0)), size(px(width), px(height)));
                 crate::windows::window::cursor_in_client_bounds(window, bounds)
             });
-        if self.hovered != hovered {
-            self.hovered = hovered;
+        let was_hovered = self.hovered;
+        self.track_hover(hovered, now, cx);
+        if self.hovered != was_hovered {
+            let hovered = self.hovered;
             match self.mode {
                 Mode::Compact | Mode::Collapsed if hovered => {
                     self.set_mode(self.hover_mode(), cx);
@@ -1241,7 +1268,7 @@ impl Notch {
         let screen_height = f32::from(screen.height);
         let shelf_height = self
             .shelf
-            .body_height(shelf_width)
+            .body_height(page_width)
             .min((screen_height - panel_top).max(0.0));
         let clipboard_height = clipboard::BODY_HEIGHT.min((screen_height - panel_top).max(0.0));
         let volume = self.volume_feedback.frame(now);
@@ -1264,7 +1291,7 @@ impl Notch {
                 self.compact_size.1 + calendar::PANEL_HEIGHT,
             )
         } else if standalone_reminder.is_some() || update_banner.is_some() {
-            (EXPANDED_SIZE.0, PREVIEW_HEIGHT)
+            (PREVIEW_WIDTH, PREVIEW_HEIGHT)
         } else if volume_hud.is_some() {
             VOLUME_HUD_SIZE
         } else {
@@ -1273,30 +1300,25 @@ impl Notch {
                 Mode::Collapsed if pomodoro_prompt => self.compact_size,
                 Mode::Collapsed => COLLAPSED_SIZE,
                 Mode::Expanded(Some(Page::FileShelf)) => {
-                    (shelf_width, self.compact_size.1 + shelf_height)
+                    (page_width, self.compact_size.1 + shelf_height)
                 }
                 Mode::Expanded(Some(Page::Clipboard)) => {
-                    (clipboard_width, self.compact_size.1 + clipboard_height)
+                    (page_width, self.compact_size.1 + clipboard_height)
                 }
-                Mode::Expanded(Some(_)) => EXPANDED_SIZE,
+                Mode::Expanded(Some(_)) => (page_width, EXPANDED_SIZE.1),
                 Mode::Expanded(None) => (EXPANDED_SIZE.0, self.compact_size.1),
                 Mode::Notifications => (
                     EXPANDED_SIZE.0,
                     self.compact_size.1 + toolbar_height + self.notifications.list_height(),
                 ),
-                Mode::Preview(_) => (EXPANDED_SIZE.0, PREVIEW_HEIGHT),
+                Mode::Preview(_) => (PREVIEW_WIDTH, PREVIEW_HEIGHT),
             }
         };
         let target = (
-            if pomodoro_prompt
-                && !matches!(
-                    self.mode,
-                    Mode::Expanded(Some(Page::FileShelf | Page::Clipboard))
-                )
-            {
-                EXPANDED_SIZE.0
+            if pomodoro_prompt {
+                page_width
             } else {
-                target.0
+                target.0.min(page_width)
             },
             (target.1 + prompt_height).min(screen_height),
         );
@@ -1373,9 +1395,14 @@ impl Notch {
         let preview_opacity = (1.0 - preview_shrink_progress / 0.6).max(0.0);
         let clock_opacity = ((preview_shrink_progress - 0.4) / 0.6).clamp(0.0, 1.0);
 
+        let full_width = if standalone_reminder.is_some() {
+            PREVIEW_WIDTH.min(page_width)
+        } else {
+            page_width
+        };
         let expansion = ((self.width - self.compact_size.0)
-            / (EXPANDED_SIZE.0 - self.compact_size.0))
-            .clamp(0.0, 1.0);
+            / (full_width - self.compact_size.0).max(1.0))
+        .clamp(0.0, 1.0);
         let list_height = self
             .notifications
             .list_height()
@@ -1673,7 +1700,7 @@ impl Notch {
                 visible_page == Some(Page::FileShelf) && page_body_visible,
                 |notch| {
                     notch.child(
-                        self.shelf_panel(shelf_width, shelf_height, cx)
+                        self.shelf_panel(page_width, shelf_height, cx)
                             .relative()
                             .left(page_offset)
                             .opacity(content_opacity),
@@ -1684,7 +1711,7 @@ impl Notch {
                 visible_page == Some(Page::Clipboard) && page_body_visible,
                 |notch| {
                     notch.child(
-                        self.clipboard_panel(clipboard_width, clipboard_height, cx)
+                        self.clipboard_panel(page_width, clipboard_height, cx)
                             .relative()
                             .left(page_offset)
                             .opacity(content_opacity),
@@ -1732,7 +1759,7 @@ impl Notch {
                     let dismiss_view = view.clone();
                     notch.child(
                         div()
-                            .w(px(EXPANDED_SIZE.0))
+                            .w(px(page_width))
                             .flex_none()
                             .flex()
                             .flex_col()

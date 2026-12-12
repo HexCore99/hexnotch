@@ -21,7 +21,6 @@ use crate::ui::{
 };
 use crate::windows::clipboard::{self as native, ImageKind, Payload, Watch};
 
-pub(super) const WIDTH: f32 = 480.0;
 pub(super) const BODY_HEIGHT: f32 = 360.0;
 const MAX_ITEMS: usize = 100;
 const MAX_BYTES: usize = 128 * 1024 * 1024;

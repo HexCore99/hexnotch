@@ -1,0 +1,171 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu, HICON,
+    LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW,
+    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_APP, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+};
+use windows::core::w;
+
+use super::window::{cursor_screen_position, window_hwnd};
+
+const CALLBACK: u32 = WM_APP + 41;
+const SETTINGS: usize = 1;
+const QUIT: usize = 2;
+
+pub enum Command {
+    Settings,
+    Quit,
+}
+
+pub struct Tray {
+    hwnd: HWND,
+    icon: HICON,
+    taskbar_created: u32,
+    commands: async_channel::Sender<Command>,
+    menu_open: Cell<bool>,
+}
+
+impl Tray {
+    pub fn register(
+        window: &gpui::Window,
+    ) -> Result<(Rc<Self>, async_channel::Receiver<Command>), Box<dyn std::error::Error>> {
+        let hwnd = window_hwnd(window)?;
+        let (commands, receiver) = async_channel::unbounded();
+        unsafe {
+            let icon = CreateIconFromResourceEx(
+                include_bytes!("../../assets/icons/wi-notch.png"),
+                true,
+                0x30000,
+                0,
+                0,
+                LR_DEFAULTCOLOR,
+            )?;
+            let tray = Rc::new(Self {
+                hwnd,
+                icon,
+                commands,
+                taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+                menu_open: Cell::new(false),
+            });
+            let state = Rc::into_raw(tray.clone());
+            if !SetWindowSubclass(hwnd, Some(window_proc), 1, state as usize).as_bool() {
+                drop(Rc::from_raw(state));
+                return Err("Could not register the tray window handler".into());
+            }
+            tray.add();
+            Ok((tray, receiver))
+        }
+    }
+
+    fn data(&self) -> NOTIFYICONDATAW {
+        NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            ..Default::default()
+        }
+    }
+
+    fn add(&self) {
+        let mut data = self.data();
+        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        data.uCallbackMessage = CALLBACK;
+        data.hIcon = self.icon;
+        for (slot, unit) in data.szTip.iter_mut().zip("wi-notch".encode_utf16()) {
+            *slot = unit;
+        }
+        if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
+            eprintln!("Could not add the wi-notch tray icon");
+        }
+    }
+
+    pub fn remove(&self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data());
+        }
+    }
+
+    fn show_menu(&self) {
+        let Some(point) = cursor_screen_position() else {
+            return;
+        };
+        if self.menu_open.get() {
+            return;
+        }
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            self.menu_open.set(true);
+            let _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("&Settings"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("&Quit"));
+            let _ = SetForegroundWindow(self.hwnd);
+            let selected = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+                point.x,
+                point.y,
+                None,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            self.menu_open.set(false);
+            let command = match selected.0 as usize {
+                SETTINGS => Command::Settings,
+                QUIT => Command::Quit,
+                _ => return,
+            };
+            let _ = self.commands.try_send(command);
+        }
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyIcon(self.icon);
+        }
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    state: usize,
+) -> LRESULT {
+    // TrackPopupMenu pumps messages, so keep the state alive through nested destruction.
+    let ptr = state as *const Tray;
+    let tray = unsafe {
+        Rc::increment_strong_count(ptr);
+        Rc::from_raw(ptr)
+    };
+    match message {
+        CALLBACK if wparam.0 == 1 => {
+            if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) {
+                tray.show_menu();
+            }
+            return LRESULT(0);
+        }
+        WM_NCDESTROY => unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(window_proc), id);
+            tray.remove();
+            tray.commands.close();
+            drop(Rc::from_raw(ptr));
+        },
+        _ if message != 0 && message == tray.taskbar_created => tray.add(),
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}

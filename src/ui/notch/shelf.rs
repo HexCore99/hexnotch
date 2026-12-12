@@ -12,7 +12,6 @@ use super::{ClosingPanel, Mode, Notch, PAGE_ARROW_WIDTH, Page, render_icon_pixel
 use crate::windows::app_icons::read_file_icon;
 use crate::windows::file_drag::{self, DropEvent, DropState, TransferMode};
 
-pub(super) const SHELF_WIDTH: f32 = 460.0;
 const TILE_HEIGHT: f32 = 82.0;
 const GAP: f32 = 6.0;
 const HEADER_AND_FOOTER: f32 = 64.0;
@@ -137,10 +136,11 @@ fn load_file_icon(path: &Path, metadata: &fs::Metadata) -> FileIcon {
 impl Notch {
     pub(super) fn shelf_drop(&mut self, event: DropEvent, window: &Window, cx: &mut Context<Self>) {
         if !matches!(event, DropEvent::Entered) {
-            self.hovered = crate::windows::window::cursor_in_client_bounds(
+            let inside = crate::windows::window::cursor_in_client_bounds(
                 window,
                 self.visible_bounds(window.viewport_size().width),
             );
+            self.track_hover(inside, std::time::Instant::now(), cx);
         }
         match event {
             DropEvent::Entered if self.appearance.read(cx).page_visible(Page::FileShelf) => {
@@ -696,7 +696,7 @@ fn shelf_button(label: &'static str, selected: bool, enabled: bool) -> Stateful<
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_BODY_HEIGHT, SHELF_WIDTH, Shelf, path_is_missing};
+    use super::{MAX_BODY_HEIGHT, Shelf, path_is_missing};
     use gpui::point;
     use std::{collections::HashSet, fs, io, path::PathBuf};
 
@@ -707,15 +707,18 @@ mod tests {
         shelf.add(vec![folder.clone(), PathBuf::from(r"c:\TEST\folder")]);
         assert_eq!(shelf.items.len(), 1);
         assert_eq!(shelf.items[0].path, folder);
-        let empty_row_height = shelf.body_height(SHELF_WIDTH);
+        let empty_row_height = shelf.body_height(crate::notch_geometry::EXPANDED_SIZE.0);
         shelf.add(
             (0..50)
                 .map(|index| PathBuf::from(format!(r"C:\test\{index}.txt")))
                 .collect(),
         );
         assert_eq!(shelf.items.len(), 51);
-        assert!(empty_row_height < shelf.body_height(SHELF_WIDTH));
-        assert_eq!(shelf.body_height(SHELF_WIDTH), MAX_BODY_HEIGHT);
+        assert!(empty_row_height < shelf.body_height(crate::notch_geometry::EXPANDED_SIZE.0));
+        assert_eq!(
+            shelf.body_height(crate::notch_geometry::EXPANDED_SIZE.0),
+            MAX_BODY_HEIGHT
+        );
     }
 
     #[test]

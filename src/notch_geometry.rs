@@ -1,6 +1,6 @@
 use gpui::{Bounds, Pixels, Point, point, px};
 
-pub const EXPANDED_SIZE: (f32, f32) = (340.0, 162.0);
+pub const EXPANDED_SIZE: (f32, f32) = (480.0, 162.0);
 pub const COLLAPSED_SIZE: (f32, f32) = (64.0, 8.0);
 
 pub fn max_top_gap(screen_height: Pixels) -> u32 {
@@ -41,7 +41,7 @@ mod tests {
         );
         assert_eq!(
             notch_origin(screen, px(EXPANDED_SIZE.0), 50),
-            point(px(280.0), px(100.0))
+            point(px(210.0), px(100.0))
         );
     }
 
