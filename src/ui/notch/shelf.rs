@@ -1,3 +1,4 @@
+use crate::ui::button::PressFeedback;
 use std::{
     collections::HashSet,
     fs, io,
@@ -14,9 +15,7 @@ use crate::windows::file_drag::{self, DropEvent, DropState, TransferMode};
 
 const TILE_HEIGHT: f32 = 82.0;
 const GAP: f32 = 6.0;
-const HEADER_AND_FOOTER: f32 = 64.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(750);
-pub(super) const MAX_BODY_HEIGHT: f32 = HEADER_AND_FOOTER + 3.0 * TILE_HEIGHT + 2.0 * GAP;
 
 const MUTED: u32 = 0xb6b4bf;
 const ACCENT: u32 = 0xa6e6e1;
@@ -107,11 +106,6 @@ impl Shelf {
     fn columns(width: f32) -> usize {
         let available = (width - PAGE_ARROW_WIDTH * 2.0).max(1.0);
         ((available + GAP) / (78.0 + GAP)).floor().max(1.0) as usize
-    }
-
-    pub(super) fn body_height(&self, width: f32) -> f32 {
-        let rows = self.items.len().div_ceil(Self::columns(width)).clamp(1, 3);
-        HEADER_AND_FOOTER + rows as f32 * (TILE_HEIGHT + GAP) - GAP
     }
 }
 
@@ -377,6 +371,9 @@ impl Notch {
     }
 
     pub(super) fn shelf_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = self.appearance.read(cx).background;
+        let muted = theme.muted();
+
         let shelf = &self.shelf;
         let body_width = (width - 2.0 * PAGE_ARROW_WIDTH).max(1.0);
         let columns = Shelf::columns(width);
@@ -397,7 +394,7 @@ impl Notch {
                     .min_w_0()
                     .text_size(px(12.0))
                     .truncate()
-                    .child("File Shelf"),
+                    .child(Page::FileShelf.label()),
             )
             .child(
                 div()
@@ -406,7 +403,7 @@ impl Notch {
                     .items_center()
                     .child(
                         shelf_button("Copy", shelf.mode == TransferMode::Copy, !shelf.dragging)
-                            .on_click(cx.listener(|notch, _, _, cx| {
+                            .on_press(cx.listener(|notch, _, _, cx| {
                                 if !notch.shelf.dragging {
                                     notch.shelf.mode = TransferMode::Copy;
                                     cx.notify();
@@ -415,7 +412,7 @@ impl Notch {
                     )
                     .child(
                         shelf_button("Move", shelf.mode == TransferMode::Move, !shelf.dragging)
-                            .on_click(cx.listener(|notch, _, _, cx| {
+                            .on_press(cx.listener(|notch, _, _, cx| {
                                 if !notch.shelf.dragging {
                                     notch.shelf.mode = TransferMode::Move;
                                     cx.notify();
@@ -424,7 +421,7 @@ impl Notch {
                     )
                     .when(count > 0, |toolbar| {
                         toolbar.child(
-                            shelf_button("Select all", selected_count == count, can_drag).on_click(
+                            shelf_button("Select all", selected_count == count, can_drag).on_press(
                                 cx.listener(move |notch, _, _, cx| {
                                     if can_drag {
                                         notch.shelf.select_all();
@@ -436,7 +433,7 @@ impl Notch {
                         )
                     })
                     .child(
-                        shelf_button("Clear", false, count > 0 && !shelf.dragging).on_click(
+                        shelf_button("Clear", false, count > 0 && !shelf.dragging).on_press(
                             cx.listener(|notch, _, _, cx| {
                                 if !notch.shelf.dragging {
                                     notch.shelf.items.clear();
@@ -450,29 +447,29 @@ impl Notch {
             );
 
         let status = if shelf.native.is_none() {
-            "Windows drag and drop is unavailable.".into()
+            Some("Windows drag and drop is unavailable.".into())
         } else if shelf.incoming.is_some() {
-            "Drop to add to the shelf".into()
+            Some("Drop to add to the shelf".into())
         } else if shelf.dragging {
-            "Waiting for the drop to finish…".into()
+            Some("Waiting for the drop to finish…".into())
         } else if let Some(status) = shelf.status {
-            status.into()
+            Some(status.into())
         } else if count == 0 {
-            "Files and folders stay available until wi-notch exits.".into()
+            None
         } else if selected_count > 0 {
-            format!(
+            Some(format!(
                 "{selected_count} selected · Drag to {}",
                 if shelf.mode == TransferMode::Copy {
                     "copy"
                 } else {
                     "move"
                 }
-            )
+            ))
         } else {
-            format!(
+            Some(format!(
                 "{count} {} · Ctrl+click to select multiple",
                 if count == 1 { "item" } else { "items" }
-            )
+            ))
         };
         let contents = div().flex().flex_wrap().gap(px(GAP)).children(
             shelf
@@ -489,13 +486,14 @@ impl Notch {
             .flex()
             .flex_col()
             .pt(px(4.0))
+            .pb(px(8.0))
             .gap(px(4.0))
             .child(header)
             .child(
                 div()
-                    .h(px((height - HEADER_AND_FOOTER).max(0.0)))
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .flex_none()
                     .relative()
                     .child(if count == 0 {
                         div()
@@ -507,7 +505,7 @@ impl Notch {
                             .rounded_md()
                             .border_1()
                             .border_color(if incoming { rgb(ACCENT) } else { rgb(0x39383d) })
-                            .text_color(if incoming { rgb(ACCENT) } else { rgb(MUTED) })
+                            .text_color(if incoming { rgb(ACCENT) } else { rgb(muted) })
                             .text_size(px(12.0))
                             .child("Drop files or folders here")
                     } else {
@@ -529,13 +527,16 @@ impl Notch {
                         )
                     }),
             )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(if incoming { rgb(ACCENT) } else { rgb(MUTED) })
-                    .truncate()
-                    .child(status),
-            )
+            .when_some(status, |panel, status| {
+                panel.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.0))
+                        .text_color(if incoming { rgb(ACCENT) } else { rgb(muted) })
+                        .truncate()
+                        .child(status),
+                )
+            })
     }
 
     fn shelf_card(
@@ -607,6 +608,7 @@ impl Notch {
             .border_1()
             .border_color(rgb(if selected { ACCENT } else { 0x222226 }))
             .bg(rgb(if selected { 0x224440 } else { 0x222226 }))
+            .text_color(rgb(0xffffff))
             .hover(move |card| card.bg(rgb(if selected { 0x2c5652 } else { 0x2d2d33 })))
             .child(
                 div()
@@ -663,7 +665,7 @@ impl Notch {
                     .hover(|button| button.bg(rgb(0x414149)).text_color(rgb(0xffffff)))
                     .child("×")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |notch, _, _, cx| {
+                    .on_press(cx.listener(move |notch, _, _, cx| {
                         if !notch.shelf.dragging {
                             notch.shelf.items.retain(|item| item.id != id);
                             notch.shelf.selected.remove(&id);
@@ -679,46 +681,81 @@ fn shelf_button(label: &'static str, selected: bool, enabled: bool) -> Stateful<
     div()
         .id(label)
         .flex_none()
-        .rounded_md()
-        .px(px(6.0))
-        .py(px(3.0))
-        .text_size(px(10.0))
-        .bg(rgb(if selected { 0x224440 } else { 0x26262b }))
-        .text_color(rgb(if selected { ACCENT } else { 0xf0eff3 }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .rounded_full()
+        .h(px(25.))
+        .px(px(10.))
+        .text_size(px(11.))
+        .bg(rgb(if label == "Clear" {
+            0x462c35
+        } else if selected {
+            0x86e2d0
+        } else {
+            0x34343b
+        }))
+        .text_color(rgb(if label == "Clear" {
+            0xffacb3
+        } else if selected {
+            0x102821
+        } else {
+            0xeeeeef
+        }))
+        .when(label != "Select all", |d| {
+            d.child(
+                svg()
+                    .path(match label {
+                        "Clear" => "trash.svg",
+                        "Copy" => "copy.svg",
+                        _ => "arrow-right.svg",
+                    })
+                    .size(px(13.))
+                    .text_color(rgb(if label == "Clear" {
+                        0xffacb3
+                    } else if selected {
+                        0x102821
+                    } else {
+                        0xeeeeef
+                    })),
+            )
+        })
         .opacity(if enabled { 1.0 } else { 0.45 })
         .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|button| button.bg(rgb(0x3c494b)))
+            button.cursor_pointer().hover(move |button| {
+                button.bg(rgb(if label == "Clear" {
+                    0x66313d
+                } else if selected {
+                    0xa4f4e7
+                } else {
+                    0x484850
+                }))
+            })
         })
         .child(label)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_BODY_HEIGHT, Shelf, path_is_missing};
+    use super::{Shelf, path_is_missing};
     use gpui::point;
     use std::{collections::HashSet, fs, io, path::PathBuf};
 
     #[test]
-    fn stages_each_path_once_and_clamps_height_to_three_rows() {
+    fn stages_each_path_once_and_keeps_large_selections() {
         let mut shelf = Shelf::default();
         let folder = PathBuf::from(r"C:\test\Folder");
         shelf.add(vec![folder.clone(), PathBuf::from(r"c:\TEST\folder")]);
         assert_eq!(shelf.items.len(), 1);
         assert_eq!(shelf.items[0].path, folder);
-        let empty_row_height = shelf.body_height(crate::notch_geometry::EXPANDED_SIZE.0);
+
         shelf.add(
             (0..50)
                 .map(|index| PathBuf::from(format!(r"C:\test\{index}.txt")))
                 .collect(),
         );
         assert_eq!(shelf.items.len(), 51);
-        assert!(empty_row_height < shelf.body_height(crate::notch_geometry::EXPANDED_SIZE.0));
-        assert_eq!(
-            shelf.body_height(crate::notch_geometry::EXPANDED_SIZE.0),
-            MAX_BODY_HEIGHT
-        );
     }
 
     #[test]

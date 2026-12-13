@@ -10,8 +10,6 @@ use super::notch::PAGE_BODY_WIDTH;
 
 const GOLD: u32 = 0xf2b74f;
 const MINT: u32 = 0x79ead8;
-const TEXT: u32 = 0xf4eee4;
-const MUTED: u32 = 0xa7a198;
 const HERO_PADDING: f32 = 8.0;
 const TRACK_END: f32 = PAGE_BODY_WIDTH - 4.0;
 const MARKER_SIZE: f32 = 10.0;
@@ -25,48 +23,16 @@ pub(super) fn reminder_banner(reminder: PrayerReminder) -> Div {
         .child(reminder.message())
 }
 
-pub(super) fn header(
+pub(super) fn panel(
     schedule: &Schedule,
     now: DateTime<Utc>,
-    date: impl IntoElement,
-    reveal: f32,
+    theme: crate::appearance::Background,
 ) -> Div {
-    let local = now.with_timezone(&schedule.city.zone);
-    div()
-        .max_w(px(264.0))
-        .flex()
-        .items_center()
-        .gap(px(13.0 * reveal))
-        .whitespace_nowrap()
-        .text_size(px(12.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .min_w(px(0.0))
-                .max_w(px(264.0 * reveal))
-                .gap(px(13.0))
-                .overflow_hidden()
-                .opacity(reveal)
-                .child(div().flex_none().child(date))
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_color(rgb(GOLD))
-                        .child(schedule.city.name),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_color(rgb(0xffffff))
-                .text_size(px(15.0))
-                .child(local.format("%-I:%M %p").to_string()),
-        )
-}
-
-pub(super) fn panel(schedule: &Schedule, now: DateTime<Utc>, background: u32) -> Div {
+    let gold = if theme == crate::appearance::Background::Light {
+        0x895400
+    } else {
+        GOLD
+    };
     let local_date = now.with_timezone(&schedule.city.zone).date_naive();
     let active = schedule.active_waqt(now);
     let next = schedule.next(now);
@@ -86,7 +52,7 @@ pub(super) fn panel(schedule: &Schedule, now: DateTime<Utc>, background: u32) ->
     let tomorrow = day.is_some_and(|day| day.date > local_date);
 
     let hero = div()
-        .h(px(71.0))
+        .h(px(83.0))
         .px(px(HERO_PADDING))
         .flex()
         .items_center()
@@ -100,7 +66,7 @@ pub(super) fn panel(schedule: &Schedule, now: DateTime<Utc>, background: u32) ->
                 .child(
                     div()
                         .truncate()
-                        .text_color(rgb(TEXT))
+                        .text_color(rgb(theme.ink()))
                         .text_size(px(if shown.is_some() { 34.0 } else { 22.0 }))
                         .line_height(px(40.0))
                         .child(name),
@@ -109,7 +75,7 @@ pub(super) fn panel(schedule: &Schedule, now: DateTime<Utc>, background: u32) ->
                     heading.child(
                         div()
                             .text_size(px(10.0))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme.muted()))
                             .child("Tomorrow's schedule"),
                     )
                 }),
@@ -124,7 +90,7 @@ pub(super) fn panel(schedule: &Schedule, now: DateTime<Utc>, background: u32) ->
                     div()
                         .text_size(px(24.0))
                         .line_height(px(29.0))
-                        .text_color(rgb(if active.is_some() { GOLD } else { TEXT }))
+                        .text_color(rgb(if active.is_some() { gold } else { theme.ink() }))
                         .child(countdown),
                 )
                 .when(countdown_end.is_some(), |counter| {
@@ -132,7 +98,7 @@ pub(super) fn panel(schedule: &Schedule, now: DateTime<Utc>, background: u32) ->
                         div()
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme.muted()))
                             .child(countdown_label),
                     )
                 }),
@@ -140,17 +106,12 @@ pub(super) fn panel(schedule: &Schedule, now: DateTime<Utc>, background: u32) ->
 
     div()
         .w(px(PAGE_BODY_WIDTH))
+        .h(px(crate::notch_geometry::PANEL_HEIGHT))
+        .pt(px(5.0))
         .flex()
         .flex_col()
         .child(hero)
-        .child(timeline(
-            schedule,
-            day,
-            active.as_ref(),
-            next,
-            now,
-            background,
-        ))
+        .child(timeline(schedule, day, active.as_ref(), next, now, theme))
 }
 
 fn timeline(
@@ -159,8 +120,13 @@ fn timeline(
     active: Option<&Waqt<'_>>,
     next: Option<ScheduledPrayer<'_>>,
     now: DateTime<Utc>,
-    background: u32,
+    theme: crate::appearance::Background,
 ) -> Div {
+    let gold = if theme == crate::appearance::Background::Light {
+        0x895400
+    } else {
+        GOLD
+    };
     let reached = reached_checkpoints(day, now);
     let track_start = prayer_position(0);
     let position = active
@@ -195,7 +161,7 @@ fn timeline(
                     .left(px(track_start))
                     .w(px(end - track_start))
                     .h(px(2.0))
-                    .bg(rgb(GOLD)),
+                    .bg(rgb(gold)),
             )
         })
         .children(PRAYER_NAMES.into_iter().enumerate().map(|(index, name)| {
@@ -229,9 +195,9 @@ fn timeline(
                         .rounded_full()
                         .border_1()
                         .border_color(rgb(0x625d55))
-                        .bg(rgb(background))
+                        .bg(rgb(theme.color()))
                         .when(reached[index], |marker| {
-                            marker.border_color(rgb(GOLD)).bg(rgb(GOLD))
+                            marker.border_color(rgb(gold)).bg(rgb(gold))
                         }),
                 )
                 .child(
@@ -239,14 +205,14 @@ fn timeline(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(12.0))
                         .line_height(px(17.0))
-                        .text_color(rgb(if lit { GOLD } else { TEXT }))
+                        .text_color(rgb(if lit { gold } else { theme.ink() }))
                         .child(name),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
                         .line_height(px(14.0))
-                        .text_color(rgb(if lit { GOLD } else { MUTED }))
+                        .text_color(rgb(if lit { gold } else { theme.muted() }))
                         .child(time),
                 )
         }))

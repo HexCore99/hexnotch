@@ -15,6 +15,17 @@ pub(in crate::ui) struct TextInput {
     layout: Option<(ShapedLine, Bounds<Pixels>)>,
 }
 
+fn previous_word_start(prefix: &str) -> usize {
+    let trimmed = prefix.trim_end();
+    let Some(last) = trimmed.chars().next_back() else {
+        return 0;
+    };
+    let separator = |ch: char| ch.is_ascii_punctuation() && ch != '_';
+    trimmed
+        .trim_end_matches(|ch: char| !ch.is_whitespace() && separator(ch) == separator(last))
+        .len()
+}
+
 impl EventEmitter<TextChanged> for TextInput {}
 
 impl TextInput {
@@ -39,7 +50,11 @@ impl TextInput {
         &self.value
     }
 
-    pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn focus_field(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
+    }
+
+    pub(in crate::ui) fn clear(&mut self, cx: &mut Context<Self>) {
         self.replace(0..self.value.len(), "", cx);
     }
 
@@ -109,11 +124,13 @@ impl TextInput {
                     self.replace(selection, &text, cx);
                 }
             }
-            (false, "backspace") => {
-                let range = if selection.is_empty() {
-                    previous..self.cursor
-                } else {
+            (control, "backspace") => {
+                let range = if !selection.is_empty() {
                     selection
+                } else if control {
+                    previous_word_start(&self.value[..self.cursor])..self.cursor
+                } else {
+                    previous..self.cursor
                 };
                 self.replace(range, "", cx);
             }
@@ -286,6 +303,7 @@ impl Render for TextInput {
             .border_1()
             .border_color(rgb(if focused { 0xba9cff } else { 0x48484c }))
             .bg(rgb(0x28282a))
+            .text_color(rgb(0xffffff))
             .overflow_hidden()
             .p(px(8.0))
             .on_key_down(cx.listener(Self::key_down))
@@ -364,5 +382,23 @@ impl Render for TextInput {
                 .w_full()
                 .h(px(20.0)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ctrl_backspace_skips_spaces_and_preserves_utf8_boundaries() {
+        for (value, remaining) in [
+            ("", ""),
+            ("   ", ""),
+            ("foo bar", "foo "),
+            ("foo bar   ", "foo "),
+            ("hello বাংলা", "hello "),
+            (r"C:\Users\music", r"C:\Users\"),
+            ("file.txt", "file."),
+        ] {
+            assert_eq!(&value[..super::previous_word_start(value)], remaining);
+        }
     }
 }

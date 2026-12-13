@@ -1,4 +1,5 @@
 pub mod animation;
+mod button;
 mod calendar;
 pub mod clock;
 mod music_player;

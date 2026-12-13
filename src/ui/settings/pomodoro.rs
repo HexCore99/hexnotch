@@ -1,3 +1,4 @@
+use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 
 use super::{
@@ -149,7 +150,7 @@ impl PomodoroPage {
             .child(
                 session_control("remove-session")
                     .cursor_pointer()
-                    .on_click(cx.listener(move |page, _, _, cx| page.remove(index, cx)))
+                    .on_press(cx.listener(move |page, _, _, cx| page.remove(index, cx)))
                     .child("−"),
             )
     }
@@ -189,7 +190,7 @@ impl Render for PomodoroPage {
                 [setting_row(
                     "Repeat sound every 30 seconds",
                     setting_switch("pomodoro-repeat-sound", settings.pomodoro_repeat_sound)
-                        .on_click(cx.listener(|page, _, _, cx| page.toggle_repeat_sound(cx))),
+                        .on_press(cx.listener(|page, _, _, cx| page.toggle_repeat_sound(cx))),
                 )],
             ))
             .child(
@@ -216,7 +217,7 @@ impl Render for PomodoroPage {
                                 button
                                     .cursor_pointer()
                                     .hover(|style| style.bg(rgb(0x8d50c9)))
-                                    .on_click(cx.listener(|page, _, _, cx| page.add(cx)))
+                                    .on_press(cx.listener(|page, _, _, cx| page.add(cx)))
                             })
                             .child("Add"),
                     ),

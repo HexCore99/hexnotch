@@ -1,3 +1,4 @@
+use crate::ui::button::PressFeedback;
 use std::{fs::File, io::Read, path::Path};
 
 use gpui::{prelude::*, *};
@@ -94,7 +95,7 @@ impl NotificationsPage {
             [
                 setting_row(
                     "Play sound",
-                    setting_switch("play-sound", setting.enabled).on_click(cx.listener(
+                    setting_switch("play-sound", setting.enabled).on_press(cx.listener(
                         move |page, _, _, cx| {
                             page.update_sound(sound, |setting| setting.enabled = !setting.enabled, cx);
                         },
@@ -112,17 +113,17 @@ impl NotificationsPage {
                         .flex_none()
                         .flex()
                         .gap(px(6.0))
-                        .child(sound_button("Preview").on_click(cx.listener(move |page, _, _, cx| {
+                        .child(sound_button("Preview").on_press(cx.listener(move |page, _, _, cx| {
                             let settings = &page.settings.read(cx).notification_sounds;
                             page.error = (!preview_alert_sound(sound, settings))
                                 .then_some("Couldn’t play this sound. Check the file or choose another WAV.");
                             cx.notify();
                         })))
-                        .child(sound_button("Choose WAV…").on_click(cx.listener(move |page, _, _, cx| {
+                        .child(sound_button("Choose WAV…").on_press(cx.listener(move |page, _, _, cx| {
                             page.choose_sound(sound, cx);
                         })))
                         .when(setting.custom_file.is_some(), |row| {
-                            row.child(sound_button("Use default").on_click(cx.listener(move |page, _, _, cx| {
+                            row.child(sound_button("Use default").on_press(cx.listener(move |page, _, _, cx| {
                                 page.update_sound(sound, |setting| setting.custom_file = None, cx);
                             })))
                         }),

@@ -135,6 +135,46 @@ unsafe extern "system" fn on_volume_key(code: i32, message: WPARAM, data: LPARAM
     unsafe { CallNextHookEx(None, code, message, data) }
 }
 
+pub enum OutputChange {
+    Level(f32),
+    ToggleMute,
+}
+
+pub fn change_output(change: OutputChange) -> ::windows::core::Result<()> {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    let result = (|| unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_INPROC_SERVER, None)?;
+        match change {
+            OutputChange::Level(level) => {
+                endpoint.SetMasterVolumeLevelScalar(level.clamp(0., 1.), std::ptr::null())
+            }
+            OutputChange::ToggleMute => {
+                endpoint.SetMute(!endpoint.GetMute()?.as_bool(), std::ptr::null())
+            }
+        }
+    })();
+    unsafe { CoUninitialize() };
+    result
+}
+
+pub fn microphone_muted() -> Option<bool> {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
+    let result = (|| unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
+        let device = devices
+            .GetDefaultAudioEndpoint(::windows::Win32::Media::Audio::eCapture, eMultimedia)
+            .ok()?;
+        let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_INPROC_SERVER, None).ok()?;
+        Some(endpoint.GetMute().ok()?.as_bool())
+    })();
+    unsafe { CoUninitialize() };
+    result
+}
+
 pub fn read_default_output(read_peak: bool) -> Option<OutputVolume> {
     // The background task reads the endpoint in the same COM apartment that opens it.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };

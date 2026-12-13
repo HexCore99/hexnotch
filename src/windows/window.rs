@@ -2,8 +2,8 @@ use ::windows::Win32::Foundation::{
     ERROR_SUCCESS, GetLastError, LPARAM, LRESULT, POINT, SetLastError, WPARAM,
 };
 use ::windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateRectRgnIndirect, DeleteObject, GetWindowRgnBox, SIMPLEREGION,
-    ScreenToClient, SetWindowRgn,
+    COMPLEXREGION, ClientToScreen, CombineRgn, CreateRectRgn, CreateRectRgnIndirect, DeleteObject,
+    GetWindowRgnBox, RGN_OR, SIMPLEREGION, ScreenToClient, SetWindowRgn,
 };
 use ::windows::Win32::UI::HiDpi::GetDpiForWindow;
 use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -44,6 +44,9 @@ unsafe extern "system" fn notch_window_proc(
     subclass_id: usize,
     _data: usize,
 ) -> LRESULT {
+    if message == ::windows::Win32::UI::WindowsAndMessaging::WM_POWERBROADCAST {
+        unsafe { super::popups::power_change(wparam, laparam) };
+    }
     if message == WM_NCHITTEST {
         return LRESULT(HTCLIENT as isize);
     } else if message == WM_NCDESTROY {
@@ -145,6 +148,7 @@ pub fn place_notch(
     surface: gpui::Size<gpui::Pixels>,
     visible: gpui::Bounds<gpui::Pixels>,
     top_gap: u32,
+    shoulder: f32,
     monitor: &Monitor,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let hwnd = window_hwnd(window)?;
@@ -203,8 +207,19 @@ pub fn place_notch(
         bottom: device_pixels(visible.size.height).ceil() as i32 + inset_y,
     };
     let mut current_region = RECT::default();
-    let update_region = unsafe { GetWindowRgnBox(hwnd, &mut current_region) } != SIMPLEREGION
-        || current_region != region;
+    let radius = device_pixels(gpui::px(shoulder)).ceil() as i32;
+    let full = RECT {
+        left: region.left - radius,
+        right: region.right + radius,
+        ..region
+    };
+    let kind = if radius > 0 {
+        COMPLEXREGION
+    } else {
+        SIMPLEREGION
+    };
+    let update_region =
+        unsafe { GetWindowRgnBox(hwnd, &mut current_region) } != kind || current_region != full;
 
     // Windows can move or hide the HWND even when the saved position hasn't changed.
     let moved = outer.left != x || outer.top != y;
@@ -230,6 +245,28 @@ pub fn place_notch(
             }
             if update_region {
                 let clip = unsafe { CreateRectRgnIndirect(&region) };
+                if !clip.is_invalid() && radius > 0 {
+                    // Include only the two concave shoulders. Round outward for antialiasing.
+                    for y in 0..radius {
+                        let dx = radius
+                            - (((radius * radius - (radius - y) * (radius - y)) as f32).sqrt()
+                                as i32);
+                        let row = unsafe {
+                            CreateRectRgn(
+                                region.left - dx,
+                                region.top + y,
+                                region.right + dx,
+                                region.top + y + 1,
+                            )
+                        };
+                        if !row.is_invalid() {
+                            unsafe {
+                                let _ = CombineRgn(Some(clip), Some(clip), Some(row), RGN_OR);
+                                let _ = DeleteObject(row.into());
+                            }
+                        }
+                    }
+                }
                 if clip.is_invalid() {
                     eprintln!("Failed to create the notch window region");
                 } else if unsafe { SetWindowRgn(hwnd, Some(clip), true) } == 0 {

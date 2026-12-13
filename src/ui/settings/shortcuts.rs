@@ -1,0 +1,173 @@
+use super::{
+    AppearanceSettings, CONTROL_BACKGROUND, CONTROL_HOVER, MUTED_TEXT, Page, SettingsView,
+    setting_group, setting_row, update_settings,
+};
+use crate::ui::button::PressFeedback;
+use crate::windows::hotkeys::{ACTIONS, Action as Command, Chord, Hotkeys};
+use gpui::{prelude::*, *};
+use std::rc::Rc;
+
+pub(super) struct Shortcuts {
+    settings: Entity<AppearanceSettings>,
+    manager: Rc<Hotkeys>,
+    focus: FocusHandle,
+    pub recording: Option<Command>,
+    error: Option<&'static str>,
+}
+
+impl Shortcuts {
+    pub fn new(
+        settings: Entity<AppearanceSettings>,
+        manager: Rc<Hotkeys>,
+        cx: &mut Context<SettingsView>,
+    ) -> Self {
+        Self {
+            settings,
+            manager,
+            focus: cx.focus_handle(),
+            recording: None,
+            error: None,
+        }
+    }
+}
+
+fn title(action: Command) -> &'static str {
+    match action {
+        Command::Expand => "Expand notch",
+        Command::Shrink => "Shrink notch",
+        Command::Next => "Next page",
+        Command::Previous => "Previous page",
+        Command::Search => "Open file search",
+        Command::Clipboard => "Open Clipboard",
+        Command::Calendar => "Open Calendar",
+        Command::Music => "Open Music",
+    }
+}
+
+impl SettingsView {
+    fn set_binding(&mut self, action: Command, chord: Option<Chord>, cx: &mut Context<Self>) {
+        let s = &mut self.shortcuts;
+        s.recording = None;
+        let old = s.settings.read(cx).shortcuts;
+        let i = action as usize;
+        s.error = if chord.is_some() && old.iter().enumerate().any(|(j, c)| j != i && *c == chord) {
+            Some("Already assigned to another action.")
+        } else if !s.manager.change(action, chord) {
+            Some("That shortcut is unavailable. Try a different combination.")
+        } else if update_settings(&s.settings, |v| v.shortcuts[i] = chord, cx).is_err() {
+            Some("Couldn’t save shortcuts. Changes apply until exit.")
+        } else {
+            None
+        };
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn capture_registered(
+        &mut self,
+        action: Command,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.page == Page::Shortcuts
+            && self.shortcuts.focus.is_focused(window)
+            && window.is_window_active()
+            && let Some(target) = self.shortcuts.recording
+        {
+            self.set_binding(target, self.shortcuts.manager.active(action), cx);
+            return true;
+        }
+        false
+    }
+
+    fn capture_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.shortcuts.recording else {
+            return;
+        };
+        cx.stop_propagation();
+        if event.keystroke.key == "escape" {
+            self.shortcuts.recording = None;
+            self.shortcuts.error = None;
+        } else if let Some(chord) = Chord::parse(&event.keystroke) {
+            self.set_binding(action, Some(chord), cx);
+        } else {
+            self.shortcuts.error =
+                Some("Use Ctrl, Alt or Win with a letter, number, arrow, Space or Enter.");
+        }
+        cx.notify();
+    }
+
+    pub(super) fn shortcuts_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let s = &self.shortcuts;
+        let bindings = s.settings.read(cx).shortcuts;
+        let rows = ACTIONS.map(|action| {
+            let binding = bindings[action as usize];
+            let recording = s.recording == Some(action);
+            let conflict = binding != s.manager.active(action);
+            let label = if recording {
+                "Press keys…".to_owned()
+            } else {
+                binding
+                    .and_then(Chord::label)
+                    .unwrap_or_else(|| "Set shortcut".to_owned())
+            };
+            setting_row(
+                title(action),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(conflict, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(0xffafa6))
+                                .child("Unavailable"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("bind", action as usize))
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .text_size(px(12.))
+                            .bg(rgb(if recording {
+                                0x505691
+                            } else {
+                                CONTROL_BACKGROUND
+                            }))
+                            .hover(|d| d.bg(rgb(CONTROL_HOVER)))
+                            .child(label)
+                            .on_press(cx.listener(move |v, _, window, cx| {
+                                v.shortcuts.focus.focus(window, cx);
+                                v.shortcuts.recording = Some(action);
+                                v.shortcuts.error = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("clear-binding", action as usize))
+                            .size(px(23.))
+                            .text_center()
+                            .rounded_md()
+                            .text_size(px(16.))
+                            .when(binding.is_some(), |d| {
+                                d.cursor_pointer()
+                                    .hover(|d| d.bg(rgb(CONTROL_HOVER)))
+                                    .child("×")
+                                    .on_press(cx.listener(move |v, _, _, cx| {
+                                        v.set_binding(action, None, cx)
+                                    }))
+                            }),
+                    ),
+            )
+        });
+        div().id("shortcuts").track_focus(&s.focus).on_key_down(cx.listener(Self::capture_key))
+            .flex().flex_col().gap(px(10.))
+            .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("These shortcuts work across Windows while wi-notch runs. Choose an action and press a combination. Esc cancels and × removes a shortcut."))
+            .child(setting_group("Keyboard shortcuts",rows))
+            .when_some(s.error,|d,msg|d.child(div().text_color(rgb(0xffafa6)).text_size(px(12.)).child(msg)))
+    }
+}

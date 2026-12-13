@@ -38,7 +38,7 @@ impl WaveFrame {
         }
     }
 
-    pub(super) fn bars(&self) -> impl IntoElement + Styled {
+    pub(super) fn bars(&self, color: u32) -> impl IntoElement + Styled {
         let heights = self.heights;
         // Paint the heights directly so layout rounding doesn't make the bars jump.
         canvas(
@@ -50,7 +50,7 @@ impl WaveFrame {
                     let left = bounds.origin.x + px(index as f32 * 4.0);
                     let bar =
                         Bounds::new(point(left, center_y - height / 2.0), size(px(2.0), height));
-                    window.paint_quad(fill(bar, rgb(0xffffff)).corner_radii(px(1.0)));
+                    window.paint_quad(fill(bar, rgb(color)).corner_radii(px(1.0)));
                 }
             },
         )

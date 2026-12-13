@@ -1,13 +1,20 @@
 mod animation;
 mod appearance;
+mod clipboard;
 mod display;
 mod general;
 mod notifications;
+mod pages;
 mod pomodoro;
+mod popups;
 mod prayer;
+mod search;
+mod shortcuts;
+mod slider;
 pub(super) mod text_input;
 mod update;
 
+use crate::ui::button::PressFeedback;
 use animation::AnimationPage;
 use appearance::AppearancePage;
 use display::DisplayPage;
@@ -32,10 +39,15 @@ pub(super) enum Page {
     General,
     Appearance,
     Animation,
+    Popups,
+    Pages,
     Display,
     Notifications,
+    Clipboard,
     PrayerTimes,
     Pomodoro,
+    Search,
+    Shortcuts,
     Update,
 }
 
@@ -45,10 +57,15 @@ impl Page {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Animation => "Animation",
+            Self::Popups => "Popups",
+            Self::Pages => "Pages",
             Self::Display => "Display",
             Self::Notifications => "Notifications",
+            Self::Clipboard => "Clipboard",
             Self::PrayerTimes => "Prayer Times",
             Self::Pomodoro => "Pomodoro",
+            Self::Shortcuts => "Shortcuts",
+            Self::Search => "Search",
             Self::Update => "Update",
         }
     }
@@ -59,10 +76,15 @@ pub struct SettingsView {
     general_page: Entity<GeneralPage>,
     appearance_page: Entity<AppearancePage>,
     animation_page: Entity<AnimationPage>,
+    popups_page: Entity<popups::PopupsPage>,
+    pages: Entity<pages::Pages>,
     display_page: Entity<DisplayPage>,
     notifications_page: Entity<NotificationsPage>,
+    clipboard_page: Entity<clipboard::ClipboardPage>,
     prayer_page: Entity<PrayerPage>,
     pomodoro_page: Entity<PomodoroPage>,
+    shortcuts: shortcuts::Shortcuts,
+    search_page: Entity<search::SearchPage>,
     update_page: Entity<UpdatePage>,
 }
 
@@ -70,6 +92,7 @@ impl SettingsView {
     pub fn open(
         appearance: Entity<AppearanceSettings>,
         updates: Entity<Updates>,
+        hotkeys: std::rc::Rc<crate::windows::hotkeys::Hotkeys>,
         page: Page,
         cx: &mut App,
     ) -> Result<WindowHandle<Self>> {
@@ -91,12 +114,17 @@ impl SettingsView {
                 }
                 cx.new(|cx| Self {
                     page,
+                    shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
                     general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),
                     appearance_page: cx.new(|_| AppearancePage::new(appearance.clone())),
+                    pages: cx.new(|_| pages::Pages::new(appearance.clone())),
+                    popups_page: cx.new(|_| popups::PopupsPage::new(appearance.clone())),
                     animation_page: cx.new(|_| AnimationPage::new(appearance.clone())),
                     display_page: cx.new(|_| DisplayPage::new(appearance.clone())),
                     notifications_page: cx.new(|_| NotificationsPage::new(appearance.clone())),
+                    clipboard_page: cx.new(|_| clipboard::ClipboardPage::new(appearance.clone())),
                     prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
+                    search_page: cx.new(|_| search::SearchPage::new(appearance.clone())),
                     pomodoro_page: cx.new(|cx| PomodoroPage::new(appearance, cx)),
                     update_page: cx.new(|cx| UpdatePage::new(updates, cx)),
                 })
@@ -105,6 +133,7 @@ impl SettingsView {
     }
 
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.shortcuts.recording = None;
         self.page = page;
         cx.notify();
     }
@@ -122,6 +151,8 @@ impl SettingsView {
                 rgb(0x4f7eca),
             ),
             Page::Appearance => (sidebar_icon("circle-half.svg"), rgb(0x56627a)),
+            Page::Pages => (sidebar_icon("list-bullets.svg"), rgb(0x6960af)),
+            Page::Popups => (sidebar_icon("bell.svg"), rgb(0xab617d)),
             Page::Animation => (sidebar_icon("easing-curve.svg"), rgb(0x316e68)),
             Page::Display => (sidebar_icon("display-fill.svg"), rgb(0x5454d4)),
             Page::Notifications => (
@@ -141,6 +172,12 @@ impl SettingsView {
                 rgb(0x6b49a6),
             ),
             Page::Pomodoro => (tomato(14.0).into_any_element(), rgb(0x4e2d4d)),
+            Page::Shortcuts => (
+                div().text_size(px(14.)).child("⌨").into_any_element(),
+                rgb(0x53528b),
+            ),
+            Page::Search => (sidebar_icon("search.svg"), rgb(0x326476)),
+            Page::Clipboard => (sidebar_icon("clipboard.svg"), rgb(0x386b60)),
             Page::Update => (sidebar_icon("chevrons-up.svg"), rgb(0x345d83)),
         };
         div()
@@ -149,7 +186,7 @@ impl SettingsView {
             .items_center()
             .gap(px(8.0))
             .px(px(10.0))
-            .py(px(8.0))
+            .py(px(7.0))
             .rounded_md()
             .cursor_pointer()
             .when(selected, |item| item.bg(rgb(0x2a2a2c)))
@@ -167,9 +204,8 @@ impl SettingsView {
                     .child(icon),
             )
             .child(page.title())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
+            .on_press(cx.listener(move |this, _, _, cx| {
+                this.show_page(page, cx);
             }))
     }
 }
@@ -179,11 +215,16 @@ impl Render for SettingsView {
         let content = match self.page {
             Page::General => self.general_page.clone().into_any_element(),
             Page::Appearance => self.appearance_page.clone().into_any_element(),
+            Page::Pages => self.pages.clone().into_any_element(),
+            Page::Popups => self.popups_page.clone().into_any_element(),
             Page::Animation => self.animation_page.clone().into_any_element(),
             Page::Display => self.display_page.clone().into_any_element(),
             Page::Notifications => self.notifications_page.clone().into_any_element(),
+            Page::Clipboard => self.clipboard_page.clone().into_any_element(),
             Page::PrayerTimes => self.prayer_page.clone().into_any_element(),
             Page::Pomodoro => self.pomodoro_page.clone().into_any_element(),
+            Page::Shortcuts => self.shortcuts_panel(cx).into_any_element(),
+            Page::Search => self.search_page.clone().into_any_element(),
             Page::Update => self.update_page.clone().into_any_element(),
         };
         div()
@@ -218,10 +259,15 @@ impl Render for SettingsView {
                     .child(self.sidebar_item(Page::General, cx))
                     .child(self.sidebar_item(Page::Appearance, cx))
                     .child(self.sidebar_item(Page::Animation, cx))
+                    .child(self.sidebar_item(Page::Popups, cx))
                     .child(self.sidebar_item(Page::Display, cx))
+                    .child(self.sidebar_item(Page::Pages, cx))
                     .child(self.sidebar_item(Page::Notifications, cx))
+                    .child(self.sidebar_item(Page::Clipboard, cx))
                     .child(self.sidebar_item(Page::PrayerTimes, cx))
                     .child(self.sidebar_item(Page::Pomodoro, cx))
+                    .child(self.sidebar_item(Page::Search, cx))
+                    .child(self.sidebar_item(Page::Shortcuts, cx))
                     .child(self.sidebar_item(Page::Update, cx)),
             )
             .child(
@@ -263,7 +309,7 @@ impl Render for SettingsView {
                                         style.bg(rgb(0x70343d)).text_color(rgb(0xffffff))
                                     })
                                     .child("×")
-                                    .on_click(|_, window, _| window.remove_window()),
+                                    .on_press(|_, window, _| window.remove_window()),
                             ),
                     )
                     .child(content),
@@ -279,7 +325,7 @@ fn sidebar_icon(path: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn update_settings(
+pub(super) fn update_settings(
     appearance: &Entity<AppearanceSettings>,
     change: impl FnOnce(&mut AppearanceSettings),
     cx: &mut App,
@@ -332,7 +378,7 @@ fn setting_row(label: impl IntoElement, control: impl IntoElement) -> Div {
         .child(control)
 }
 
-fn setting_switch(id: &'static str, on: bool) -> Stateful<Div> {
+fn setting_switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .w(px(34.0))
@@ -376,7 +422,7 @@ fn setting_button(
             button
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                .on_click(on_click)
+                .on_press(on_click)
         })
 }
 

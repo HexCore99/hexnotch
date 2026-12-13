@@ -1,3 +1,4 @@
+use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 
 use super::{CONTROL_BACKGROUND, CONTROL_HOVER, MUTED_TEXT, setting_group, setting_row};
@@ -100,6 +101,6 @@ fn action_button(
             button
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                .on_click(on_click)
+                .on_press(on_click)
         })
 }

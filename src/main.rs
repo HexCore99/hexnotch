@@ -16,10 +16,14 @@ use windows::display::{monitors, selected_monitor};
 fn main() {
     let app = gpui_platform::application().with_assets(icons::Icons);
     app.run(|cx: &mut App| {
-        let width = 150.0;
-        let height = 35.0;
-
         let mut settings = AppearanceSettings::load();
+        let width = settings.layout.closed_width as f32;
+        let height = settings.layout.closed_height as f32;
+        cx.background_executor()
+            .spawn(async {
+                windows::wallpaper::load();
+            })
+            .detach();
         if !windows::startup::is_packaged()
             && let Err(error) = windows::startup::set_portable_enabled(settings.open_on_startup)
         {
@@ -37,7 +41,7 @@ fn main() {
             }
         }
         let surface = Notch::surface_size(height, monitor.bounds.size);
-        let origin = notch_origin(monitor.bounds, surface.width, settings.top_gap);
+        let origin = notch_origin(monitor.bounds, surface.width, settings.gap());
         let bounds = Bounds::new(origin, surface);
         let appearance = cx.new(|_| settings);
 

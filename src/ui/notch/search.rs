@@ -1,0 +1,678 @@
+use super::{Notch, PAGE_ARROW_WIDTH, Page, SettingsPage, render_icon_pixels};
+use crate::ui::button::PressFeedback;
+use crate::{
+    ui::settings::text_input::{TextChanged, TextInput},
+    windows::search::{self, Action, Hit, Kind, Request, Results},
+};
+use gpui::{prelude::*, *};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+
+const TILE_GAP: f32 = 6.;
+fn favorite_columns(body_width: f32) -> usize {
+    ((body_width + TILE_GAP) / 72.).floor().max(1.) as usize
+}
+
+pub(super) struct Search {
+    pub(super) input: Entity<TextInput>,
+    kind: Kind,
+    menu: Option<(Hit, f32)>,
+    locations: Vec<PathBuf>,
+    generation: u64,
+    live: Option<(crossbeam_channel::Sender<Request>, Task<()>)>,
+    icons: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    hits: Vec<Hit>,
+    selected: usize,
+    navigated: bool,
+    scroll: ScrollHandle,
+    busy: bool,
+    message: Option<&'static str>,
+}
+
+impl Search {
+    pub(super) fn new(cx: &mut Context<Notch>) -> Self {
+        let input =
+            cx.new(|cx| TextInput::new("search-query", "Search apps, files and folders", cx));
+        cx.subscribe(&input, |n, _, _: &TextChanged, cx| n.run_search(cx))
+            .detach();
+        Self {
+            input,
+            kind: Kind::All,
+            menu: None,
+            locations: vec![],
+            generation: 0,
+            live: None,
+            icons: HashMap::new(),
+            hits: vec![],
+            selected: 0,
+            navigated: false,
+            scroll: ScrollHandle::new(),
+            busy: false,
+            message: None,
+        }
+    }
+}
+
+impl Notch {
+    pub(super) fn sync_search(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.search;
+        if self.mode != super::Mode::Expanded(Some(Page::Search)) || self.calendar.is_some() {
+            state.menu = None;
+        }
+        let settings = self.appearance.read(cx);
+        if !settings.page_visible(Page::Search) {
+            if state.live.take().is_some() {
+                state.locations.clear();
+                state.hits.clear();
+                state.icons.clear();
+            }
+            return;
+        }
+        let roots = &settings.search_locations;
+        if state.live.is_some() && state.locations == *roots {
+            return;
+        }
+        state.locations = roots.clone();
+        if state.live.is_none() {
+            let (send, requests) = crossbeam_channel::unbounded();
+            let (results, receive) = async_channel::unbounded::<Results>();
+            if std::thread::Builder::new()
+                .name("notch-search".into())
+                .spawn(move || search::worker(requests, results))
+                .is_err()
+            {
+                state.message = Some("Couldn’t start search");
+                return;
+            }
+            let watch = cx.spawn(async move |this, cx| {
+                while let Ok(result) = receive.recv().await {
+                    let _ = this.update(cx, |n, cx| {
+                        if result.id != n.search.generation {
+                            return;
+                        }
+                        let s = &mut n.search;
+                        let previous = s.hits.get(s.selected).filter(|_| s.navigated);
+                        s.selected = previous
+                            .and_then(|old| result.hits.iter().position(|r| r == old))
+                            .unwrap_or(0);
+                        s.busy = result.busy;
+                        s.message = result.skipped.then_some("Some items unavailable");
+                        if s.menu
+                            .as_ref()
+                            .is_some_and(|(hit, _)| !result.hits.contains(hit))
+                        {
+                            s.menu = None;
+                        }
+                        s.hits = result.hits;
+                        let missing = s
+                            .hits
+                            .iter()
+                            .filter(|r| r.kind == Kind::App && !s.icons.contains_key(&r.path))
+                            .map(|r| r.path.clone())
+                            .collect::<Vec<_>>();
+                        for path in &missing {
+                            s.icons.insert(path.clone(), None);
+                        }
+                        if !missing.is_empty() {
+                            cx.spawn(async move |this, cx| {
+                                let images = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        search::app_icons(missing)
+                                            .map(|(path, pixels)| {
+                                                (path, pixels.as_ref().and_then(render_icon_pixels))
+                                            })
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |n, cx| {
+                                    n.search.icons.extend(images);
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }
+                        cx.notify();
+                    });
+                }
+            });
+            state.live = Some((send, watch));
+        }
+        self.run_search(cx);
+    }
+
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let s = &mut self.search;
+        let Some((send, _)) = &s.live else { return };
+        s.menu = None;
+        s.generation += 1;
+        s.hits.clear();
+        s.scroll.set_offset(point(px(0.), px(0.)));
+        s.selected = 0;
+        s.navigated = false;
+        s.busy = false;
+        s.message = None;
+        let request = Request {
+            id: s.generation,
+            query: s.input.read(cx).value().trim().to_lowercase(),
+            kind: s.kind,
+            roots: s.locations.clone(),
+            favorites: self.appearance.read(cx).search_favorites.clone(),
+        };
+        let _ = send.try_send(request);
+        cx.notify();
+    }
+
+    fn search_action(
+        &mut self,
+        hit: &Hit,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search.menu = None;
+        if action == Action::Favorite {
+            let saved = crate::ui::settings::update_settings(
+                &self.appearance,
+                |settings| {
+                    let paths = &mut settings.search_favorites;
+                    if paths.contains(&hit.path) {
+                        paths.retain(|p| p != &hit.path);
+                    } else {
+                        paths.insert(0, hit.path.clone());
+                    }
+                },
+                cx,
+            );
+            self.run_search(cx);
+            if saved.is_err() {
+                self.search.message = Some("Couldn’t save favorites");
+            }
+            return;
+        }
+        if action == Action::Copy {
+            let copied = self.clipboard.copy_path_item(hit.path.clone());
+            self.search.message = Some(if copied { "Copied" } else { "Couldn’t copy" });
+            cx.notify();
+            return;
+        }
+        let result = hit.clone().perform(action);
+        let generation = self.search.generation;
+        if !matches!(action, Action::CopyPath | Action::Shortcut) {
+            window.blur(cx);
+        }
+        self.search.message = None;
+        cx.spawn(async move |this, cx| {
+            let result = result.recv().await;
+            let _ = this.update(cx, |n, cx| {
+                let message = match result {
+                    Ok(Ok(Some(path))) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(path));
+                        "Path copied"
+                    }
+                    Ok(Ok(None)) if action == Action::Shortcut => "Shortcut created",
+                    Ok(Ok(None)) => "Opened",
+                    _ if action == Action::Admin => "Elevation unavailable or canceled",
+                    _ => "Action unavailable or canceled",
+                };
+                if n.search.generation == generation {
+                    n.search.message = Some(message);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn result_menu(&self, hit: &Hit, left: f32, height: f32, cx: &Context<Self>) -> Stateful<Div> {
+        use Action::*;
+        let pinned = self
+            .appearance
+            .read(cx)
+            .search_favorites
+            .contains(&hit.path);
+        let folder = hit.kind == Kind::Folder;
+        let (title, symbol, color, second) = match hit.kind {
+            Kind::App => (
+                "Application",
+                "display-fill.svg",
+                0xc1a6ff,
+                (Admin, "Run as administrator", "menu-shield.svg"),
+            ),
+            Kind::Folder => (
+                "Folder",
+                "search-folder.svg",
+                0xf2c15a,
+                (Terminal, "Open in terminal", "menu-terminal.svg"),
+            ),
+            _ => (
+                "File",
+                "search-file.svg",
+                0x9bc5ff,
+                (OpenWith, "Open with", "display-fill.svg"),
+            ),
+        };
+        let mut items = vec![
+            (Open, "Open", "open-external.svg"),
+            second,
+            (
+                Location,
+                if folder {
+                    "Open parent folder"
+                } else {
+                    "Open file location"
+                },
+                "search-folder.svg",
+            ),
+            (
+                Favorite,
+                if pinned {
+                    "Unpin from favorites"
+                } else {
+                    "Pin to favorites"
+                },
+                "menu-pin.svg",
+            ),
+        ];
+        if hit.kind != Kind::App {
+            items.push((
+                Copy,
+                if folder { "Copy folder" } else { "Copy file" },
+                "copy.svg",
+            ));
+        }
+        items.push((CopyPath, "Copy path", "clipboard.svg"));
+        if hit.kind == Kind::App {
+            items.push((Shortcut, "Create desktop shortcut", "monitor.svg"));
+        }
+        items.push((Properties, "Properties", "menu-info.svg"));
+        let h = height.min(220.);
+        div()
+            .id("search-context-menu")
+            .absolute()
+            .left(px(left))
+            .top(px((height - h) * 0.5))
+            .w(px(211.))
+            .h(px(h))
+            .occlude()
+            .shadow_lg()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(0x45494e))
+            .bg(rgb(0x262a2d))
+            .text_color(rgb(0xf5f6fa))
+            .flex()
+            .flex_col()
+            .p(px(5.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .on_mouse_down_out(cx.listener(|n, _, _, cx| {
+                n.search.menu = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(svg().path(symbol).size(px(14.)).text_color(rgb(color)))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("search-context-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(
+                        items
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (action, label, icon))| {
+                                let hit = hit.clone();
+                                div()
+                                    .when(matches!(i, 0 | 3 | 6), |d| {
+                                        d.child(
+                                            div().mx(px(7.)).my(px(2.)).h(px(1.)).bg(rgb(0x44494d)),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(("search-command", i))
+                                            .flex()
+                                            .h(px(23.))
+                                            .items_center()
+                                            .gap(px(9.))
+                                            .px(px(8.))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .hover(|d| d.bg(rgb(0x40474d)))
+                                            .child(
+                                                svg()
+                                                    .path(icon)
+                                                    .size(px(13.))
+                                                    .text_color(rgb(0xc3c9ce)),
+                                            )
+                                            .child(label)
+                                            .on_press(cx.listener(move |n, _, window, cx| {
+                                                n.search_action(&hit, action, window, cx)
+                                            })),
+                                    )
+                            }),
+                    ),
+            )
+    }
+
+    fn search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let width = self.appearance.read(cx).layout.open_width as f32;
+        let s = &mut self.search;
+        let grid = s.input.read(cx).value().trim().is_empty();
+        let columns = if grid {
+            favorite_columns(width - 2. * PAGE_ARROW_WIDTH)
+        } else {
+            1
+        };
+        if s.hits.is_empty() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "up" => s.selected = s.selected.saturating_sub(columns),
+            "down" => s.selected = (s.selected + columns).min(s.hits.len() - 1),
+            "left" if grid => s.selected = s.selected.saturating_sub(1),
+            "right" if grid => s.selected = (s.selected + 1).min(s.hits.len() - 1),
+            "enter" => {
+                let hit = s.hits[s.selected].clone();
+                self.search_action(&hit, Action::Open, window, cx);
+                return;
+            }
+            _ => return,
+        }
+        s.navigated = true;
+        s.scroll.scroll_to_item(s.selected / columns);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn search_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
+        let theme = self.appearance.read(cx).background;
+        let muted = theme.muted();
+
+        let s = &self.search;
+        let grid = s.input.read(cx).value().trim().is_empty();
+        let body = width - 2. * PAGE_ARROW_WIDTH;
+        let columns = favorite_columns(body);
+        let tile_width = (body + TILE_GAP) / columns as f32 - TILE_GAP;
+        let status = if grid && s.message.is_none() {
+            if s.hits.is_empty() {
+                String::new()
+            } else {
+                "Favorites".into()
+            }
+        } else if s.busy {
+            "Indexing…".to_owned()
+        } else if let Some(m) = s.message {
+            m.into()
+        } else if s.hits.len() == search::LIMIT {
+            format!("Top {}", search::LIMIT)
+        } else {
+            format!("{} found", s.hits.len())
+        };
+        let tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(11.))
+            .children(
+                [
+                    ("All", Kind::All),
+                    ("Apps", Kind::App),
+                    ("Files", Kind::File),
+                    ("Folders", Kind::Folder),
+                ]
+                .map(|(label, kind)| {
+                    div()
+                        .id(label)
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .text_color(rgb(muted))
+                        .when(s.kind == kind, |d| {
+                            d.bg(rgb(0x143c40)).text_color(rgb(0x69e5df))
+                        })
+                        .hover(|d| d.bg(rgba(0xffffff24)))
+                        .child(label)
+                        .on_press(cx.listener(move |n, _, _, cx| {
+                            if n.search.kind == kind {
+                                return;
+                            }
+                            n.search.kind = kind;
+                            n.run_search(cx);
+                        }))
+                }),
+            )
+            .child(div().flex_1())
+            .child(div().text_color(rgb(muted)).child(status));
+        let empty = if s.busy {
+            "Indexing…"
+        } else if s.locations.is_empty() && s.kind != Kind::App {
+            "Add search locations in Settings"
+        } else {
+            "No matches"
+        };
+        let rows = div()
+            .id("search-results")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&s.scroll)
+            .when(!grid && s.hits.is_empty(), |d| {
+                d.flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(muted))
+                    .text_size(px(13.))
+                    .child(empty)
+            });
+        let item = |(i, hit): (usize, &Hit)| {
+            let icon = s.icons.get(&hit.path).cloned().flatten();
+            let (symbol, kind, color) = match hit.kind {
+                Kind::Folder => ("search-folder.svg", "Folder", 0xf2c15a),
+                Kind::File => ("search-file.svg", "File", 0x8ebffb),
+                _ => ("display-fill.svg", "App", 0x70e7d1),
+            };
+            let target = hit.clone();
+            let context = target.clone();
+            div()
+                .id(("result", i))
+                .flex()
+                .when(grid, |tile| {
+                    tile.w(px(tile_width))
+                        .h(px(61.))
+                        .flex_none()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(4.))
+                        .px(px(4.))
+                        .bg(rgba(0xffffff0c))
+                })
+                .when(!grid, |row| row.h(px(43.)).px(px(8.)).gap(px(10.)))
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .when(
+                    s.selected == i && (!grid || s.navigated || s.menu.is_some()),
+                    |d| d.bg(rgba(0x75dadc27)),
+                )
+                .hover(|d| d.bg(rgba(0xffffff20)))
+                .child(
+                    div()
+                        .size(px(if grid { 28. } else { 23. }))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(icon.is_none(), |d| {
+                            d.child(
+                                svg()
+                                    .path(symbol)
+                                    .size(px(if grid { 25. } else { 20. }))
+                                    .text_color(rgb(color)),
+                            )
+                        })
+                        .when_some(icon, |d, image| d.child(img(image).size_full())),
+                )
+                .when(grid, |tile| {
+                    tile.child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .truncate()
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .child(hit.name.clone()),
+                    )
+                })
+                .when(!grid, |row| {
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().truncate().text_size(px(13.)).child(hit.name.clone()))
+                            .when(hit.kind != Kind::App, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(muted))
+                                        .truncate()
+                                        .child(parent_label(&hit.path)),
+                                )
+                            }),
+                    )
+                    .child(div().text_size(px(10.)).text_color(rgb(muted)).child(kind))
+                    .when(
+                        self.appearance
+                            .read(cx)
+                            .search_favorites
+                            .contains(&hit.path),
+                        |row| {
+                            row.child(
+                                svg()
+                                    .path("menu-pin.svg")
+                                    .size(px(13.))
+                                    .text_color(rgb(theme.accent())),
+                            )
+                        },
+                    )
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |n, event: &MouseDownEvent, window, cx| {
+                        let x = f32::from(event.position.x)
+                            - (f32::from(window.viewport_size().width) - body) * 0.5;
+                        let left = if x + 211. <= body { x } else { x - 211. };
+                        n.search.menu =
+                            Some((context.clone(), left.clamp(0., (body - 211.).max(0.))));
+                        n.search.selected = i;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .on_press(cx.listener(move |n, _, window, cx| {
+                    n.search_action(&target, Action::Open, window, cx)
+                }))
+        };
+        let rows = if grid {
+            rows.flex().flex_col().gap(px(TILE_GAP)).children(
+                s.hits.chunks(columns).enumerate().map(|(row, hits)| {
+                    div().flex().flex_none().gap(px(TILE_GAP)).children(
+                        hits.iter()
+                            .enumerate()
+                            .map(|(col, hit)| item((row * columns + col, hit))),
+                    )
+                }),
+            )
+        } else {
+            rows.children(s.hits.iter().enumerate().map(item))
+        };
+        div()
+            .w(px(body))
+            .h(px(height))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .py(px(8.))
+            .relative()
+            .capture_key_down(cx.listener(move |n, event: &KeyDownEvent, window, cx| {
+                if grid
+                    && matches!(event.keystroke.key.as_str(), "left" | "right")
+                    && n.search.menu.is_none()
+                {
+                    n.search_key(event, window, cx);
+                    return;
+                }
+                if n.search.menu.is_some() && event.keystroke.key == "escape" {
+                    n.search.menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(Self::search_key))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(s.input.clone()))
+                    .child(
+                        div()
+                            .id("search-locations")
+                            .px(px(9.))
+                            .py(px(6.))
+                            .rounded_md()
+                            .bg(rgba(0xffffff16))
+                            .hover(|d| d.bg(rgba(0xffffff2a)))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .child("Locations")
+                            .on_press(cx.listener(|n, _, _, cx| {
+                                n.open_settings_page(Some(SettingsPage::Search), cx)
+                            })),
+                    ),
+            )
+            .child(tabs)
+            .child(rows)
+            .when_some(s.menu.as_ref(), |d, (hit, left)| {
+                d.child(self.result_menu(hit, *left, height, cx))
+            })
+    }
+}
+
+fn parent_label(path: &std::path::Path) -> String {
+    let parent = path.parent().unwrap_or(path);
+    let full = parent.display().to_string();
+    if full.chars().count() <= 58 {
+        return full;
+    }
+    let mut tail = PathBuf::new();
+    for part in parent.components().rev() {
+        let mut next = PathBuf::from(part.as_os_str());
+        if !tail.as_os_str().is_empty() {
+            next.push(&tail);
+        }
+        if !tail.as_os_str().is_empty() && next.display().to_string().chars().count() > 48 {
+            break;
+        }
+        tail = next;
+    }
+    format!(
+        "{}…\\{}",
+        full.chars().take(3).collect::<String>(),
+        tail.display()
+    )
+}

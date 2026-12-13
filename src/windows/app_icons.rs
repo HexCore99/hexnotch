@@ -10,7 +10,13 @@ use ::windows::{
             Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
             Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW},
         },
-        UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY},
+        UI::{
+            Shell::{
+                IShellItemImageFactory, SHCreateItemFromParsingName, SHDefExtractIconW,
+                SIIGBF_ICONONLY,
+            },
+            WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
+        },
     },
     core::{HSTRING, w},
 };
@@ -54,6 +60,24 @@ pub fn read_shell_icon(app_id: &str) -> Option<RgbaImage> {
 
 pub fn read_file_icon(path: &Path) -> Option<RgbaImage> {
     read_shell_path_icon(&HSTRING::from(path))
+}
+
+pub(super) fn read_icon_resource(path: &Path, index: i32) -> Option<RgbaImage> {
+    let mut icon = HICON::default();
+    unsafe {
+        let result = SHDefExtractIconW(&HSTRING::from(path), index, 0, Some(&mut icon), None, 64);
+        if result.is_err() || icon.is_invalid() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        let result = GetIconInfo(icon, &mut info);
+        let _ = DestroyIcon(icon);
+        result.ok()?;
+        let pixels = bitmap_pixels(info.hbmColor);
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+        pixels
+    }
 }
 
 fn read_shell_path_icon(path: &HSTRING) -> Option<RgbaImage> {

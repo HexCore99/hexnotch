@@ -1,3 +1,6 @@
+mod storage;
+
+use crate::ui::button::PressFeedback;
 use std::{
     borrow::Cow,
     io::Cursor,
@@ -15,18 +18,17 @@ use image::{
 use sha2::{Digest, Sha256};
 
 use super::{Mode, Notch, PAGE_ARROW_WIDTH, Page};
+use crate::appearance::{ClipboardSettings, MAX_CLIPBOARD_ITEMS};
 use crate::ui::{
     notifications::render_image,
     settings::text_input::{TextChanged, TextInput},
 };
 use crate::windows::clipboard::{self as native, ImageKind, Payload, Watch};
 
-pub(super) const BODY_HEIGHT: f32 = 360.0;
-const MAX_ITEMS: usize = 100;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(3);
-const THUMBNAIL_HEIGHT: f32 = 84.0;
-const THUMBNAIL_WIDTH: f32 = 240.0;
+const GRID_COLUMNS: usize = 3;
+const GRID_GAP: f32 = 4.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Category {
@@ -57,7 +59,7 @@ impl Category {
 }
 
 struct Prepared {
-    payload: Payload,
+    payload: Arc<Payload>,
     category: Category,
     bytes: usize,
     thumbnail: Option<RgbaImage>,
@@ -77,7 +79,7 @@ impl Prepared {
             image_hash: None,
             missing: 0,
             search: String::new(),
-            payload: Payload::Text(String::new()),
+            payload: Arc::new(Payload::Text(String::new())),
         };
         match &mut payload {
             Payload::Text(text) => {
@@ -143,7 +145,7 @@ impl Prepared {
             }
         }
         prepared.bytes += prepared.search.capacity();
-        prepared.payload = payload;
+        prepared.payload = Arc::new(payload);
         Some(prepared)
     }
 
@@ -153,7 +155,7 @@ impl Prepared {
     }
 
     fn same_content(&self, other: &Self) -> bool {
-        match (&self.payload, &other.payload) {
+        match (self.payload.as_ref(), other.payload.as_ref()) {
             (Payload::Text(a), Payload::Text(b)) => a == b,
             (Payload::Files(a), Payload::Files(b)) => a == b,
             (Payload::Image(_), Payload::Image(_)) => self.image_hash == other.image_hash,
@@ -280,6 +282,38 @@ struct History {
 }
 
 impl History {
+    fn trim(&mut self, limit: usize) -> bool {
+        let changed = self.entries.len() > limit;
+        while self.entries.len() > limit {
+            let oldest = self
+                .entries
+                .iter()
+                .rposition(|entry| !entry.pinned)
+                .unwrap_or(self.entries.len() - 1);
+            self.entries.remove(oldest);
+        }
+        changed
+    }
+
+    fn load(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut history = Self::default();
+        for (pinned, payload) in storage::load(path)?.into_iter().rev() {
+            if let Some(prepared) = Prepared::new(payload)
+                && history.insert(prepared, MAX_CLIPBOARD_ITEMS as usize, MAX_BYTES)
+            {
+                history.entries[0].pinned = pinned;
+            }
+        }
+        Ok(history)
+    }
+
+    fn snapshot(&self) -> storage::Snapshot {
+        self.entries
+            .iter()
+            .map(|entry| (entry.id, entry.pinned, entry.data.payload.clone()))
+            .collect()
+    }
+
     fn insert(&mut self, mut data: Prepared, max_items: usize, max_bytes: usize) -> bool {
         if let Some(index) = self
             .entries
@@ -333,8 +367,12 @@ pub(super) struct Clipboard {
     capture_epoch: u64,
     paused: bool,
     history: History,
+    options: ClipboardSettings,
+    loading: bool,
+    store: Option<storage::Store>,
+    storage_error: bool,
     category: Category,
-    search: Entity<TextInput>,
+    pub(super) search: Entity<TextInput>,
     scroll: ScrollHandle,
     clear_until: Option<Instant>,
     status: Option<&'static str>,
@@ -344,16 +382,60 @@ pub(super) struct Clipboard {
 }
 
 impl Clipboard {
-    pub(super) fn new(enabled: bool, window: &mut Window, cx: &mut Context<Notch>) -> Self {
+    pub(super) fn copy_path_item(&self, path: PathBuf) -> bool {
+        self.watch
+            .as_ref()
+            .is_some_and(|watch| watch.restore(&Payload::Files(vec![path])).is_ok())
+    }
+
+    pub(super) fn new(
+        enabled: bool,
+        options: ClipboardSettings,
+        window: &mut Window,
+        cx: &mut Context<Notch>,
+    ) -> Self {
         let search = cx.new(|cx| TextInput::new("clipboard-search", "Search history", cx));
         cx.subscribe(&search, |notch, _, _: &TextChanged, cx| {
             notch.clipboard.scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
         })
         .detach();
+        let history_path = storage::Store::path();
+        let (ready, loaded) = async_channel::bounded::<()>(1);
+        if let Some(path) = history_path.clone().filter(|_| options.persistent) {
+            cx.spawn(async move |notch, cx| {
+                let history = cx
+                    .background_executor()
+                    .spawn(async move { History::load(&path).map_err(|error| error.to_string()) })
+                    .await;
+                let _ = notch.update(cx, |notch, cx| {
+                    let clipboard = &mut notch.clipboard;
+                    if std::mem::take(&mut clipboard.loading) {
+                        match history {
+                            Ok(history) => {
+                                clipboard.history = history;
+                                if clipboard.history.trim(clipboard.options.limit() as usize) {
+                                    clipboard.save_history(cx);
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("Could not load clipboard history: {error}");
+                                clipboard.storage_error = true;
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+                drop(ready);
+            })
+            .detach();
+        } else {
+            drop(ready);
+        }
         let watch = match Watch::register(window, enabled) {
             Ok((watch, changes)) => {
                 cx.spawn_in(window, async move |notch, cx| {
+                    let _ = loaded.recv().await;
                     let executor = cx.background_executor().clone();
                     while changes.recv().await.is_ok() {
                         let Ok(epoch) = notch.update(cx, |notch, _| notch.clipboard.capture_epoch)
@@ -378,11 +460,14 @@ impl Clipboard {
                                     if let Some(prepared) = prepared {
                                         let _ = notch.update(cx, |notch, cx| {
                                             if notch.clipboard.capture_epoch == epoch {
-                                                if !notch
-                                                    .clipboard
-                                                    .history
-                                                    .insert(prepared, MAX_ITEMS, MAX_BYTES)
-                                                {
+                                                let clipboard = &mut notch.clipboard;
+                                                if clipboard.history.insert(
+                                                    prepared,
+                                                    clipboard.options.limit() as usize,
+                                                    MAX_BYTES,
+                                                ) {
+                                                    clipboard.save_history(cx);
+                                                } else {
                                                     notch.clipboard_message(
                                                         "Clipboard history is full",
                                                         cx,
@@ -411,11 +496,15 @@ impl Clipboard {
                 None
             }
         };
-        Self {
+        let mut clipboard = Self {
             watch,
             capture_epoch: 0,
             paused: false,
             history: History::default(),
+            options,
+            loading: options.persistent && history_path.is_some(),
+            store: None,
+            storage_error: options.persistent && history_path.is_none(),
             category: Category::All,
             search,
             scroll: ScrollHandle::new(),
@@ -424,6 +513,67 @@ impl Clipboard {
             status_timer: None,
             paste_task: None,
             dismissed: false,
+        };
+        if !options.persistent && history_path.is_some_and(|path| path.exists()) {
+            clipboard.write_history(None, cx);
+        }
+        clipboard
+    }
+
+    pub(super) fn sync_options(&mut self, options: ClipboardSettings, cx: &mut Context<Notch>) {
+        let changed_persistence = self.options.persistent != options.persistent;
+        self.options = options;
+        let trimmed = self.history.trim(options.limit() as usize);
+        if changed_persistence && !options.persistent {
+            self.loading = false;
+            self.write_history(None, cx);
+        } else if changed_persistence || trimmed {
+            self.save_history(cx);
+        }
+    }
+
+    fn save_history(&mut self, cx: &mut Context<Notch>) {
+        if self.options.persistent && !self.loading {
+            self.write_history(Some(self.history.snapshot()), cx);
+        }
+    }
+
+    fn write_history(&mut self, items: Option<storage::Snapshot>, cx: &mut Context<Notch>) {
+        if self.store.is_none() {
+            let Some((store, updates)) = storage::Store::path().and_then(|path| {
+                storage::Store::start(path)
+                    .inspect_err(|error| {
+                        eprintln!("Could not start clipboard storage: {error}");
+                    })
+                    .ok()
+            }) else {
+                self.storage_error = true;
+                return;
+            };
+            self.store = Some(store);
+            cx.spawn(async move |notch, cx| {
+                while let Ok(ok) = updates.recv().await {
+                    if notch
+                        .update(cx, |notch, cx| {
+                            notch.clipboard.storage_error = !ok;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        if let Some(store) = &self.store {
+            store.write(items);
+        }
+    }
+
+    pub(super) fn flush(&self) {
+        if let Some(store) = &self.store {
+            let _ = store.flush().recv_blocking();
         }
     }
 
@@ -447,7 +597,7 @@ impl Notch {
             .entries
             .iter()
             .filter_map(|entry| {
-                if let Payload::Files(paths) = &entry.data.payload {
+                if let Payload::Files(paths) = entry.data.payload.as_ref() {
                     Some((entry.id, paths.clone()))
                 } else {
                     None
@@ -509,6 +659,7 @@ impl Notch {
                 watch.discard_pending();
             }
             self.clipboard.history.entries.retain(|entry| entry.pinned);
+            self.clipboard.save_history(cx);
             self.clipboard.scroll.set_offset(point(px(0.), px(0.)));
             self.clipboard_message("Unpinned items cleared", cx);
         } else {
@@ -600,7 +751,7 @@ impl Notch {
                 .flex_wrap()
                 .gap(px(3.))
                 .children(Category::OPTIONS.into_iter().map(|(category, label)| {
-                    button(label, clipboard.category == category).on_click(cx.listener(
+                    button(label, clipboard.category == category).on_press(cx.listener(
                         move |notch, _, _, cx| {
                             notch.clipboard.category = category;
                             notch.clipboard.scroll.set_offset(point(px(0.), px(0.)));
@@ -620,7 +771,7 @@ impl Notch {
             .flex()
             .flex_col()
             .gap(px(7.))
-            .pb(px(10.))
+            .pb(px(5.))
             .overflow_hidden()
             .child(
                 div()
@@ -645,7 +796,7 @@ impl Notch {
                                     if clipboard.paused { "Resume" } else { "Pause" },
                                     clipboard.paused,
                                 )
-                                .on_click(cx.listener(
+                                .on_press(cx.listener(
                                     |notch, _, _, cx| {
                                         notch.clipboard.paused = !notch.clipboard.paused;
                                         notch.clipboard.sync_capture(
@@ -656,7 +807,7 @@ impl Notch {
                                 )),
                             )
                             .when(can_clear, |toolbar| {
-                                toolbar.child(button("Clear", clear_armed).on_click(cx.listener(
+                                toolbar.child(button("Clear", clear_armed).on_press(cx.listener(
                                     |notch, _, _, cx| {
                                         notch.clear_clipboard_history(cx);
                                     },
@@ -664,15 +815,20 @@ impl Notch {
                             }),
                     ),
             )
-            .when_some(clipboard.status, |panel, status| {
-                panel.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.))
-                        .text_color(rgb(0xfacc80))
-                        .child(status),
-                )
-            })
+            .when_some(
+                clipboard.status.or(clipboard
+                    .storage_error
+                    .then_some("Couldn't update clipboard history on disk")),
+                |panel, status| {
+                    panel.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgb(0xfacc80))
+                            .child(status),
+                    )
+                },
+            )
             .child(
                 div()
                     .id("clipboard-list")
@@ -682,14 +838,16 @@ impl Notch {
                     .track_scroll(&clipboard.scroll)
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(GRID_GAP))
                     .when(entries.is_empty(), |list| {
                         list.child(
                             div()
                                 .m_auto()
                                 .text_size(px(12.))
-                                .text_color(rgb(0xadaeb3))
-                                .child(if clipboard.watch.is_none() {
+                                .text_color(rgb(self.appearance.read(cx).background.muted()))
+                                .child(if clipboard.loading {
+                                    "Loading clipboard history…"
+                                } else if clipboard.watch.is_none() {
                                     "Clipboard history unavailable"
                                 } else if clipboard.history.entries.is_empty() && clipboard.paused {
                                     "Clipboard capture paused"
@@ -700,18 +858,22 @@ impl Notch {
                                 }),
                         )
                     })
-                    .children(
-                        entries
-                            .into_iter()
-                            .map(|entry| self.clipboard_row(entry, body_width, cx)),
-                    ),
+                    .children(entries.chunks(GRID_COLUMNS).map(|tiles| {
+                        let width = (body_width - GRID_GAP * (GRID_COLUMNS - 1) as f32)
+                            / GRID_COLUMNS as f32;
+                        div().flex().flex_none().gap(px(GRID_GAP)).children(
+                            tiles
+                                .iter()
+                                .map(|entry| self.clipboard_row(entry, width, cx)),
+                        )
+                    })),
             )
     }
 
     fn clipboard_row(&self, entry: &Entry, body_width: f32, cx: &Context<Self>) -> Stateful<Div> {
         let id = entry.id;
         let kind = entry.data.category.kind();
-        let title = match &entry.data.payload {
+        let title = match entry.data.payload.as_ref() {
             Payload::Text(text) => text
                 .trim()
                 .chars()
@@ -722,7 +884,7 @@ impl Notch {
             Payload::Image(_) => entry
                 .data
                 .image_dimensions
-                .map_or_else(String::new, |(w, h)| format!("{w} × {h}")),
+                .map_or_else(String::new, |(w, h)| format!("{w}×{h}")),
         };
         let title = if title.is_empty() {
             "Whitespace".into()
@@ -732,12 +894,15 @@ impl Notch {
         let missing = entry.data.missing;
         div()
             .id(("clipboard-row", id))
+            .relative()
+            .w(px(body_width))
             .flex_none()
             .flex()
             .items_start()
             .gap(px(3.))
             .rounded_md()
             .bg(rgb(0x222225))
+            .text_color(rgb(0xffffff))
             .border_1()
             .border_color(rgb(0x3d3d42))
             .overflow_hidden()
@@ -747,31 +912,41 @@ impl Notch {
                     .id(("paste-clipboard", id))
                     .flex_1()
                     .min_w_0()
-                    .p(px(7.))
+                    .relative()
+                    .when(entry.thumbnail.is_none(), |d| d.p(px(5.)))
+                    .h_full()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |notch, _, window, cx| {
+                    .on_press(cx.listener(move |notch, _, window, cx| {
                         notch.restore_clipboard(id, window, cx)
                     }))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(rgb(0xbabac3))
-                            .child(kind),
-                    )
-                    .child(div().truncate().text_size(px(13.)).child(title))
-                    .when_some(entry.thumbnail.clone(), |row, thumbnail| {
-                        let dimensions = thumbnail.size(0).map(|value| u32::from(value) as f32);
-                        let max_width = (body_width - 95.0).clamp(1.0, THUMBNAIL_WIDTH);
-                        let scale = (max_width / dimensions.width)
-                            .min(THUMBNAIL_HEIGHT / dimensions.height)
-                            .min(1.0);
-                        row.child(
-                            img(thumbnail)
-                                .mt(px(5.))
-                                .w(px(dimensions.width * scale))
-                                .h(px(dimensions.height * scale))
-                                .object_fit(ObjectFit::Fill),
+                    .when(entry.thumbnail.is_none(), |d| {
+                        d.child(
+                            div()
+                                .h(px(20.))
+                                .text_size(px(10.))
+                                .text_color(rgb(0xbabac3))
+                                .child(kind),
                         )
+                        .child(div().truncate().text_size(px(12.)).child(title.clone()))
+                    })
+                    .when_some(entry.thumbnail.clone(), |row, thumbnail| {
+                        row.h(px(76.))
+                            .child(img(thumbnail).size_full().object_fit(ObjectFit::Cover))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w_full()
+                                    .h(px(25.))
+                                    .bg(gpui::rgba(0x121216ce))
+                                    .flex()
+                                    .items_center()
+                                    .pl(px(5.))
+                                    .pr(px(66.))
+                                    .text_size(px(10.))
+                                    .child(div().truncate().child(title)),
+                            )
                     })
                     .when(missing != 0, |row| {
                         row.child(
@@ -784,13 +959,16 @@ impl Notch {
             )
             .child(
                 div()
-                    .flex_none()
-                    .p(px(4.))
+                    .absolute()
+                    .occlude()
+                    .right(px(3.))
+                    .top(px(1.))
                     .flex()
                     .gap(px(3.))
                     .child(
-                        button(if entry.pinned { "Unpin" } else { "Pin" }, entry.pinned).on_click(
+                        button(if entry.pinned { "Unpin" } else { "Pin" }, entry.pinned).on_press(
                             cx.listener(move |notch, _, _, cx| {
+                                cx.stop_propagation();
                                 if let Some(entry) = notch
                                     .clipboard
                                     .history
@@ -799,18 +977,21 @@ impl Notch {
                                     .find(|entry| entry.id == id)
                                 {
                                     entry.pinned = !entry.pinned;
+                                    notch.clipboard.save_history(cx);
                                     cx.notify();
                                 }
                             }),
                         ),
                     )
                     .child(
-                        button("×", false).on_click(cx.listener(move |notch, _, _, cx| {
+                        button("×", false).on_press(cx.listener(move |notch, _, _, cx| {
+                            cx.stop_propagation();
                             notch
                                 .clipboard
                                 .history
                                 .entries
                                 .retain(|entry| entry.id != id);
+                            notch.clipboard.save_history(cx);
                             cx.notify();
                         })),
                     ),
@@ -848,6 +1029,7 @@ fn button(label: &'static str, active: bool) -> Stateful<Div> {
         .rounded_md()
         .text_size(px(11.))
         .bg(rgb(if active { 0x565064 } else { 0x29292e }))
+        .text_color(rgb(0xffffff))
         .hover(|button| button.bg(rgb(0x53525e)))
         .child(label)
 }
@@ -858,6 +1040,59 @@ mod tests {
     use super::{decode_image, dib_v5, native, text_category};
     use image::{DynamicImage, ImageFormat, RgbImage};
     use std::io::Cursor;
+
+    #[test]
+    fn persisted_history_restores_items_pins_and_order_then_can_be_removed() {
+        use super::storage::Store;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("clipboard.sqlite3");
+        let (store, _) = Store::start(path.clone()).unwrap();
+        let mut history = History::default();
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba([12, 64, 128, 255]));
+        let files = vec![PathBuf::from(r"C:\Demo\Report.txt")];
+        for payload in [
+            Payload::Image(vec![native::ImageFormat {
+                kind: ImageKind::DibV5,
+                bytes: dib_v5(&image),
+            }]),
+            Payload::Files(files.clone()),
+            Payload::Text("https://example.com".into()),
+        ] {
+            assert!(history.insert(Prepared::new(payload).unwrap(), 5, super::MAX_BYTES));
+        }
+        store.write(Some(history.snapshot()));
+        store.flush().recv_blocking().unwrap();
+
+        history.entries[0].pinned = true;
+        history.entries.swap(0, 1);
+        store.write(Some(history.snapshot()));
+        store.flush().recv_blocking().unwrap();
+
+        let restored = History::load(&path).unwrap();
+        assert_eq!(restored.entries.len(), 3);
+        assert!(
+            matches!(restored.entries[0].data.payload.as_ref(), Payload::Files(paths) if *paths == files)
+        );
+        assert_eq!(restored.entries[1].data.category, Category::Links);
+        assert!(restored.entries[1].pinned);
+        assert!(
+            restored.entries[2]
+                .data
+                .same_content(&history.entries[2].data)
+        );
+
+        assert!(history.trim(1));
+        store.write(Some(history.snapshot()));
+        store.flush().recv_blocking().unwrap();
+        let restored = History::load(&path).unwrap();
+        assert_eq!(restored.entries.len(), 1);
+        assert!(restored.entries[0].pinned);
+
+        store.write(None);
+        store.flush().recv_blocking().unwrap();
+        assert!(!path.exists());
+    }
 
     #[test]
     fn filters_links_and_searches_text_and_file_paths() {
@@ -921,7 +1156,7 @@ mod tests {
         .unwrap();
         assert!(prepared.matches(Category::Images, ""));
         assert_eq!(prepared.image_dimensions, Some((3, 2)));
-        let Payload::Image(formats) = prepared.payload else {
+        let Payload::Image(formats) = prepared.payload.as_ref() else {
             panic!("expected image formats");
         };
         assert_eq!(formats.len(), 3);

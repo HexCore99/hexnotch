@@ -1,7 +1,6 @@
 use std::time::{Duration, Instant};
 
 const PAGE_SWITCH_DURATION: Duration = Duration::from_millis(480);
-const PAGE_SLIDE_DISTANCE: f32 = 6.0;
 
 #[derive(Clone, Copy)]
 pub(super) enum PageDirection {
@@ -12,13 +11,9 @@ pub(super) enum PageDirection {
 pub(super) struct PageTransitionFrame {
     pub incoming: bool,
     pub opacity: f32,
-    pub offset_x: f32,
 }
 
-pub(super) fn page_transition_frame(
-    elapsed: Duration,
-    direction: PageDirection,
-) -> Option<PageTransitionFrame> {
+pub(super) fn page_transition_frame(elapsed: Duration) -> Option<PageTransitionFrame> {
     if elapsed >= PAGE_SWITCH_DURATION {
         return None;
     }
@@ -31,20 +26,7 @@ pub(super) fn page_transition_frame(
         1.0 - 2.0 * progress
     };
     let opacity = smoothstep(phase);
-    let incoming_side = match direction {
-        PageDirection::Left => -1.0,
-        PageDirection::Right => 1.0,
-    };
-    let side = if incoming {
-        incoming_side
-    } else {
-        -incoming_side
-    };
-    Some(PageTransitionFrame {
-        incoming,
-        opacity,
-        offset_x: side * PAGE_SLIDE_DISTANCE * (1.0 - opacity),
-    })
+    Some(PageTransitionFrame { incoming, opacity })
 }
 
 pub(super) struct SizeAnimation {
@@ -150,23 +132,18 @@ mod tests {
     }
 
     #[test]
-    fn page_switch_fades_and_slides_in_the_chevron_direction() {
-        for (direction, sign) in [(PageDirection::Right, 1.0), (PageDirection::Left, -1.0)] {
-            for (ms, incoming, opacity, right_offset) in [
-                (0, false, 1.0, 0.0),
-                (120, false, 0.5, -3.0),
-                (240, true, 0.0, 6.0),
-                (360, true, 0.5, 3.0),
-            ] {
-                let frame = page_transition_frame(Duration::from_millis(ms), direction).unwrap();
-                assert_eq!(frame.incoming, incoming);
-                assert!((frame.opacity - opacity).abs() < 0.001);
-                assert!((frame.offset_x - right_offset * sign).abs() < 0.001);
-            }
-            let last_frame = page_transition_frame(Duration::from_millis(479), direction).unwrap();
-            assert!(last_frame.opacity > 0.999);
-            assert!(last_frame.offset_x.abs() < 0.001);
-            assert!(page_transition_frame(Duration::from_millis(480), direction).is_none());
+    fn page_switch_changes_content_only_when_invisible() {
+        for (ms, incoming, opacity) in [
+            (0, false, 1.0),
+            (120, false, 0.5),
+            (240, true, 0.0),
+            (360, true, 0.5),
+            (479, true, 1.0),
+        ] {
+            let frame = page_transition_frame(Duration::from_millis(ms)).unwrap();
+            assert_eq!(frame.incoming, incoming);
+            assert!((frame.opacity - opacity).abs() < 0.001);
         }
+        assert!(page_transition_frame(PAGE_SWITCH_DURATION).is_none());
     }
 }

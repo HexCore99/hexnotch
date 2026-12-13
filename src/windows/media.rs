@@ -47,7 +47,10 @@ pub struct NowPlaying {
     pub can_pause: bool,
     pub can_previous: bool,
     pub can_next: bool,
-    pub elapsed: u64,
+    pub can_seek: bool,
+    pub elapsed: f64,
+    pub sampled_at: std::time::Instant,
+    pub rate: f64,
     pub duration: u64,
 }
 
@@ -79,8 +82,11 @@ impl NowPlaying {
             can_play: controls.IsPlayEnabled().unwrap_or(false),
             can_pause: controls.IsPauseEnabled().unwrap_or(false),
             can_previous: controls.IsPreviousEnabled().unwrap_or(false),
+            can_seek: duration > 0 && controls.IsPlaybackPositionEnabled().unwrap_or(false),
             can_next: controls.IsNextEnabled().unwrap_or(false),
             elapsed,
+            sampled_at: std::time::Instant::now(),
+            rate,
             duration,
         })
     }
@@ -99,6 +105,34 @@ impl NowPlaying {
         read_image_stream(stream, 8 * 1024 * 1024).await
     }
 
+    pub fn source_name(&self) -> &str {
+        let id = &self.source_app;
+        if id.to_ascii_lowercase().contains("spotify") {
+            return "Spotify";
+        }
+        let name = id.split(['_', '!']).next().unwrap_or_default();
+        name.strip_suffix(".exe")
+            .unwrap_or(name)
+            .rsplit(['.', '\\'])
+            .next()
+            .unwrap_or_default()
+    }
+
+    pub async fn seek(&self, fraction: f32) -> ::windows::core::Result<bool> {
+        if !self.can_seek {
+            return Ok(false);
+        }
+        let timeline = self.session.GetTimelineProperties()?;
+        let start = timeline.StartTime()?.Duration;
+        let end = timeline.EndTime()?.Duration;
+        if end <= start {
+            return Ok(false);
+        }
+        let ticks =
+            start + ((end - start) as f64 * f64::from(fraction.clamp(0., 1.))).round() as i64;
+        self.session.TryChangePlaybackPositionAsync(ticks)?.await
+    }
+
     pub async fn send_action(&self, action: MediaAction) -> ::windows::core::Result<bool> {
         match action {
             MediaAction::Previous => self.session.TrySkipPreviousAsync(),
@@ -110,7 +144,7 @@ impl NowPlaying {
     }
 }
 
-fn timeline(session: &Session, playing: bool, rate: f64) -> ::windows::core::Result<(u64, u64)> {
+fn timeline(session: &Session, playing: bool, rate: f64) -> ::windows::core::Result<(f64, u64)> {
     const TICKS_PER_SECOND: i64 = 10_000_000; //1 epoch  =100 nanosecond
 
     // windows time start at 1601, chrono start at 1970. This line fixed that gap
@@ -130,7 +164,7 @@ fn timeline(session: &Session, playing: bool, rate: f64) -> ::windows::core::Res
     }
 
     Ok((
-        (position.clamp(0, duration) / TICKS_PER_SECOND) as u64,
+        position.clamp(0, duration) as f64 / TICKS_PER_SECOND as f64,
         (duration / TICKS_PER_SECOND) as u64,
     ))
 }

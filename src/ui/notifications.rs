@@ -1,3 +1,4 @@
+use crate::ui::button::PressFeedback;
 use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
@@ -283,33 +284,8 @@ impl Notifications {
                 .scroll_by(distance, max, delta.precise(), Instant::now())
     }
 
-    pub fn bell(&self) -> Stateful<Div> {
-        div()
-            .id("notifications-bell")
-            .absolute()
-            .top(px(5.0))
-            .left(px(8.0))
-            .size(px(25.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .cursor_pointer()
-            .hover(|style| style.bg(rgba(0xffffff20)))
-            .text_size(px(14.0))
-            .font_family("Segoe UI Symbol")
-            .child("🔔\u{fe0e}")
-            .when(!self.unread.is_empty(), |bell| {
-                bell.child(
-                    div()
-                        .absolute()
-                        .top(px(1.0))
-                        .right(px(1.0))
-                        .size(px(7.0))
-                        .rounded_full()
-                        .bg(rgb(0xf54b55)),
-                )
-            })
+    pub fn has_unread(&self) -> bool {
+        !self.unread.is_empty()
     }
 
     pub fn toolbar(&self, clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
@@ -338,10 +314,11 @@ impl Notifications {
                     .items_center()
                     .rounded_md()
                     .bg(rgb(0x28282a))
+                    .text_color(rgb(0xffffff))
                     .cursor_pointer()
                     .hover(|button| button.bg(rgb(0x3a3a3c)))
                     .child("Clear all")
-                    .on_click(clear),
+                    .on_press(clear),
             )
     }
 
@@ -452,11 +429,12 @@ impl Notifications {
                                 .py(px(4.0))
                                 .rounded_md()
                                 .bg(rgb(0x333333))
+                                .text_color(rgb(0xffffff))
                                 .text_color(rgb(0xf5f5f5))
                                 .cursor_pointer()
                                 .hover(|style| style.bg(rgb(0x454545)))
                                 .child("Enable Windows notifications")
-                                .on_click(enable),
+                                .on_press(enable),
                         )
                     },
                 ),
@@ -527,6 +505,7 @@ impl Notifications {
             .relative()
             .rounded_lg()
             .bg(rgb(0x191919))
+            .text_color(rgb(0xffffff))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -539,7 +518,7 @@ impl Notifications {
             .when(!toast.app_id.is_empty(), |row| {
                 row.cursor_pointer()
                     .hover(|style| style.bg(rgb(0x262626)))
-                    .on_click(move |_, _, cx| open_app(key, cx))
+                    .on_press(move |_, _, cx| open_app(key, cx))
             })
     }
 
@@ -611,7 +590,7 @@ fn dismiss_button(dismiss: Option<impl Fn(&mut App) + 'static>) -> Stateful<Div>
             button
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(0x3a3a3a)).text_color(rgb(0xffffff)))
-                .on_click(move |_, _, cx| {
+                .on_press(move |_, _, cx| {
                     cx.stop_propagation();
                     dismiss(cx);
                 })

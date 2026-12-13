@@ -1,3 +1,4 @@
+use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 
 use super::text_input::{TextChanged, TextInput};
@@ -100,7 +101,7 @@ impl Render for PrayerPage {
                 [
                     setting_row(
                         "10 minutes before",
-                        setting_switch("prayer-reminder-before", reminders.before).on_click(
+                        setting_switch("prayer-reminder-before", reminders.before).on_press(
                             cx.listener(|page, _, _, cx| {
                                 page.update(
                                     |settings| {
@@ -114,7 +115,7 @@ impl Render for PrayerPage {
                     ),
                     setting_row(
                         "When prayer starts",
-                        setting_switch("prayer-reminder-start", reminders.at_start).on_click(
+                        setting_switch("prayer-reminder-start", reminders.at_start).on_press(
                             cx.listener(|page, _, _, cx| {
                                 page.update(
                                     |settings| {
@@ -169,7 +170,7 @@ impl Render for PrayerPage {
                                     .text_color(rgb(MUTED_TEXT))
                                     .child(location),
                             )
-                            .on_click(cx.listener(move |page, _, _, cx| page.select(city, cx)))
+                            .on_press(cx.listener(move |page, _, _, cx| page.select(city, cx)))
                     })),
             )
             .when(self.save_failed, |page| page.child(save_error()))

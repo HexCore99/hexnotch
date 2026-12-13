@@ -1,6 +1,13 @@
 use gpui::{Bounds, Pixels, Point, point, px};
 
-pub const EXPANDED_SIZE: (f32, f32) = (480.0, 162.0);
+pub const HEADER_HEIGHT: f32 = 30.;
+pub const FOOTER_HEIGHT: f32 = 35.;
+pub const CHROME_HEIGHT: f32 = HEADER_HEIGHT + FOOTER_HEIGHT;
+pub const STANDARD_HEIGHT: u32 = 285;
+pub const MAX_OPEN_WIDTH: u32 = 840;
+pub const MAX_OPEN_HEIGHT: u32 = 420;
+pub const PANEL_HEIGHT: f32 = 146.0;
+pub const EXPANDED_SIZE: (f32, f32) = (480.0, CHROME_HEIGHT + PANEL_HEIGHT);
 pub const COLLAPSED_SIZE: (f32, f32) = (64.0, 8.0);
 
 pub fn max_top_gap(screen_height: Pixels) -> u32 {
@@ -48,9 +55,9 @@ mod tests {
     #[test]
     fn top_gap_fits_the_expanded_notch_and_allows_zero() {
         let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(700.0), px(350.0)));
-        assert_eq!(max_top_gap(screen.size.height), 178);
+        assert_eq!(max_top_gap(screen.size.height), 129);
         assert_eq!(max_top_gap(px(150.0)), 0);
-        assert_eq!(notch_origin(screen, px(150.0), u32::MAX).y, px(178.0));
+        assert_eq!(notch_origin(screen, px(150.0), u32::MAX).y, px(129.0));
         assert_eq!(notch_origin(screen, px(150.0), 0).y, px(0.0));
     }
 
@@ -59,6 +66,6 @@ mod tests {
         let screen = Bounds::new(point(px(0.0), px(30.0)), size(px(700.0), px(600.0)));
         let panel = notch_origin_for_height(screen, px(340.0), px(330.0), 400);
         assert_eq!(panel, point(px(180.0), px(300.0)));
-        assert_eq!(notch_origin(screen, px(150.0), 400).y, px(430.0));
+        assert_eq!(notch_origin(screen, px(150.0), 400).y, px(409.0));
     }
 }

@@ -9,18 +9,45 @@ pub(crate) struct Icons;
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         let bytes: &[u8] = match path {
+            "focus-chart.svg" => include_bytes!("../assets/icons/focus-chart.svg"),
+            "arrow-left.svg" => include_bytes!("../assets/icons/arrow-left.svg"),
+            "arrow-right.svg" => include_bytes!("../assets/icons/arrow-right.svg"),
+            "menu-pin.svg" => include_bytes!("../assets/icons/menu-pin.svg"),
+            "menu-info.svg" => include_bytes!("../assets/icons/menu-info.svg"),
+            "menu-shield.svg" => include_bytes!("../assets/icons/menu-shield.svg"),
+            "menu-terminal.svg" => include_bytes!("../assets/icons/menu-terminal.svg"),
+            "copy.svg" => include_bytes!("../assets/icons/copy.svg"),
+            "music.svg" => include_bytes!("../assets/icons/music.svg"),
+            "prayer.svg" => include_bytes!("../assets/icons/prayer.svg"),
+            "timer.svg" => include_bytes!("../assets/icons/timer.svg"),
+            "shelf.svg" => include_bytes!("../assets/icons/shelf.svg"),
+            "clipboard.svg" => include_bytes!("../assets/icons/clipboard.svg"),
+            "clock.svg" => include_bytes!("../assets/icons/clock.svg"),
+            "monitor.svg" => include_bytes!("../assets/icons/monitor.svg"),
+            "calendar.svg" => include_bytes!("../assets/icons/calendar.svg"),
+            "bell.svg" => include_bytes!("../assets/icons/bell.svg"),
+            "settings.svg" => include_bytes!("../assets/icons/settings.svg"),
+            "play.svg" => include_bytes!("../assets/icons/play.svg"),
+            "pause.svg" => include_bytes!("../assets/icons/pause.svg"),
+            "next.svg" => include_bytes!("../assets/icons/next.svg"),
+            "previous.svg" => include_bytes!("../assets/icons/previous.svg"),
             "chevron-down.svg" => include_bytes!("../assets/icons/chevron-down.svg"),
             "chevrons-up.svg" => include_bytes!("../assets/icons/chevrons-up.svg"),
             "circle-half.svg" => include_bytes!("../assets/icons/circle-half.svg"),
             "display-fill.svg" => include_bytes!("../assets/icons/display-fill.svg"),
             "easing-curve.svg" => include_bytes!("../assets/icons/easing-curve.svg"),
             "list-bullets.svg" => include_bytes!("../assets/icons/list-bullets.svg"),
+            "open-external.svg" => include_bytes!("../assets/icons/open-external.svg"),
             "tomato.svg" => include_bytes!("../assets/icons/tomato.svg"),
             "tomato-leaves.svg" => include_bytes!("../assets/icons/tomato-leaves.svg"),
             "volume-high.svg" => include_bytes!("../assets/icons/volume-high.svg"),
             "volume-low.svg" => include_bytes!("../assets/icons/volume-low.svg"),
             "volume-medium.svg" => include_bytes!("../assets/icons/volume-medium.svg"),
             "volume-mute.svg" => include_bytes!("../assets/icons/volume-mute.svg"),
+            "search-folder.svg" => include_bytes!("../assets/icons/search-folder.svg"),
+            "search-file.svg" => include_bytes!("../assets/icons/search-file.svg"),
+            "search.svg" => include_bytes!("../assets/icons/search.svg"),
+            "trash.svg" => include_bytes!("../assets/icons/trash.svg"),
             "x.svg" => include_bytes!("../assets/icons/x.svg"),
             _ => return Ok(None),
         };
@@ -53,4 +80,18 @@ pub(crate) fn tomato(size: f32) -> Div {
                 .size_full()
                 .text_color(rgb(0x7cc34b)),
         )
+}
+
+pub(crate) fn page_icon(page: crate::appearance::NotchPage) -> &'static str {
+    use crate::appearance::NotchPage as Page;
+    match page {
+        Page::Music => "music.svg",
+        Page::PrayerTimes => "prayer.svg",
+        Page::Pomodoro => "timer.svg",
+        Page::FileShelf => "shelf.svg",
+        Page::Clipboard => "clipboard.svg",
+        Page::ScreenTime => "clock.svg",
+        Page::TaskManager => "monitor.svg",
+        Page::Search => "search.svg",
+    }
 }

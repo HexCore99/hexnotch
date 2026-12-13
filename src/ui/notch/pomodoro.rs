@@ -1,3 +1,4 @@
+use crate::ui::button::PressFeedback;
 use std::{
     f32::consts::TAU,
     time::{Duration, Instant},
@@ -5,7 +6,7 @@ use std::{
 
 use gpui::{prelude::*, *};
 
-use super::{Mode, Notch, PAGE_BODY_WIDTH, Page, SettingsPage};
+use super::{Mode, Notch, PAGE_ARROW_WIDTH, Page, SettingsPage};
 use crate::{
     appearance::AlertSound,
     icons::{TOMATO_RED, tomato},
@@ -19,8 +20,9 @@ const PURPLE: u32 = 0xcf8fec;
 const BREAK_GREEN: u32 = 0x83eea4;
 const MUTED: u32 = 0xa7a2ae;
 const CONTROL: u32 = 0x222126;
-const RING_SIZE: f32 = 112.0;
-const PICKER_HEIGHT: f32 = 22.0;
+pub(super) const HEIGHT: f32 = 196.;
+const RING_SIZE: f32 = 146.0;
+const PICKER_HEIGHT: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -155,9 +157,27 @@ pub(super) struct Pomodoro {
     reminder: Option<Task<()>>,
     label: Option<String>,
     menu_open: bool,
+    chart: bool,
+    selected_day: Option<chrono::NaiveDate>,
+    history: super::focus_history::FocusHistory,
+    focus_remaining: Option<u64>,
 }
 
 impl Pomodoro {
+    pub(super) fn checkpoint(&mut self, now: Instant, force: bool) {
+        if let (Phase::Focus, State::Running(deadline), Some(before)) =
+            (self.timer.phase, self.timer.state, self.focus_remaining)
+        {
+            let remaining = whole_seconds(self.timer.remaining(now));
+            let elapsed = before.saturating_sub(remaining);
+            self.focus_remaining = Some(remaining);
+            let end = chrono::Local::now() - now.saturating_duration_since(deadline);
+            self.history
+                .record(end, elapsed, self.label.as_deref().unwrap_or("Unassigned"));
+            self.history.flush(force || remaining == 0);
+        }
+    }
+
     pub(super) fn in_cycle(&self) -> bool {
         self.timer.state != State::Idle
     }
@@ -172,7 +192,8 @@ impl Pomodoro {
             .as_ref()
             .is_some_and(|label| !names.contains(label))
         {
-            self.label = None;
+            self.checkpoint(Instant::now(), true);
+            self.label = names.first().cloned();
         }
     }
 }
@@ -185,9 +206,6 @@ impl Notch {
     }
 
     fn show_pomodoro_prompt(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.mode, Mode::Preview(_)) {
-            self.set_mode(self.hover_mode(), cx);
-        }
         play_alert_sound(
             AlertSound::Pomodoro,
             &self.appearance.read(cx).notification_sounds,
@@ -242,13 +260,23 @@ impl Notch {
             return;
         }
         let now = Instant::now();
+        self.pomodoro.checkpoint(now, true);
         self.pomodoro.refresh = None;
         if self.pomodoro.timer.finish_if_due(now) && matches!(action, Action::Toggle) {
             self.show_pomodoro_prompt(cx);
             return;
         }
         self.pomodoro.reminder = None;
+        if self.pomodoro.label.is_none() {
+            self.pomodoro.label = self
+                .appearance
+                .read(cx)
+                .pomodoro_session_names
+                .first()
+                .cloned();
+        }
         self.pomodoro.timer.apply(action, now);
+        self.pomodoro.focus_remaining = Some(whole_seconds(self.pomodoro.timer.remaining(now)));
         if let State::Running(deadline) = self.pomodoro.timer.state {
             self.pomodoro.refresh = Some(cx.spawn(async move |this, cx| {
                 loop {
@@ -260,7 +288,9 @@ impl Notch {
                         cx.background_executor().timer(next_tick).await;
                     }
                     let running = this.update(cx, |notch, cx| {
-                        if notch.pomodoro.timer.finish_if_due(Instant::now()) {
+                        let now = Instant::now();
+                        notch.pomodoro.checkpoint(now, false);
+                        if notch.pomodoro.timer.finish_if_due(now) {
                             notch.show_pomodoro_prompt(cx);
                             return false;
                         }
@@ -306,10 +336,11 @@ impl Notch {
                     .flex_none()
                     .px(px(12.0))
                     .bg(rgb(0x8144b8))
+                    .text_color(rgb(0xffffff))
                     .hover(|button| button.bg(rgb(0x9657cc)))
                     .cursor_pointer()
                     .child("Start")
-                    .on_click(cx.listener(|notch, _, _, cx| {
+                    .on_press(cx.listener(|notch, _, _, cx| {
                         if notch.pomodoro.awaiting_choice() {
                             notch.pomodoro_action(Action::Toggle, cx);
                         }
@@ -320,7 +351,7 @@ impl Notch {
                     .flex_none()
                     .text_size(px(18.0))
                     .child("×")
-                    .on_click(cx.listener(|notch, _, _, cx| {
+                    .on_press(cx.listener(|notch, _, _, cx| {
                         notch.pomodoro_action(Action::SkipPrompt, cx);
                     })),
             )
@@ -341,7 +372,7 @@ impl Notch {
             .child(tomato(13.0).top(px(-1.0)))
     }
 
-    pub(super) fn pomodoro_panel(&self, now: Instant, cx: &Context<Self>) -> Div {
+    pub(super) fn pomodoro_panel(&self, now: Instant, width: f32, cx: &Context<Self>) -> Div {
         let timer = &self.pomodoro.timer;
         let remaining = timer.remaining(now);
         let (symbol, action) = match timer.state {
@@ -349,12 +380,87 @@ impl Notch {
             State::Paused(_) => ("▶", "Resume"),
             State::Ready | State::Idle | State::AwaitingChoice => ("▶", "Start"),
         };
-        div()
-            .w(px(PAGE_BODY_WIDTH))
-            .h(px(127.0))
+        let theme = self.appearance.read(cx).background;
+        let chart = self.pomodoro.chart;
+        let phase = match timer.phase {
+            Phase::Focus => "Focus",
+            Phase::ShortBreak => "Short break",
+            Phase::LongBreak => "Long break",
+        };
+        let toggle = div()
+            .id("pomodoro-view")
+            .size(px(30.))
+            .rounded_lg()
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .justify_center()
+            .cursor_pointer()
+            .bg(rgba(0x87839632))
+            .hover(|d| d.bg(rgba(0x87839666)))
+            .child(
+                svg()
+                    .path(if chart {
+                        "timer.svg"
+                    } else {
+                        "focus-chart.svg"
+                    })
+                    .size(px(17.))
+                    .text_color(rgb(theme.ink())),
+            )
+            .on_press(cx.listener(|notch, _, _, cx| {
+                notch.pomodoro.chart = !notch.pomodoro.chart;
+                notch.pomodoro.selected_day = None;
+                notch.pomodoro.menu_open = false;
+                cx.notify();
+            }));
+        let panel = div()
+            .w(px((width - 2. * PAGE_ARROW_WIDTH).min(560.)))
+            .h(px(HEIGHT))
+            .flex();
+        if chart {
+            return self.focus_chart(panel, toggle, theme, cx);
+        }
+        let buttons = div()
+            .flex()
+            .gap(px(7.0))
+            .child(
+                timer_button("pomodoro-start-pause")
+                    .when(self.pomodoro.menu_open, |d| d.justify_start().pl(px(18.)))
+                    .flex_1()
+                    .gap(px(6.0))
+                    .bg(rgb(0x7454cc))
+                    .text_color(rgb(0xffffff))
+                    .cursor_pointer()
+                    .hover(|button| button.bg(rgb(0x8865e0)))
+                    .text_size(px(13.0))
+                    .child(div().text_size(px(10.0)).child(symbol))
+                    .child(action)
+                    .on_press(cx.listener(|notch, _, _, cx| {
+                        notch.pomodoro_action(Action::Toggle, cx);
+                    })),
+            )
+            .child(
+                secondary_button("pomodoro-stop", self.pomodoro.in_cycle())
+                    .child(div().size(px(9.0)).bg(rgb(0xffffff)))
+                    .on_press(cx.listener(|notch, _, _, cx| {
+                        if notch.pomodoro.in_cycle() {
+                            notch.pomodoro_action(Action::Stop, cx);
+                        }
+                    })),
+            )
+            .child(
+                secondary_button("pomodoro-reset", self.pomodoro.in_cycle())
+                    .text_size(px(19.0))
+                    .child("↺")
+                    .on_press(cx.listener(|notch, _, _, cx| {
+                        if notch.pomodoro.in_cycle() {
+                            notch.pomodoro_action(Action::Reset, cx);
+                        }
+                    })),
+            );
+        panel
+            .items_center()
+            .gap(px(25.))
             .child(
                 div()
                     .relative()
@@ -364,94 +470,259 @@ impl Notch {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .child(progress_ring(timer.progress(now), px(5.0), px(10.0)))
-                    .child(tomato(16.0).top(px(-4.0)))
+                    .gap(px(3.))
+                    .child(progress_ring(timer.progress(now), px(5.), px(11.)))
+                    .child(tomato(19.))
                     .child(
                         div()
-                            .text_size(px(26.0))
-                            .line_height(px(28.0))
+                            .text_size(px(32.))
+                            .line_height(px(37.))
                             .child(countdown(remaining)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.muted()))
+                            .child(phase),
                     ),
             )
             .child(
                 div()
                     .relative()
                     .flex_1()
-                    .min_w(px(0.0))
-                    .h(px(116.0))
+                    .min_w(px(0.))
+                    .h(px(164.))
                     .flex()
                     .flex_col()
-                    .justify_center()
-                    .when(self.pomodoro.menu_open, |panel| {
-                        panel.child(self.pomodoro_picker_menu(cx))
-                    })
-                    .when(!self.pomodoro.menu_open, |panel| {
-                        panel
-                            .child(
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(px(21.)).child("Pomodoro"))
+                            .child(toggle),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.muted()))
+                            .child(format!("Round {} of {}", timer.round(), ROUNDS))
+                            .child(focus_rounds(timer, now)),
+                    )
+                    .child(
+                        self.pomodoro_picker_toggle(cx)
+                            .when(self.pomodoro.menu_open, |d| d.opacity(0.48)),
+                    )
+                    .child(buttons.when(self.pomodoro.menu_open, |d| d.opacity(0.48)))
+                    .when(self.pomodoro.menu_open, |d| {
+                        d.child(self.pomodoro_picker_menu(cx))
+                    }),
+            )
+    }
+
+    fn focus_chart(
+        &self,
+        panel: Div,
+        toggle: Stateful<Div>,
+        theme: crate::appearance::Background,
+        cx: &Context<Self>,
+    ) -> Div {
+        if let Some(day) = self.pomodoro.selected_day {
+            let topics = self.pomodoro.history.topics(day);
+            let total = topics.iter().map(|(_, s)| s).sum();
+            let peak = topics.first().map_or(1, |(_, s)| (*s).max(1));
+            return panel
+                .flex_col()
+                .gap(px(10.))
+                .py(px(7.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id("back-to-week")
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .px(px(9.))
+                                .py(px(5.))
+                                .rounded_md()
+                                .bg(rgba(0x80809033))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .hover(|d| d.bg(rgba(0x80809055)))
+                                .child(
+                                    svg()
+                                        .path("arrow-left.svg")
+                                        .size(px(14.))
+                                        .text_color(rgb(theme.ink())),
+                                )
+                                .child("Week")
+                                .on_press(cx.listener(|this, _, _, cx| {
+                                    this.pomodoro.selected_day = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().text_size(px(14.)).child(format!(
+                            "{}  ·  {}",
+                            day.format("%a, %d %b"),
+                            focus_duration(total)
+                        )))
+                        .child(toggle),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("topics-{day}")))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .when(topics.is_empty(), |d| {
+                            d.child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_size(px(20.0))
-                                    .line_height(px(22.0))
-                                    .child(tomato(17.0))
-                                    .child("Pomodoro"),
+                                    .mt(px(50.))
+                                    .text_center()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(theme.muted()))
+                                    .child("No focus time on this day"),
                             )
-                            .child(
-                                div()
-                                    .mt(px(7.0))
-                                    .h(px(PICKER_HEIGHT))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .child(focus_rounds(timer, now))
-                                    .child(self.pomodoro_picker_toggle(cx)),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(9.0))
-                                    .flex()
-                                    .gap(px(7.0))
-                                    .child(
-                                        timer_button("pomodoro-start-pause")
-                                            .flex_1()
-                                            .gap(px(6.0))
-                                            .bg(rgb(0x8144b8))
-                                            .cursor_pointer()
-                                            .hover(|button| button.bg(rgb(0x9657cc)))
-                                            .text_size(px(13.0))
-                                            .child(div().text_size(px(10.0)).child(symbol))
-                                            .child(action)
-                                            .on_click(cx.listener(|notch, _, _, cx| {
-                                                notch.pomodoro_action(Action::Toggle, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        secondary_button("pomodoro-stop", self.pomodoro.in_cycle())
-                                            .child(div().size(px(9.0)).bg(rgb(0xffffff)))
-                                            .on_click(cx.listener(|notch, _, _, cx| {
-                                                if notch.pomodoro.in_cycle() {
-                                                    notch.pomodoro_action(Action::Stop, cx);
-                                                }
-                                            })),
-                                    )
-                                    .child(
-                                        secondary_button(
-                                            "pomodoro-reset",
-                                            self.pomodoro.in_cycle(),
-                                        )
-                                        .text_size(px(19.0))
-                                        .child("↺")
-                                        .on_click(
-                                            cx.listener(|notch, _, _, cx| {
-                                                if notch.pomodoro.in_cycle() {
-                                                    notch.pomodoro_action(Action::Reset, cx);
-                                                }
-                                            }),
+                        })
+                        .children(topics.into_iter().map(|(name, secs)| {
+                            div()
+                                .h(px(34.))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .text_size(px(12.))
+                                .child(div().w(px(115.)).truncate().child(name))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .rounded_full()
+                                        .h(px(9.))
+                                        .bg(rgba(0x88889935))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .rounded_full()
+                                                .min_w(px(3.))
+                                                .w(relative(secs as f32 / peak as f32))
+                                                .bg(rgb(theme.accent())),
                                         ),
+                                )
+                                .child(div().w(px(61.)).text_right().child(focus_duration(secs)))
+                        })),
+                );
+        }
+        let week = self
+            .pomodoro
+            .history
+            .week(chrono::Local::now().date_naive());
+        let total = week.iter().map(|(_, s)| s).sum();
+        let peak = week.iter().map(|(_, s)| *s).max().unwrap_or(0).max(1);
+        panel
+            .flex_col()
+            .justify_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.muted()))
+                                    .child("Focus time  ·  Last 7 days"),
+                            )
+                            .child(div().text_size(px(22.)).child(focus_duration(total))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.muted()))
+                                    .child(if self.pomodoro.history.failed {
+                                        "History unavailable".into()
+                                    } else {
+                                        format!("Today  {}", focus_duration(week[6].1))
+                                    }),
+                            )
+                            .child(toggle),
+                    ),
+            )
+            .child(
+                div()
+                    .id("focus-week")
+                    .flex()
+                    .children(week.into_iter().enumerate().map(|(index, (date, secs))| {
+                        let today = index == 6;
+                        let color = if today { TOMATO_RED } else { theme.accent() };
+                        let height = if secs == 0 {
+                            0.
+                        } else {
+                            (76. * secs as f32 / peak as f32).max(4.)
+                        };
+                        div()
+                            .id(("focus-day", index))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgba(0x88889928)))
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                this.pomodoro.selected_day = Some(date);
+                                cx.notify();
+                            }))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(px(11.))
+                            .child(
+                                div()
+                                    .text_color(rgb(if secs == 0 {
+                                        theme.muted()
+                                    } else {
+                                        theme.ink()
+                                    }))
+                                    .child(focus_duration(secs)),
+                            )
+                            .child(
+                                div()
+                                    .h(px(76.))
+                                    .w(px(26.))
+                                    .bg(rgba(0x88889924))
+                                    .rounded_md()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_end()
+                                    .child(
+                                        div().w_full().h(px(height)).rounded_md().bg(rgb(color)),
                                     ),
                             )
-                    }),
+                            .child(
+                                div()
+                                    .text_color(rgb(if today {
+                                        theme.ink()
+                                    } else {
+                                        theme.muted()
+                                    }))
+                                    .child(date.format("%a").to_string()),
+                            )
+                    })),
             )
     }
 
@@ -460,7 +731,7 @@ impl Notch {
         let selected = self.pomodoro.label.as_ref().or_else(|| names.first());
         div()
             .id("pomodoro-picker-toggle")
-            .flex_1()
+            .w_full()
             .min_w(px(0.0))
             .h(px(PICKER_HEIGHT))
             .px(px(7.0))
@@ -471,20 +742,21 @@ impl Notch {
             .border_1()
             .border_color(rgb(0x45424c))
             .bg(rgb(CONTROL))
+            .text_color(rgb(0xffffff))
             .hover(|button| button.bg(rgb(0x302e35)))
             .cursor_pointer()
             .text_size(px(13.0))
             .line_height(px(16.0))
             .child(picker_icon("list-bullets.svg"))
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .children(selected.cloned()),
+                div().flex_1().min_w(px(0.0)).truncate().child(
+                    selected
+                        .cloned()
+                        .unwrap_or_else(|| "Choose session".to_owned()),
+                ),
             )
             .child(picker_icon("chevron-down.svg"))
-            .on_click(cx.listener(|notch, _, _, cx| {
+            .on_press(cx.listener(|notch, _, _, cx| {
                 notch.pomodoro.menu_open = true;
                 cx.notify();
             }))
@@ -496,16 +768,18 @@ impl Notch {
         div()
             .id("pomodoro-picker-menu")
             .absolute()
-            .top(px(-5.0))
+            .top(px(36.0))
             .right(px(0.0))
-            .w(px(136.0))
-            .h(px(123.0))
+            .w(px(148.0))
+            .h(px(128.0))
+            .shadow_lg()
             .flex()
             .flex_col()
             .rounded_md()
             .overflow_hidden()
             .occlude()
             .bg(rgb(CONTROL))
+            .text_color(rgb(0xffffff))
             .border_1()
             .border_color(rgb(0x45424c))
             .text_size(px(13.0))
@@ -541,7 +815,7 @@ impl Notch {
                             .cursor_pointer()
                             .hover(|button| button.bg(rgb(0x36343c)))
                             .child(picker_icon("x.svg"))
-                            .on_click(cx.listener(|notch, _, _, cx| {
+                            .on_press(cx.listener(|notch, _, _, cx| {
                                 notch.close_pomodoro_menu(cx);
                             })),
                     ),
@@ -564,7 +838,8 @@ impl Notch {
                         let row = picker_row(index, name)
                             .when(Some(name) == selected, |row| row.text_color(rgb(PURPLE)));
                         let name = name.clone();
-                        row.on_click(cx.listener(move |notch, _, _, cx| {
+                        row.on_press(cx.listener(move |notch, _, _, cx| {
+                            notch.pomodoro.checkpoint(Instant::now(), true);
                             notch.pomodoro.label = Some(name.clone());
                             notch.close_pomodoro_menu(cx);
                         }))
@@ -575,7 +850,7 @@ impl Notch {
                     .h(px(26.0))
                     .border_t_1()
                     .border_color(rgb(0x45424c))
-                    .on_click(cx.listener(|notch, _, _, cx| {
+                    .on_press(cx.listener(|notch, _, _, cx| {
                         notch.close_pomodoro_menu(cx);
                         notch.open_settings_page(Some(SettingsPage::Pomodoro), cx);
                     })),
@@ -583,10 +858,18 @@ impl Notch {
     }
 }
 
+fn focus_duration(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
 fn timer_button(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(28.0))
+        .h(px(35.0))
         .flex()
         .items_center()
         .justify_center()
@@ -595,8 +878,9 @@ fn timer_button(id: &'static str) -> Stateful<Div> {
 
 fn secondary_button(id: &'static str, enabled: bool) -> Stateful<Div> {
     timer_button(id)
-        .w(px(28.0))
+        .w(px(35.0))
         .bg(rgb(CONTROL))
+        .text_color(rgb(0xffffff))
         .when(enabled, |button| {
             button
                 .cursor_pointer()
@@ -755,6 +1039,35 @@ fn countdown(remaining: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Action, Duration, Instant, Phase, ROUNDS, State, Timer, countdown};
+
+    #[test]
+    fn focus_history_counts_running_seconds_once_and_excludes_breaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Some(dir.path().join("usage.json"));
+        let mut pom = super::Pomodoro {
+            history: super::super::focus_history::FocusHistory::load(path),
+            ..Default::default()
+        };
+        let start = Instant::now();
+        pom.timer.apply(Action::Toggle, start);
+        pom.focus_remaining = Some(1500);
+        let pause = start + Duration::from_secs(7);
+        pom.checkpoint(pause, true);
+        pom.checkpoint(pause, true);
+        pom.timer.apply(Action::Toggle, pause);
+        pom.checkpoint(pause + Duration::from_secs(10), true);
+        pom.timer.phase = Phase::ShortBreak;
+        pom.timer.state = State::Running(pause + Duration::from_secs(300));
+        pom.checkpoint(pause + Duration::from_secs(15), true);
+        assert_eq!(
+            pom.history
+                .week(chrono::Local::now().date_naive())
+                .iter()
+                .map(|(_, s)| *s)
+                .sum::<u64>(),
+            7
+        );
+    }
 
     #[test]
     fn pause_and_resume_keep_the_remaining_time() {

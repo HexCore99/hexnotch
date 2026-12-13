@@ -1,8 +1,14 @@
 mod clipboard;
+mod focus_history;
+mod navigation;
 mod playback_wave;
 mod pomodoro;
+mod screen_time;
+mod search;
 mod shelf;
+mod task_manager;
 
+use crate::ui::button::PressFeedback;
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
@@ -19,14 +25,18 @@ use super::prayer_times;
 use super::settings::{Page as SettingsPage, SettingsView};
 use super::updates::{Updates, claim_notice};
 use super::volume::{VOLUME_HUD_SIZE, VolumeFeedback, volume_bar};
-use crate::appearance::{AlertSound, AppearanceSettings, Corners, NotchPage as Page};
-use crate::notch_geometry::{COLLAPSED_SIZE, EXPANDED_SIZE};
+use crate::appearance::{AlertSound, AppearanceSettings, Background, NotchPage as Page};
+use crate::notch_geometry::{
+    CHROME_HEIGHT, COLLAPSED_SIZE, EXPANDED_SIZE, FOOTER_HEIGHT, HEADER_HEIGHT, MAX_OPEN_HEIGHT,
+    MAX_OPEN_WIDTH,
+};
 use crate::prayer::{PrayerReminder, PrayerReminders, Schedule, city};
 use crate::ui::clock::Clock;
 use crate::windows::app_icons::{read_registered_icon, read_shell_icon};
 use crate::windows::audio::{VolumeKeyWatch, play_alert_sound, read_default_output};
 use crate::windows::display::{Monitor, monitors, selected_monitor};
 use crate::windows::file_drag::{self, DropState};
+use crate::windows::hotkeys::{Action as Shortcut, Hotkeys};
 use crate::windows::media::SessionManager;
 use crate::windows::notifications::{
     Access, Listener, Snapshot, Toast, ToastKey, open_notification, read_artwork, read_icon,
@@ -42,10 +52,11 @@ use shelf::Shelf;
 
 const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const PAGE_ARROW_WIDTH: f32 = 24.0;
-const PAGE_ARROW_HEIGHT: f32 = 32.0;
-const HOVER_EXIT_DELAY: Duration = Duration::from_secs(2);
+
+use crate::windows::popups::{Status, Watch};
 const PREVIEW_WIDTH: f32 = 340.0;
-const SURFACE_PADDING: f32 = 20.0;
+const MIN_PREVIEW_TIME: Duration = Duration::from_millis(900);
+const SURFACE_PADDING: f32 = 52.0;
 const UPDATE_BANNER_DURATION: Duration = Duration::from_secs(8);
 pub(super) const PAGE_BODY_WIDTH: f32 = EXPANDED_SIZE.0 - PAGE_ARROW_WIDTH * 2.0;
 
@@ -89,6 +100,9 @@ pub struct Notch {
 
     compact_size: (f32, f32),
     hovered: bool,
+    keyboard_open: bool,
+    suppress_hover: bool,
+    hotkeys: std::rc::Rc<Hotkeys>,
     playback_started: Option<Instant>,
     reactive_wave: ReactiveWave,
     always_minimal: bool,
@@ -98,8 +112,9 @@ pub struct Notch {
     target_size: (f32, f32),
     animation: Option<SizeAnimation>,
     closing_panel: Option<ClosingPanel>,
-    page_switch: Option<(Instant, PageDirection, Page)>,
-    hover_exit: Option<(Instant, Task<()>)>,
+    page_switch: Option<(Instant, Page)>,
+    hover_timer: Option<(Instant, Task<()>)>,
+    status: Option<(Status, Instant)>,
     volume_stretch: f32,
     displays: Vec<Monitor>,
     _placement_watch: Task<()>,
@@ -107,11 +122,14 @@ pub struct Notch {
     _volume_watch: Task<()>,
     _notification_watch: Option<Task<()>>,
     preview_timeout: Option<Task<()>>,
+    preview_toast: Option<Toast>,
+    next_preview: Option<Toast>,
     shown_preview: Option<ShownPreview>,
     opening_notification: bool,
 
     clock: Entity<Clock>,
-    calendar: Option<Calendar>,
+    pub(super) calendar: Option<Calendar>,
+    pub(super) agenda: calendar::Agenda,
     music_player: Entity<MusicPlayer>,
     prayer_schedule: Option<Schedule>,
     prayer_refresh: Option<Task<()>>,
@@ -120,6 +138,9 @@ pub struct Notch {
     pomodoro: Pomodoro,
     shelf: Shelf,
     clipboard: Clipboard,
+    screen_time: screen_time::ScreenTime,
+    search: search::Search,
+    task_manager: task_manager::TaskManager,
     volume_feedback: VolumeFeedback,
     volume_keys: Option<VolumeKeyWatch>,
     notifications: Notifications,
@@ -132,12 +153,11 @@ pub struct Notch {
 
 impl Notch {
     pub fn surface_size(compact_height: f32, screen: Size<Pixels>) -> Size<Pixels> {
+        let compact_height = compact_height.max(CHROME_HEIGHT);
         size(
-            px(EXPANDED_SIZE.0 + SURFACE_PADDING).min(screen.width),
+            px(MAX_OPEN_WIDTH as f32 + SURFACE_PADDING).min(screen.width),
             px(compact_height + TOOLBAR_HEIGHT + MAX_LIST_HEIGHT + PROMPT_HEIGHT)
-                .max(px(compact_height
-                    + shelf::MAX_BODY_HEIGHT.max(clipboard::BODY_HEIGHT)
-                    + PROMPT_HEIGHT))
+                .max(px(MAX_OPEN_HEIGHT as f32 + PROMPT_HEIGHT + SURFACE_PADDING))
                 .min(screen.height),
         )
     }
@@ -152,6 +172,18 @@ impl Notch {
     ) -> Self {
         cx.observe_in(&appearance, window, |this, appearance, window, cx| {
             let settings = appearance.read(cx);
+            this.compact_size = (
+                settings.layout.closed_width as f32,
+                settings.layout.closed_height as f32,
+            );
+            let style = (
+                settings.background,
+                settings.layout.open_width as f32 - 2. * PAGE_ARROW_WIDTH,
+                settings.page_height(Page::Music) as f32 - CHROME_HEIGHT,
+            );
+            this.music_player
+                .update(cx, |player, cx| player.set_style(style, cx));
+            let settings = appearance.read(cx);
             this.pomodoro
                 .clear_removed_session(&settings.pomodoro_session_names);
             if !settings.sync_visualizer {
@@ -163,7 +195,7 @@ impl Notch {
                 .or_else(|| settings.visible_pages().next());
             if this
                 .page_switch
-                .is_some_and(|(_, _, previous)| !settings.page_visible(previous))
+                .is_some_and(|(_, previous)| !settings.page_visible(previous))
             {
                 this.page_switch = None;
             }
@@ -183,6 +215,12 @@ impl Notch {
             }
             this.clipboard
                 .sync_capture(appearance.read(cx).page_visible(Page::Clipboard));
+            this.clipboard
+                .sync_options(appearance.read(cx).clipboard, cx);
+            if !appearance.read(cx).popups.notifications && matches!(this.mode, Mode::Preview(_)) {
+                this.set_mode(this.hover_mode(), cx);
+            }
+            this.sync_screen_time(cx);
             this.sync_prayer_settings(cx);
             this.sync_pomodoro_reminder(cx);
             this.sync_idle_policy(cx);
@@ -191,6 +229,10 @@ impl Notch {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && this.keyboard_open {
+                this.keyboard_open = false;
+                cx.notify();
+            }
             if !window.is_window_active() && this.mode == Mode::Notifications {
                 this.set_mode(Mode::Compact, cx);
             }
@@ -241,15 +283,28 @@ impl Notch {
                 cx.background_executor().timer(interval).await;
             }
         });
+        let mut watcher = Watch::new(window);
         let volume_watch = cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
+            let mut next_mic = Instant::now();
             loop {
                 let Ok(read_peak) = this.read_with(cx, |notch, cx| notch.should_read_peak(cx))
                 else {
                     break;
                 };
-                let reading = executor
-                    .spawn(async move { read_default_output(read_peak) })
+                let check_mic = Instant::now() >= next_mic;
+                if check_mic {
+                    next_mic = Instant::now() + Duration::from_millis(200);
+                }
+                let (reading, mic) = executor
+                    .spawn(async move {
+                        (
+                            read_default_output(read_peak),
+                            check_mic
+                                .then(crate::windows::audio::microphone_muted)
+                                .flatten(),
+                        )
+                    })
                     .await;
                 if this
                     .update(cx, |notch, cx| {
@@ -264,8 +319,32 @@ impl Notch {
                             .as_ref()
                             .map(VolumeKeyWatch::take_presses)
                             .unwrap_or_default();
+                        if notch.mode == Mode::Expanded(Some(Page::Music)) {
+                            let volume = reading.as_ref().map(|read| read.volume);
+                            notch
+                                .music_player
+                                .update(cx, |player, cx| player.set_volume(volume, cx));
+                        }
+                        let settings = notch.appearance.read(cx);
+                        let duration = settings.animation.popup_time();
+                        let popups = settings.popups;
+                        notch.volume_feedback.display_time = Some(duration);
                         let volume_changed = notch.volume_feedback.update(reading, now, presses);
-                        if wave_changed || volume_changed {
+                        let mut status_changed = false;
+                        if let Some(event) = watcher.poll(mic, popups) {
+                            notch.status = Some((event, now + duration));
+                            status_changed = true;
+                        } else if notch
+                            .status
+                            .as_ref()
+                            .is_some_and(|(event, until)| now >= *until || !event.enabled(popups))
+                            || (volume_changed
+                                && popups.volume
+                                && notch.volume_feedback.frame(now).is_some())
+                        {
+                            status_changed = notch.status.take().is_some();
+                        }
+                        if wave_changed || (volume_changed && popups.volume) || status_changed {
                             cx.notify();
                         }
                     })
@@ -306,6 +385,11 @@ impl Notch {
             })
         });
         let settings = appearance.read(cx);
+        let style = (
+            settings.background,
+            settings.layout.open_width as f32 - 2. * PAGE_ARROW_WIDTH,
+            settings.page_height(Page::Music) as f32 - CHROME_HEIGHT,
+        );
         let always_minimal = settings.always_minimal;
         let page = settings.visible_pages().next();
         let shelf_visible = settings.page_visible(Page::FileShelf);
@@ -332,6 +416,13 @@ impl Notch {
             if this.calendar.is_some() {
                 cx.notify();
             }
+        })
+        .detach();
+        cx.on_app_quit(|notch, _| {
+            notch.pomodoro.checkpoint(Instant::now(), true);
+            // Commit the final snapshot before GPUI's short async shutdown window starts.
+            notch.clipboard.flush();
+            async {}
         })
         .detach();
         match Tray::register(window) {
@@ -380,14 +471,30 @@ impl Notch {
         }
         let clipboard = Clipboard::new(
             appearance.read(cx).page_visible(Page::Clipboard),
+            appearance.read(cx).clipboard,
             window,
             cx,
         );
+        let (hotkeys, keys) = Hotkeys::install(window, appearance.read(cx).shortcuts);
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(key) = keys.recv().await {
+                if this
+                    .update_in(cx, |n, window, cx| n.shortcut(key, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut notch = Self {
             width,
             height,
             compact_size,
             hovered: false,
+            keyboard_open: false,
+            suppress_hover: false,
+            hotkeys,
             playback_started: None,
             reactive_wave: ReactiveWave::default(),
             always_minimal,
@@ -398,7 +505,8 @@ impl Notch {
             animation: None,
             closing_panel: None,
             page_switch: None,
-            hover_exit: None,
+            hover_timer: None,
+            status: None,
             volume_stretch: 0.0,
             displays,
             _placement_watch: placement_watch,
@@ -406,12 +514,15 @@ impl Notch {
             _volume_watch: volume_watch,
             _notification_watch: notification_watch,
             preview_timeout: None,
+            preview_toast: None,
+            next_preview: None,
             shown_preview: None,
             opening_notification: false,
 
             clock,
             calendar: None,
-            music_player: cx.new(|_| MusicPlayer::default()),
+            agenda: calendar::Agenda::new(cx),
+            music_player: cx.new(|_| MusicPlayer::new(style)),
             prayer_schedule: None,
             prayer_refresh: None,
             prayer_reminders,
@@ -419,6 +530,9 @@ impl Notch {
             pomodoro: Pomodoro::default(),
             shelf,
             clipboard,
+            screen_time: screen_time::ScreenTime::default(),
+            search: search::Search::new(cx),
+            task_manager: task_manager::TaskManager::default(),
             volume_feedback: VolumeFeedback::default(),
             volume_keys: VolumeKeyWatch::start()
                 .inspect_err(|error| eprintln!("Failed to watch volume keys: {error}"))
@@ -430,28 +544,116 @@ impl Notch {
             update_banner_until: None,
             settings_window: None,
         };
+        notch.sync_screen_time(cx);
         notch.update_idle_start(cx);
         notch.sync_prayer_refresh(cx);
         notch.sync_placement(window, cx);
         notch
     }
 
+    fn shortcut(&mut self, key: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window
+            && handle
+                .update(cx, |v, w, cx| v.capture_registered(key, w, cx))
+                .unwrap_or(false)
+        {
+            return;
+        }
+        if self.shelf.incoming.is_some() || self.shelf.dragging {
+            return;
+        }
+        if key == Shortcut::Shrink {
+            self.keyboard_open = false;
+            self.suppress_hover = true;
+            self.hovered = false;
+            self.hover_timer = None;
+            self.page_switch = None;
+            window.blur(cx);
+            self.hotkeys.restore_focus();
+            self.set_mode(self.hover_mode(), cx);
+            cx.notify();
+            return;
+        }
+        let requested = match key {
+            Shortcut::Search => Some(Page::Search),
+            Shortcut::Music => Some(Page::Music),
+            Shortcut::Clipboard => Some(Page::Clipboard),
+            _ => None,
+        };
+        if let Some(page) = requested {
+            if !self.appearance.read(cx).page_visible(page) {
+                return;
+            }
+            self.page = Some(page);
+        }
+        self.update_banner_until = None;
+        self.clipboard.dismissed = false;
+        self.hovered = true;
+        self.keyboard_open = true;
+        self.suppress_hover = false;
+        self.hover_timer = None;
+        self.page_switch = None;
+        self.calendar = None;
+        self.closing_panel = None;
+        self.set_mode(Mode::Expanded(self.page), cx);
+        match key {
+            Shortcut::Next => self.switch_page(PageDirection::Right, cx),
+            Shortcut::Previous => self.switch_page(PageDirection::Left, cx),
+            Shortcut::Calendar => self.toggle_calendar(cx),
+            _ => {}
+        }
+        self.hotkeys.remember_focus();
+        window.activate_window();
+        match key {
+            Shortcut::Search => self
+                .search
+                .input
+                .update(cx, |input, cx| input.focus_field(window, cx)),
+            Shortcut::Clipboard => self
+                .clipboard
+                .search
+                .update(cx, |input, cx| input.focus_field(window, cx)),
+            Shortcut::Calendar => self
+                .agenda
+                .input
+                .update(cx, |input, cx| input.focus_field(window, cx)),
+            _ => window.blur(cx),
+        }
+        cx.notify();
+    }
+
     fn track_hover(&mut self, inside: bool, now: Instant, cx: &mut Context<Self>) {
-        if self.hovered && !inside && matches!(self.mode, Mode::Expanded(_) | Mode::Notifications) {
+        let timing = self.appearance.read(cx).animation;
+        let delay = if !self.hovered
+            && inside
+            && !self.keyboard_open
+            && matches!(self.mode, Mode::Compact | Mode::Collapsed)
+        {
+            timing.hover_ms.min(1000)
+        } else if self.hovered
+            && !inside
+            && matches!(self.mode, Mode::Expanded(_) | Mode::Notifications)
+        {
+            timing.leave_ms.min(2000)
+        } else {
+            0
+        };
+        if delay > 0 {
+            let delay = Duration::from_millis(delay.into());
             // Wake the renderer even when the mouse stays still. Recheck the pointer
             // on that frame so a return before the deadline cancels the collapse.
-            let (deadline, _) = self.hover_exit.get_or_insert_with(|| {
+            let (deadline, _) = self.hover_timer.get_or_insert_with(|| {
                 let wake = cx.spawn(async move |notch, cx| {
-                    cx.background_executor().timer(HOVER_EXIT_DELAY).await;
+                    cx.background_executor().timer(delay).await;
                     let _ = notch.update(cx, |_, cx| cx.notify());
                 });
-                (now + HOVER_EXIT_DELAY, wake)
+                (now + delay, wake)
             });
             if now < *deadline {
                 return;
             }
         }
-        self.hover_exit = None;
+        self.hover_timer = None;
         self.hovered = inside;
     }
 
@@ -499,6 +701,10 @@ impl Notch {
             _ => None,
         };
         self.mode = mode;
+        if !matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
+            self.keyboard_open = false;
+            self.hotkeys.restore_focus();
+        }
         if mode == Mode::Expanded(Some(Page::Clipboard)) {
             self.clipboard_opened(cx);
         }
@@ -514,10 +720,12 @@ impl Notch {
             self.page_switch = None;
         }
         if !matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
-            self.hover_exit = None;
+            self.hover_timer = None;
         }
         if !matches!(mode, Mode::Preview(_)) {
             self.preview_timeout = None;
+            self.preview_toast = None;
+            self.next_preview = None;
         }
         self.update_idle_start(cx);
         cx.notify();
@@ -665,6 +873,7 @@ impl Notch {
             }
         } else {
             self.calendar = Some(Calendar::default());
+            self.agenda.reset(cx);
         }
         cx.notify();
     }
@@ -677,6 +886,7 @@ impl Notch {
     ) {
         if let Some(calendar) = &mut self.calendar {
             calendar.show_month(month, today);
+            self.agenda.reset(cx);
             cx.notify();
         }
     }
@@ -684,14 +894,14 @@ impl Notch {
     fn date_label(&self, today: NaiveDate, cx: &Context<Self>) -> Stateful<Div> {
         div()
             .id("notch-date")
-            .child(today.format("%a %d %b %Y").to_string())
+            .child(today.format("%d %b").to_string())
             .when(
                 self.page_switch.is_none()
                     && matches!(self.mode, Mode::Expanded(_) | Mode::Notifications),
                 |date| {
                     date.cursor_pointer()
                         .hover(|style| style.text_color(rgb(0xba9cff)))
-                        .on_click(cx.listener(|notch, _, _, cx| notch.toggle_calendar(cx)))
+                        .on_press(cx.listener(|notch, _, _, cx| notch.toggle_calendar(cx)))
                 },
             )
     }
@@ -707,7 +917,7 @@ impl Notch {
             return;
         };
         self.page = Some(page);
-        self.page_switch = Some((Instant::now(), direction, previous));
+        self.page_switch = Some((Instant::now(), previous));
         self.set_mode(Mode::Expanded(self.page), cx);
     }
 
@@ -715,36 +925,33 @@ impl Notch {
         &self,
         direction: PageDirection,
         opacity: f32,
-        prompt_height: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let left = matches!(direction, PageDirection::Left);
-        let (id, icon) = if left {
-            ("previous-page", "‹")
+        let icon = if left {
+            "arrow-left.svg"
         } else {
-            ("next-page", "›")
+            "arrow-right.svg"
         };
+        let theme = self.appearance.read(cx).background;
         div()
-            .id(id)
+            .id(icon)
             .absolute()
-            .top(px(((self.height + prompt_height - PAGE_ARROW_HEIGHT)
-                / 2.0)
-                .max(0.0)))
-            .when(left, |arrow| arrow.left(px(0.0)))
-            .when(!left, |arrow| arrow.right(px(0.0)))
-            .w(px(PAGE_ARROW_WIDTH))
-            .h(px(PAGE_ARROW_HEIGHT))
+            .top(px(3.))
+            .when(left, |d| d.left(px(14.)))
+            .when(!left, |d| d.right(px(14.)))
+            .w(px(34.))
+            .h(px(24.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
-            .text_size(px(26.0))
-            .text_color(rgb(0xffffff))
+            .rounded_full()
+            .bg(rgba(0x83839026))
             .opacity(opacity)
             .cursor_pointer()
-            .hover(|arrow| arrow.bg(rgba(0xffffff20)))
-            .child(icon)
-            .on_click(cx.listener(move |this, _, _, cx| this.switch_page(direction, cx)))
+            .hover(|d| d.bg(rgba(0x89899558)))
+            .child(svg().path(icon).size(px(17.)).text_color(rgb(theme.ink())))
+            .on_press(cx.listener(move |this, _, _, cx| this.switch_page(direction, cx)))
     }
 
     fn open_notification_app(&mut self, key: ToastKey, cx: &mut Context<Self>) {
@@ -777,6 +984,9 @@ impl Notch {
 
     fn dismiss_notification(&mut self, key: ToastKey, cx: &mut Context<Self>) {
         if self.notifications.find(key).is_none() {
+            if self.mode == Mode::Preview(key) {
+                self.finish_preview(cx);
+            }
             return;
         }
         let Ok(listener) = Listener::connect() else {
@@ -786,7 +996,7 @@ impl Notch {
             Ok(()) => {
                 self.notifications.dismiss(key);
                 if self.mode == Mode::Preview(key) {
-                    self.set_mode(self.hover_mode(), cx);
+                    self.finish_preview(cx);
                 }
             }
             Err(error) => {
@@ -796,6 +1006,41 @@ impl Notch {
             }
         }
         cx.notify();
+    }
+
+    fn show_preview(&mut self, toast: Toast, cx: &mut Context<Self>) {
+        self.set_mode(Mode::Preview(toast.key), cx);
+        self.preview_toast = Some(toast);
+        self.preview_timeout = None;
+    }
+
+    fn finish_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.next_preview.take()
+            && !self.pomodoro.awaiting_choice()
+            && self.prayer_banner.is_none()
+        {
+            self.show_preview(next, cx);
+        } else {
+            self.set_mode(self.hover_mode(), cx);
+        }
+    }
+
+    fn hold_preview(&mut self, duration: Duration, cx: &mut Context<Self>) {
+        if let Mode::Preview(key) = self.mode
+            && self.animation.is_none()
+            && self.preview_timeout.is_none()
+        {
+            // Give the notification its full reading time after the notch has opened.
+            let duration = duration.max(MIN_PREVIEW_TIME);
+            self.preview_timeout = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(duration).await;
+                let _ = this.update(cx, |notch, cx| {
+                    if notch.mode == Mode::Preview(key) {
+                        notch.finish_preview(cx);
+                    }
+                });
+            }));
+        }
     }
 
     fn clear_notifications(&mut self, cx: &mut Context<Self>) {
@@ -856,6 +1101,7 @@ impl Notch {
                 );
             }
             if let Some(key) = newest
+                && self.appearance.read(cx).popups.notifications
                 && !self.always_minimal
                 && !self.pomodoro.awaiting_choice()
                 && self.prayer_banner.is_none()
@@ -863,25 +1109,21 @@ impl Notch {
                     self.mode,
                     Mode::Compact | Mode::Collapsed | Mode::Preview(_)
                 )
+                && let Some(toast) = self.notifications.find(key).cloned()
             {
-                self.set_mode(Mode::Preview(key), cx);
-                self.preview_timeout = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(4)).await;
-                    let _ = this.update(cx, |notch, cx| {
-                        if notch.mode == Mode::Preview(key) {
-                            notch.set_mode(notch.hover_mode(), cx);
-                        }
-                    });
-                }));
+                if matches!(self.mode, Mode::Preview(_)) {
+                    self.next_preview = Some(toast);
+                } else {
+                    self.show_preview(toast, cx);
+                }
             }
             if changed {
                 cx.notify();
             }
         }
 
-        if let Mode::Preview(key) = self.mode
-            && self.notifications.find(key).is_none()
-        {
+        if access != Access::Allowed && matches!(self.mode, Mode::Preview(_)) {
+            self.shown_preview = None;
             self.set_mode(self.hover_mode(), cx);
         }
         if access_changed {
@@ -892,9 +1134,14 @@ impl Notch {
     fn sync_notification_artwork(&mut self, toasts: &[Toast], cx: &mut Context<Self>) {
         let keys: HashSet<_> = toasts.iter().map(|toast| toast.key).collect();
         let preview_key = self.shown_preview.as_ref().map(|preview| preview.toast.key);
+        let active_key = self.preview_toast.as_ref().map(|toast| toast.key);
+        let next_key = self.next_preview.as_ref().map(|toast| toast.key);
         let clearing = self.notifications.is_clearing();
         self.notifications.artwork.retain(|key, image| {
-            if clearing || preview_key == Some(*key) || keys.contains(key) {
+            if clearing
+                || [preview_key, active_key, next_key].contains(&Some(*key))
+                || keys.contains(key)
+            {
                 return true;
             }
             if let Some(image) = image.take() {
@@ -958,9 +1205,14 @@ impl Notch {
             .shown_preview
             .as_ref()
             .map(|preview| &preview.toast.app_id);
+        let active_app = self.preview_toast.as_ref().map(|toast| &toast.app_id);
+        let next_app = self.next_preview.as_ref().map(|toast| &toast.app_id);
         let clearing = self.notifications.is_clearing();
         self.notifications.icons.retain(|id, icon| {
-            if clearing || preview_app == Some(id) || apps.contains_key(id) {
+            if clearing
+                || [preview_app, active_app, next_app].contains(&Some(id))
+                || apps.contains_key(id)
+            {
                 return true;
             }
             if let Some(image) = icon.take() {
@@ -1012,10 +1264,19 @@ impl Notch {
             cx,
             surface,
             self.visible_bounds(surface.width),
-            settings.top_gap,
+            settings.gap(),
+            self.shoulder(settings),
             monitor,
         ) {
             eprintln!("Failed to position the notch: {error}");
+        }
+    }
+
+    fn shoulder(&self, s: &AppearanceSettings) -> f32 {
+        if s.layout.floating {
+            0.
+        } else {
+            12_f32.min(self.height)
         }
     }
 
@@ -1029,6 +1290,8 @@ impl Notch {
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         let page = match self.mode {
+            Mode::Expanded(Some(Page::Search)) => Some(SettingsPage::Search),
+            Mode::Expanded(Some(Page::Clipboard)) => Some(SettingsPage::Clipboard),
             Mode::Expanded(Some(Page::PrayerTimes)) => Some(SettingsPage::PrayerTimes),
             Mode::Expanded(Some(Page::Pomodoro)) => Some(SettingsPage::Pomodoro),
             _ => None,
@@ -1059,6 +1322,7 @@ impl Notch {
         self.settings_window = match SettingsView::open(
             self.appearance.clone(),
             self.updates.clone(),
+            self.hotkeys.clone(),
             page.unwrap_or(SettingsPage::General),
             cx,
         ) {
@@ -1071,12 +1335,63 @@ impl Notch {
     }
 }
 
+pub(super) fn shoulders(radius: f32, theme: Background) -> impl IntoElement + Styled {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            for side in [-1., 1.] {
+                let origin = if side < 0. {
+                    bounds.origin
+                } else {
+                    bounds.origin + point(bounds.size.width, px(0.))
+                };
+                let mut path = PathBuilder::fill();
+                path.move_to(origin);
+                for step in 0..=24 {
+                    let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 24.;
+                    path.line_to(
+                        origin
+                            + point(
+                                px(side * radius * (1. - angle.sin())),
+                                px(radius * (1. - angle.cos())),
+                            ),
+                    );
+                }
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(
+                        path,
+                        rgba(
+                            (theme.color() << 8)
+                                | if theme == Background::Glass { 210 } else { 255 },
+                        ),
+                    );
+                }
+            }
+        },
+    )
+    .absolute()
+    .h(px(radius))
+}
+
 impl Render for Notch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = self.render_notch(window, cx);
+        let settings = self.appearance.read(cx);
+        let radius = self.shoulder(settings);
+        let bounds = self.visible_bounds(window.viewport_size().width);
         div()
             .relative()
             .size_full()
-            .child(self.render_notch(window, cx))
+            .child(body)
+            .when(radius > 0., |root| {
+                root.child(
+                    shoulders(radius, settings.background)
+                        .left(bounds.origin.x)
+                        .top(px(0.))
+                        .w(bounds.size.width),
+                )
+            })
     }
 }
 
@@ -1093,6 +1408,9 @@ mod tests {
             Page::Pomodoro,
             Page::FileShelf,
             Page::Clipboard,
+            Page::ScreenTime,
+            Page::TaskManager,
+            Page::Search,
         ];
         assert_eq!(
             Page::Music.neighbor(PageDirection::Left, &settings),
@@ -1104,10 +1422,10 @@ mod tests {
         );
         assert_eq!(
             Page::PrayerTimes.neighbor(PageDirection::Left, &settings),
-            Some(Page::Clipboard)
+            Some(Page::Search)
         );
         assert_eq!(
-            Page::Clipboard.neighbor(PageDirection::Right, &settings),
+            Page::Search.neighbor(PageDirection::Right, &settings),
             Some(Page::PrayerTimes)
         );
     }
@@ -1117,6 +1435,9 @@ mod tests {
         let mut settings = AppearanceSettings::default();
         settings.toggle_page_visibility(Page::FileShelf);
         settings.toggle_page_visibility(Page::Clipboard);
+        settings.toggle_page_visibility(Page::ScreenTime);
+        settings.toggle_page_visibility(Page::TaskManager);
+        settings.toggle_page_visibility(Page::Search);
         settings.toggle_page_visibility(Page::PrayerTimes);
         assert_eq!(
             Page::Music.neighbor(PageDirection::Right, &settings),
@@ -1172,18 +1493,20 @@ impl Notch {
             .map(|_| format!("wi-notch {version} is available"))
     }
 
-    fn render_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let now = Instant::now();
         let settings = self.appearance.read(cx);
         let screen = selected_monitor(&self.displays, settings.monitor.as_deref())
             .map(|monitor| monitor.bounds.size)
             .unwrap_or_else(|| window.viewport_size());
         let surface = Self::surface_size(self.compact_size.1, screen);
-        let page_width = f32::from(screen.width).min(EXPANDED_SIZE.0);
+        let page_width = f32::from(screen.width).min(settings.layout.open_width as f32);
         let update_banner = self.update_banner(now, cx);
-        let pomodoro_prompt = self.pomodoro.awaiting_choice();
+        let pomodoro_prompt =
+            !matches!(self.mode, Mode::Preview(_)) && self.pomodoro.awaiting_choice();
         let prompt_height = if pomodoro_prompt { PROMPT_HEIGHT } else { 0.0 };
-        let panel_top = self.compact_size.1 + prompt_height;
+        let panel_top = HEADER_HEIGHT + prompt_height;
+        let reserved = panel_top + FOOTER_HEIGHT;
         let resting_size = match self.mode {
             Mode::Compact => Some(self.compact_size),
             Mode::Collapsed if pomodoro_prompt => Some(self.compact_size),
@@ -1216,8 +1539,18 @@ impl Notch {
                 let bounds = Bounds::new(point(inset, px(0.0)), size(px(width), px(height)));
                 crate::windows::window::cursor_in_client_bounds(window, bounds)
             });
+        if hovered {
+            self.keyboard_open = false;
+        }
+        if !window_hovered {
+            self.suppress_hover = false;
+        }
         let was_hovered = self.hovered;
-        self.track_hover(hovered, now, cx);
+        self.track_hover(
+            self.keyboard_open || (hovered && !self.suppress_hover),
+            now,
+            cx,
+        );
         if self.hovered != was_hovered {
             let hovered = self.hovered;
             match self.mode {
@@ -1237,8 +1570,10 @@ impl Notch {
             self.update_idle_start(cx);
         }
 
-        let page_transition = self.page_switch.and_then(|(started, direction, previous)| {
-            page_transition_frame(now.saturating_duration_since(started), direction)
+        self.sync_task_manager(cx);
+        self.sync_search(cx);
+        let page_transition = self.page_switch.and_then(|(started, previous)| {
+            page_transition_frame(now.saturating_duration_since(started))
                 .map(|frame| (frame, previous))
         });
         if page_transition.is_none() {
@@ -1247,13 +1582,10 @@ impl Notch {
         let page_opacity = page_transition
             .as_ref()
             .map_or(1.0, |(frame, _)| frame.opacity);
-        let page_offset = px(page_transition
-            .as_ref()
-            .map_or(0.0, |(frame, _)| frame.offset_x));
-
         let settings = self.appearance.read(cx);
         let background = settings.background.color();
-        let rounded = settings.corners == Corners::Rounded;
+        let theme = settings.background;
+        let layout = settings.layout;
         let sync_visualizer = settings.sync_visualizer;
         let prayer_city_id = settings.prayer_city_id;
         let can_switch_page = settings.visible_pages().count() > 1;
@@ -1266,30 +1598,37 @@ impl Notch {
         };
         let calendar_open = self.calendar.is_some();
         let screen_height = f32::from(screen.height);
-        let shelf_height = self
-            .shelf
-            .body_height(page_width)
-            .min((screen_height - panel_top).max(0.0));
-        let clipboard_height = clipboard::BODY_HEIGHT.min((screen_height - panel_top).max(0.0));
-        let volume = self.volume_feedback.frame(now);
-        let standalone_reminder = self.prayer_banner.filter(|_| {
-            !pomodoro_prompt
-                && matches!(
-                    self.mode,
-                    Mode::Compact | Mode::Collapsed | Mode::Preview(_)
-                )
-        });
-        let volume_hud = volume.filter(|_| {
-            !pomodoro_prompt
-                && standalone_reminder.is_none()
-                && update_banner.is_none()
-                && matches!(self.mode, Mode::Compact | Mode::Collapsed)
-        });
+        let page_height = |page| {
+            (settings.page_height(page) as f32 - CHROME_HEIGHT)
+                .min((screen_height - reserved).max(0.))
+        };
+        let shelf_height = page_height(Page::FileShelf);
+        let clipboard_height = page_height(Page::Clipboard);
+        let search_height = page_height(Page::Search);
+        let task_height = page_height(Page::TaskManager);
+        let screen_time_height = page_height(Page::ScreenTime);
+        let status = self
+            .status
+            .as_ref()
+            .filter(|(event, until)| event.enabled(settings.popups) && *until > now)
+            .map(|(event, _)| event.label());
+        let volume = self
+            .volume_feedback
+            .frame(now)
+            .filter(|_| settings.popups.volume && status.is_none());
+        let standalone_reminder = self
+            .prayer_banner
+            .filter(|_| !pomodoro_prompt && matches!(self.mode, Mode::Compact | Mode::Collapsed));
+        let volume_hud = (volume.is_some() || status.is_some())
+            .then_some(())
+            .filter(|_| {
+                !pomodoro_prompt
+                    && standalone_reminder.is_none()
+                    && update_banner.is_none()
+                    && matches!(self.mode, Mode::Compact | Mode::Collapsed)
+            });
         let target = if calendar_open {
-            (
-                EXPANDED_SIZE.0,
-                self.compact_size.1 + calendar::PANEL_HEIGHT,
-            )
+            (page_width, CHROME_HEIGHT + calendar::PANEL_HEIGHT)
         } else if standalone_reminder.is_some() || update_banner.is_some() {
             (PREVIEW_WIDTH, PREVIEW_HEIGHT)
         } else if volume_hud.is_some() {
@@ -1299,20 +1638,22 @@ impl Notch {
                 Mode::Compact => self.compact_size,
                 Mode::Collapsed if pomodoro_prompt => self.compact_size,
                 Mode::Collapsed => COLLAPSED_SIZE,
-                Mode::Expanded(Some(Page::FileShelf)) => {
-                    (page_width, self.compact_size.1 + shelf_height)
-                }
-                Mode::Expanded(Some(Page::Clipboard)) => {
-                    (page_width, self.compact_size.1 + clipboard_height)
-                }
-                Mode::Expanded(Some(_)) => (page_width, EXPANDED_SIZE.1),
-                Mode::Expanded(None) => (EXPANDED_SIZE.0, self.compact_size.1),
+                Mode::Expanded(Some(page)) => (page_width, settings.page_height(page) as f32),
+                Mode::Expanded(None) => (page_width, CHROME_HEIGHT),
                 Mode::Notifications => (
-                    EXPANDED_SIZE.0,
-                    self.compact_size.1 + toolbar_height + self.notifications.list_height(),
+                    page_width,
+                    CHROME_HEIGHT + toolbar_height + self.notifications.list_height(),
                 ),
                 Mode::Preview(_) => (PREVIEW_WIDTH, PREVIEW_HEIGHT),
             }
+        };
+        let extra_height = if (calendar_open || self.mode == Mode::Notifications)
+            && standalone_reminder.is_none()
+            && update_banner.is_none()
+        {
+            (layout.open_height as f32 - target.1).max(0.)
+        } else {
+            0.
         };
         let target = (
             if pomodoro_prompt {
@@ -1320,7 +1661,7 @@ impl Notch {
             } else {
                 target.0.min(page_width)
             },
-            (target.1 + prompt_height).min(screen_height),
+            (target.1 + extra_height + prompt_height).min(screen_height),
         );
         let current_size = (self.width, self.height);
         if target != self.target_size {
@@ -1339,6 +1680,7 @@ impl Notch {
                 self.animation = None;
             }
         }
+        let preview_duration = settings.animation.popup_time();
         let switching_panels = matches!(self.mode, Mode::Expanded(_) | Mode::Notifications);
         // Keep the taller panel visible while it is being clipped to the next panel's height.
         if self.closing_panel.is_some()
@@ -1356,7 +1698,23 @@ impl Notch {
             _ => None,
         }
         .filter(|page| settings.page_visible(*page));
+        // The outgoing page keeps its own geometry until its fade finishes.
+        let top_inset = if shown_calendar.is_some() || shown_mode == Mode::Notifications {
+            extra_height * 0.5
+        } else {
+            match visible_page {
+                Some(Page::PrayerTimes) => {
+                    (page_height(Page::PrayerTimes) - crate::notch_geometry::PANEL_HEIGHT).max(0.)
+                        * 0.5
+                }
+                Some(Page::Pomodoro) => {
+                    (page_height(Page::Pomodoro) - pomodoro::HEIGHT).max(0.) * 0.5
+                }
+                _ => 0.,
+            }
+        };
         let prayer_visible = visible_page == Some(Page::PrayerTimes);
+        self.hold_preview(preview_duration, cx);
         let prayer = if prayer_visible || self.mode == Mode::Expanded(Some(Page::PrayerTimes)) {
             let now = Utc::now();
             self.update_prayer_schedule(prayer_city_id, now);
@@ -1371,7 +1729,7 @@ impl Notch {
             || Local::now().date_naive(),
             |(schedule, now)| now.with_timezone(&schedule.city.zone).date_naive(),
         );
-        let volume_stretch = volume_hud.map_or(0.0, |frame| frame.stretch);
+        let volume_stretch = volume_hud.and(volume).map_or(0.0, |frame| frame.stretch);
         if (self.width, self.height) != current_size || self.volume_stretch != volume_stretch {
             self.volume_stretch = volume_stretch;
             self.sync_placement(window, cx);
@@ -1406,7 +1764,7 @@ impl Notch {
         let list_height = self
             .notifications
             .list_height()
-            .min((screen_height - panel_top - toolbar_height).max(0.0));
+            .min((screen_height - reserved - toolbar_height).max(0.0));
         // The prompt keeps the notch wide while the panel beneath it shrinks.
         let panel_expansion = if pomodoro_prompt && shown_mode != Mode::Expanded(None) {
             let panel_height = if shown_mode == Mode::Notifications {
@@ -1415,10 +1773,16 @@ impl Notch {
                 shelf_height
             } else if visible_page == Some(Page::Clipboard) {
                 clipboard_height
+            } else if visible_page == Some(Page::ScreenTime) {
+                screen_time_height
+            } else if visible_page == Some(Page::TaskManager) {
+                task_height
+            } else if visible_page == Some(Page::Search) {
+                search_height
             } else {
-                EXPANDED_SIZE.1 - self.compact_size.1
+                EXPANDED_SIZE.1 - CHROME_HEIGHT
             };
-            expansion.min(((self.height - panel_top) / panel_height.max(1.0)).clamp(0.0, 1.0))
+            expansion.min(((self.height - reserved) / panel_height.max(1.0)).clamp(0.0, 1.0))
         } else {
             expansion
         };
@@ -1462,6 +1826,9 @@ impl Notch {
         let content_opacity = player_opacity * page_opacity;
         let page_body_visible = shown_calendar.is_none() && content_opacity > 0.0;
 
+        let radius = px((layout.closed_corners as f32 * (1. - expansion)
+            + layout.open_corners as f32 * expansion)
+            .min(self.height / 2.));
         let notch = div()
             .id("notch")
             .absolute()
@@ -1477,9 +1844,12 @@ impl Notch {
                 self.mode == Mode::Expanded(Some(Page::FileShelf)) || self.shelf.gesture.is_some(),
                 |notch| notch.child(Self::shelf_pointer_tracking(cx)),
             )
-            .bg(rgb(background))
-            .when(rounded, |notch| notch.rounded_xl())
-            .text_color(rgb(0xffffff))
+            .bg(rgba(
+                (background << 8) | if theme == Background::Glass { 210 } else { 255 },
+            ))
+            .rounded_b(radius)
+            .when(layout.floating, |n| n.rounded_t(radius))
+            .text_color(rgb(theme.ink()))
             .font_weight(FontWeight(600.0));
 
         if let Some((reminder, _)) = standalone_reminder {
@@ -1507,7 +1877,7 @@ impl Notch {
                             .text_color(rgb(0xb7d8ff))
                             .child("Open Update settings"),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.update_banner_until = None;
                         this.open_settings_page(Some(SettingsPage::Update), cx);
                         cx.notify();
@@ -1515,7 +1885,18 @@ impl Notch {
             );
         }
 
-        if let Some(volume) = volume_hud {
+        if volume_hud.is_some()
+            && let Some(text) = status.as_ref()
+        {
+            return notch.justify_center().child(
+                div()
+                    .max_w(px(290.))
+                    .truncate()
+                    .text_size(px(14.))
+                    .child(text.clone()),
+            );
+        }
+        if let Some(volume) = volume_hud.and(volume) {
             let opacity = ((self.height - COLLAPSED_SIZE.1) / 22.0).clamp(0.0, 1.0);
             return notch.justify_center().child(
                 volume_bar(volume)
@@ -1528,8 +1909,8 @@ impl Notch {
             return notch;
         }
 
-        if let Mode::Preview(key) = self.mode
-            && let Some(toast) = self.notifications.find(key)
+        if let Mode::Preview(_) = self.mode
+            && let Some(toast) = self.preview_toast.as_ref()
         {
             self.shown_preview = Some(ShownPreview {
                 toast: toast.clone(),
@@ -1545,7 +1926,7 @@ impl Notch {
                                 view.update(cx, |notch, cx| notch.dismiss_notification(key, cx));
                         }),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_notifications(cx))),
+                    .on_press(cx.listener(|this, _, _, cx| this.toggle_notifications(cx))),
             );
         }
 
@@ -1556,13 +1937,64 @@ impl Notch {
             1.0
         };
         let header = div()
-            .h(px(self.compact_size.1))
+            .h(px(
+                self.compact_size.1 + (HEADER_HEIGHT - self.compact_size.1) * expansion
+            ))
             .flex_none()
             .flex()
             .items_center()
             .opacity(header_opacity * clock_opacity);
         let header = if let Some((reminder, _)) = self.prayer_banner {
             header.child(prayer_times::reminder_banner(reminder))
+        } else if player_opacity > 0.
+            && matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications)
+        {
+            let (label, time) = if let Some((schedule, time)) = prayer {
+                (
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(self.date_label(today, cx))
+                        .max_w(px(230.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.muted()))
+                        .child(schedule.city.name)
+                        .into_any_element(),
+                    div()
+                        .text_size(px(11.))
+                        .child(
+                            time.with_timezone(&schedule.city.zone)
+                                .format("%-I:%M %p")
+                                .to_string(),
+                        )
+                        .into_any_element(),
+                )
+            } else {
+                (
+                    self.date_label(today, cx)
+                        .text_color(rgb(theme.muted()))
+                        .text_size(px(11.))
+                        .into_any_element(),
+                    self.clock.clone().into_any_element(),
+                )
+            };
+            let info = header
+                .w(px(page_width - 104.))
+                .justify_center()
+                .gap(px(10.))
+                .opacity(player_opacity * clock_opacity);
+            if let Some(text) = status {
+                info.justify_center()
+                    .child(div().truncate().text_size(px(13.)).child(text))
+            } else if let Some(frame) =
+                volume.filter(|_| visible_page != Some(Page::Music) || calendar_open)
+            {
+                info.justify_center().child(volume_bar(frame).w(px(220.)))
+            } else {
+                info.child(label).child(time)
+            }
         } else if let Some(volume) = volume {
             let available_width = (self.width - 88.0).clamp(0.0, 226.0);
             header.child(
@@ -1571,79 +2003,32 @@ impl Notch {
                     .relative()
                     .left(px(volume.stretch / 2.0)),
             )
+        } else if self.mode == Mode::Compact && self.pomodoro.in_cycle() && date_opacity == 0.0 {
+            header
+                .relative()
+                .w_full()
+                .justify_center()
+                .child(self.clock.clone())
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(10.0))
+                        .top(px(0.0))
+                        .bottom(px(0.0))
+                        .flex()
+                        .items_center()
+                        .child(self.compact_pomodoro(now)),
+                )
         } else {
-            let header = header.when(page_transition.is_some(), |header| {
-                header.relative().left(page_offset).opacity(page_opacity)
-            });
-            if let Some((schedule, now)) = prayer {
-                header
-                    .relative()
-                    .w_full()
-                    .justify_center()
-                    .child(
-                        prayer_times::header(
-                            schedule,
-                            now,
-                            self.date_label(today, cx),
-                            date_opacity,
-                        )
-                        .opacity(player_opacity),
-                    )
-                    .when(player_opacity < 1.0, |header| {
-                        header.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(1.0 - player_opacity)
-                                .child(self.clock.clone()),
-                        )
-                    })
-            } else if self.mode == Mode::Compact && self.pomodoro.in_cycle() && date_opacity == 0.0
-            {
-                header
-                    .relative()
-                    .w_full()
-                    .justify_center()
-                    .child(self.clock.clone())
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(10.0))
-                            .top(px(0.0))
-                            .bottom(px(0.0))
-                            .flex()
-                            .items_center()
-                            .child(self.compact_pomodoro(now)),
-                    )
-            } else {
-                header
-                    .when(date_opacity > 0.0, |header| {
-                        let date_width = 104.0;
-                        let gap = 8.0;
-                        let shift = (date_width + gap) * (1.0 - date_opacity) / 2.0;
-                        header
-                            .relative()
-                            .left(page_offset - px(shift))
-                            .gap(px(gap))
-                            .child(
-                                self.date_label(today, cx)
-                                    .w(px(date_width))
-                                    .whitespace_nowrap()
-                                    .opacity(date_opacity)
-                                    .text_size(px(12.0)),
-                            )
-                    })
-                    .child(self.clock.clone())
-            }
+            header
+                .opacity(header_opacity * clock_opacity * (1. - date_opacity))
+                .child(self.clock.clone())
         };
 
         let header = header.when_some(wave, |header, frame| {
             header.relative().w_full().justify_center().child(
                 frame
-                    .bars()
+                    .bars(theme.ink())
                     .absolute()
                     .right(px(10.0))
                     .top(px(0.0))
@@ -1651,13 +2036,34 @@ impl Notch {
             )
         });
 
+        let footer =
+            matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications) && player_opacity > 0.;
+        let bottom = footer.then(|| {
+            div()
+                .absolute()
+                .bottom(px(0.))
+                .w_full()
+                .h(px(FOOTER_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(player_opacity * clock_opacity)
+                .child(self.navigation(cx))
+        });
         notch
             .child(header)
             .when(pomodoro_prompt, |notch| {
                 notch.child(self.pomodoro_prompt(cx))
             })
+            .when(top_inset > 0., |n| {
+                n.child(div().flex_none().h(px(top_inset)))
+            })
             .when_some(shown_calendar, |notch, calendar| {
-                notch.child(calendar.panel(today, cx).opacity(player_opacity))
+                notch.child(
+                    calendar
+                        .panel(today, &self.agenda, theme, cx)
+                        .opacity(player_opacity),
+                )
             })
             .when(
                 visible_page == Some(Page::Music) && page_body_visible,
@@ -1666,7 +2072,6 @@ impl Notch {
                         div()
                             .relative()
                             .flex_none()
-                            .left(page_offset)
                             .opacity(content_opacity)
                             .child(self.music_player.clone()),
                     )
@@ -1676,10 +2081,9 @@ impl Notch {
                 prayer.filter(|_| page_body_visible),
                 |notch, (schedule, now)| {
                     notch.child(
-                        prayer_times::panel(schedule, now, background)
+                        prayer_times::panel(schedule, now, theme)
                             .relative()
                             .flex_none()
-                            .left(page_offset)
                             .opacity(content_opacity),
                     )
                 },
@@ -1688,10 +2092,9 @@ impl Notch {
                 visible_page == Some(Page::Pomodoro) && page_body_visible,
                 |notch| {
                     notch.child(
-                        self.pomodoro_panel(now, cx)
+                        self.pomodoro_panel(now, page_width, cx)
                             .relative()
                             .flex_none()
-                            .left(page_offset)
                             .opacity(content_opacity),
                     )
                 },
@@ -1702,7 +2105,6 @@ impl Notch {
                     notch.child(
                         self.shelf_panel(page_width, shelf_height, cx)
                             .relative()
-                            .left(page_offset)
                             .opacity(content_opacity),
                     )
                 },
@@ -1713,7 +2115,36 @@ impl Notch {
                     notch.child(
                         self.clipboard_panel(page_width, clipboard_height, cx)
                             .relative()
-                            .left(page_offset)
+                            .opacity(content_opacity),
+                    )
+                },
+            )
+            .when(
+                visible_page == Some(Page::ScreenTime) && page_body_visible,
+                |notch| {
+                    notch.child(
+                        self.screen_time_panel(page_width, screen_time_height, cx)
+                            .relative()
+                            .opacity(content_opacity),
+                    )
+                },
+            )
+            .when(
+                visible_page == Some(Page::TaskManager) && page_body_visible,
+                |notch| {
+                    notch.child(
+                        self.task_manager_panel(page_width, task_height, cx)
+                            .relative()
+                            .opacity(content_opacity),
+                    )
+                },
+            )
+            .when(
+                visible_page == Some(Page::Search) && page_body_visible,
+                |notch| {
+                    notch.child(
+                        self.search_panel(page_width, search_height, cx)
+                            .relative()
                             .opacity(content_opacity),
                     )
                 },
@@ -1723,7 +2154,7 @@ impl Notch {
                     div()
                         .absolute()
                         .top(px(panel_top))
-                        .bottom(px(0.0))
+                        .bottom(px(FOOTER_HEIGHT))
                         .left(px(PAGE_ARROW_WIDTH))
                         .right(px(PAGE_ARROW_WIDTH))
                         .occlude(),
@@ -1736,18 +2167,8 @@ impl Notch {
                     && player_opacity > 0.0,
                 |notch| {
                     notch
-                        .child(self.page_arrow(
-                            PageDirection::Left,
-                            player_opacity,
-                            prompt_height,
-                            cx,
-                        ))
-                        .child(self.page_arrow(
-                            PageDirection::Right,
-                            player_opacity,
-                            prompt_height,
-                            cx,
-                        ))
+                        .child(self.page_arrow(PageDirection::Left, player_opacity, cx))
+                        .child(self.page_arrow(PageDirection::Right, player_opacity, cx))
                 },
             )
             .when(
@@ -1799,37 +2220,7 @@ impl Notch {
                     )
                 },
             )
-            .when(
-                matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications)
-                    && player_opacity > 0.0,
-                |notch| {
-                    notch
-                        .child(
-                            self.notifications.bell().opacity(player_opacity).on_click(
-                                cx.listener(|this, _, _, cx| this.toggle_notifications(cx)),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .id("open-settings")
-                                .absolute()
-                                .top(px(5.0))
-                                .right(px(12.0))
-                                .size(px(25.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .opacity(player_opacity)
-                                .cursor_pointer()
-                                .hover(|style| style.bg(rgba(0xffffff20)))
-                                .font_family("Segoe UI Symbol")
-                                .text_size(px(16.0))
-                                .child("⚙")
-                                .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
-                        )
-                },
-            )
+            .children(bottom)
             .when(closing.is_some() && player_opacity > 0.0, |notch| {
                 notch.child(
                     div()

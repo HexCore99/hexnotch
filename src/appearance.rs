@@ -13,10 +13,38 @@ pub const MIN_IDLE_COLLAPSE_DELAY_SECS: u32 = 5;
 pub const MAX_IDLE_COLLAPSE_DELAY_SECS: u32 = 300;
 pub const MIN_ANIMATION_MS: u32 = 100;
 pub const MAX_ANIMATION_MS: u32 = 1500;
+pub const MIN_CLIPBOARD_ITEMS: u32 = 5;
+pub const MAX_CLIPBOARD_ITEMS: u32 = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ClipboardSettings {
+    pub persistent: bool,
+    pub history_limit: u32,
+}
+
+impl Default for ClipboardSettings {
+    fn default() -> Self {
+        Self {
+            persistent: false,
+            history_limit: MAX_CLIPBOARD_ITEMS,
+        }
+    }
+}
+
+impl ClipboardSettings {
+    pub fn limit(self) -> u32 {
+        self.history_limit
+            .clamp(MIN_CLIPBOARD_ITEMS, MAX_CLIPBOARD_ITEMS)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AnimationSettings {
+    pub hover_ms: u32,
+    pub leave_ms: u32,
+    pub popup_ms: u32,
     expand_ms: u32,
     shrink_ms: u32,
 }
@@ -24,6 +52,9 @@ pub struct AnimationSettings {
 impl Default for AnimationSettings {
     fn default() -> Self {
         Self {
+            hover_ms: 250,
+            leave_ms: 1000,
+            popup_ms: 1500,
             expand_ms: 675,
             shrink_ms: 675,
         }
@@ -31,6 +62,10 @@ impl Default for AnimationSettings {
 }
 
 impl AnimationSettings {
+    pub fn popup_time(self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.popup_ms.clamp(250, 8000).into())
+    }
+
     pub fn duration_ms(self, expanding: bool) -> u32 {
         let duration = if expanding {
             self.expand_ms
@@ -38,15 +73,6 @@ impl AnimationSettings {
             self.shrink_ms
         };
         duration.clamp(MIN_ANIMATION_MS, MAX_ANIMATION_MS)
-    }
-
-    pub fn set_duration_ms(&mut self, expanding: bool, duration: u32) {
-        let duration = duration.clamp(MIN_ANIMATION_MS, MAX_ANIMATION_MS);
-        if expanding {
-            self.expand_ms = duration;
-        } else {
-            self.shrink_ms = duration;
-        }
     }
 }
 
@@ -56,13 +82,69 @@ pub enum Background {
     #[default]
     Black,
     Charcoal,
+    Wallpaper,
+    Glass,
+    Light,
+    Ocean,
+    Forest,
+    Sunset,
+    Rose,
+    Violet,
 }
 
 impl Background {
+    pub const THEMES: [(Self, &'static str); 10] = [
+        (Self::Wallpaper, "Wallpaper"),
+        (Self::Glass, "Glass"),
+        (Self::Black, "Black"),
+        (Self::Charcoal, "Graphite"),
+        (Self::Light, "Light"),
+        (Self::Ocean, "Ocean"),
+        (Self::Forest, "Forest"),
+        (Self::Sunset, "Sunset"),
+        (Self::Rose, "Rose"),
+        (Self::Violet, "Violet"),
+    ];
+    pub fn ink(self) -> u32 {
+        if self == Self::Light {
+            0x181922
+        } else {
+            0xffffff
+        }
+    }
+    pub fn muted(self) -> u32 {
+        if self == Self::Light {
+            0x505260
+        } else {
+            0xb0b0b6
+        }
+    }
+    pub fn accent(self) -> u32 {
+        match self {
+            Self::Wallpaper => crate::windows::wallpaper::palette().1,
+            Self::Glass | Self::Charcoal => 0x2ce0eb,
+            Self::Black => 0x7568ff,
+            Self::Light => 0x5146ce,
+            Self::Ocean => 0x63cfff,
+            Self::Forest => 0x82e5a1,
+            Self::Sunset => 0xffa569,
+            Self::Rose => 0xff94c7,
+            Self::Violet => 0xbca3ff,
+        }
+    }
+
     pub fn color(self) -> u32 {
         match self {
             Self::Black => 0x000000,
-            Self::Charcoal => 0x202020,
+            Self::Charcoal => 0x29292e,
+            Self::Wallpaper => crate::windows::wallpaper::palette().0,
+            Self::Glass => 0x26272b,
+            Self::Light => 0xe5e6ee,
+            Self::Ocean => 0x142d40,
+            Self::Forest => 0x162f25,
+            Self::Sunset => 0x502d24,
+            Self::Rose => 0x422637,
+            Self::Violet => 0x322a47,
         }
     }
 }
@@ -126,21 +208,36 @@ impl Default for SoundSetting {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(PartialOrd, Ord)]
 pub enum NotchPage {
     Music,
     PrayerTimes,
     Pomodoro,
     FileShelf,
     Clipboard,
+    ScreenTime,
+    TaskManager,
+    Search,
 }
 
 impl NotchPage {
-    pub const DEFAULT_ORDER: [Self; 5] = [
+    pub const fn minimum_height(self) -> u32 {
+        match self {
+            Self::ScreenTime => 225,
+            Self::Pomodoro => 261,
+            _ => 211,
+        }
+    }
+
+    pub const DEFAULT_ORDER: [Self; 8] = [
         Self::Music,
         Self::PrayerTimes,
         Self::Pomodoro,
         Self::FileShelf,
         Self::Clipboard,
+        Self::ScreenTime,
+        Self::TaskManager,
+        Self::Search,
     ];
 
     pub fn label(self) -> &'static str {
@@ -148,13 +245,16 @@ impl NotchPage {
             Self::Music => "Music",
             Self::PrayerTimes => "Prayer Times",
             Self::Pomodoro => "Pomodoro",
-            Self::FileShelf => "File Shelf",
+            Self::FileShelf => "Shelf",
             Self::Clipboard => "Clipboard",
+            Self::ScreenTime => "Screen Time",
+            Self::TaskManager => "Task Manager",
+            Self::Search => "Search",
         }
     }
 }
 
-fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 5], D::Error>
+fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 8], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -171,7 +271,16 @@ where
             if order.len() == 4 && !order.contains(&NotchPage::Clipboard) {
                 order.push(NotchPage::Clipboard);
             }
-            <[NotchPage; 5]>::try_from(order).ok()
+            if order.len() == 5 && !order.contains(&NotchPage::ScreenTime) {
+                order.push(NotchPage::ScreenTime);
+            }
+            if order.len() == 6 && !order.contains(&NotchPage::TaskManager) {
+                order.push(NotchPage::TaskManager);
+            }
+            if order.len() == 7 && !order.contains(&NotchPage::Search) {
+                order.push(NotchPage::Search);
+            }
+            <[NotchPage; 8]>::try_from(order).ok()
         })
         .filter(|order| {
             NotchPage::DEFAULT_ORDER
@@ -189,22 +298,76 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Layout {
+    pub floating: bool,
+    pub closed_width: u32,
+    pub closed_height: u32,
+    pub open_width: u32,
+    pub open_height: u32,
+    pub closed_corners: u32,
+    pub open_corners: u32,
+}
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            floating: false,
+            closed_width: 150,
+            closed_height: 35,
+            open_width: 480,
+            open_height: crate::notch_geometry::STANDARD_HEIGHT,
+            closed_corners: 12,
+            open_corners: 12,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Popups {
+    pub volume: bool,
+    pub microphone: bool,
+    pub caps_lock: bool,
+    pub brightness: bool,
+    pub bluetooth: bool,
+    pub notifications: bool,
+}
+impl Default for Popups {
+    fn default() -> Self {
+        Self {
+            volume: true,
+            microphone: true,
+            caps_lock: true,
+            brightness: true,
+            bluetooth: true,
+            notifications: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
+    pub page_heights: std::collections::BTreeMap<NotchPage, u32>,
+    pub popups: Popups,
+    pub layout: Layout,
     pub background: Background,
     pub corners: Corners,
     pub animation: AnimationSettings,
+    pub clipboard: ClipboardSettings,
     pub notification_sounds: NotificationSounds,
     pub top_gap: u32,
-    pub offset: u32,
     pub monitor: Option<String>,
     pub open_on_startup: bool,
     pub auto_minimal: bool,
     pub always_minimal: bool,
     pub sync_visualizer: bool,
+    pub shortcuts: crate::windows::hotkeys::Bindings,
+    pub search_favorites: Vec<PathBuf>,
+    pub search_locations: Vec<PathBuf>,
     #[serde(deserialize_with = "deserialize_page_order")]
-    pub page_order: [NotchPage; 5],
+    pub page_order: [NotchPage; 8],
     #[serde(deserialize_with = "deserialize_hidden_pages")]
     hidden_pages: Vec<NotchPage>,
     pub idle_collapse_delay_secs: u32,
@@ -218,16 +381,22 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             background: Background::Black,
+            popups: Popups::default(),
+            layout: Layout::default(),
             corners: Corners::Rounded,
             animation: AnimationSettings::default(),
+            clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
             top_gap: 0,
-            offset: 5,
+            page_heights: Default::default(),
             monitor: None,
             open_on_startup: true,
             auto_minimal: false,
             always_minimal: false,
             sync_visualizer: false,
+            shortcuts: Default::default(),
+            search_favorites: Vec::new(),
+            search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
             hidden_pages: Vec::new(),
             idle_collapse_delay_secs: 20,
@@ -240,6 +409,25 @@ impl Default for AppearanceSettings {
 }
 
 impl AppearanceSettings {
+    pub fn gap(&self) -> u32 {
+        if self.layout.floating {
+            self.top_gap
+        } else {
+            0
+        }
+    }
+
+    pub fn page_height(&self, page: NotchPage) -> u32 {
+        self.page_heights
+            .get(&page)
+            .copied()
+            .unwrap_or(self.layout.open_height)
+            .clamp(
+                page.minimum_height(),
+                crate::notch_geometry::MAX_OPEN_HEIGHT,
+            )
+    }
+
     pub fn page_visible(&self, page: NotchPage) -> bool {
         !self.hidden_pages.contains(&page)
     }
@@ -293,7 +481,35 @@ impl AppearanceSettings {
             }
             settings.insert("pomodoro_session_names".to_owned(), Value::Array(names));
         }
-        serde_json::from_value(data).unwrap_or_default()
+        let legacy = data.get("layout").is_none();
+        let previous_default = data.get("page_heights").is_none()
+            && data.pointer("/layout/open_height").and_then(Value::as_u64) == Some(211);
+        let mut settings: Self = serde_json::from_value(data).unwrap_or_default();
+        if legacy {
+            settings.layout.floating = settings.top_gap > 0;
+            if settings.corners == Corners::Square {
+                settings.layout.closed_corners = 0;
+                settings.layout.open_corners = 0;
+            }
+        }
+        let l = &mut settings.layout;
+        if previous_default {
+            l.open_height = crate::notch_geometry::STANDARD_HEIGHT;
+        }
+        l.closed_width = l.closed_width.clamp(150, 320);
+        l.closed_height = l.closed_height.clamp(30, 54);
+        l.open_width = l
+            .open_width
+            .clamp(480, crate::notch_geometry::MAX_OPEN_WIDTH);
+        l.open_height = l.open_height.clamp(
+            crate::notch_geometry::EXPANDED_SIZE.1 as u32,
+            crate::notch_geometry::MAX_OPEN_HEIGHT,
+        );
+        l.closed_corners = l.closed_corners.min(28);
+        l.open_corners = l.open_corners.min(48);
+        // Migrate old individual file selections without losing offline drives.
+        settings.search_locations.retain(|path| !path.is_file());
+        settings
     }
 
     fn save_to(&self, directory: &Path) -> io::Result<()> {
@@ -321,20 +537,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_styles_preserve_position_and_square_corners() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"top_gap":8,"corners":"square"}"#,
+        )?;
+        let mut s = AppearanceSettings::load_from(dir.path());
+        assert_eq!(s.gap(), 8);
+        assert_eq!((s.layout.closed_corners, s.layout.open_corners), (0, 0));
+        s.layout.floating = false;
+        s.save_to(dir.path())?;
+        let saved = AppearanceSettings::load_from(dir.path());
+        assert_eq!(saved.gap(), 0);
+        assert_eq!(saved.top_gap, 8);
+        Ok(())
+    }
+
+    #[test]
+    fn page_height_defaults_and_overrides_survive_reordering() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"layout":{"open_height":211}}"#,
+        )?;
+        let mut s = AppearanceSettings::load_from(dir.path());
+        for page in s.page_order {
+            assert_eq!(s.page_height(page), 285);
+        }
+        s.page_heights.insert(NotchPage::Clipboard, 350);
+        s.page_order.rotate_left(2);
+        s.save_to(dir.path())?;
+        let saved = AppearanceSettings::load_from(dir.path());
+        assert_eq!(saved.page_height(NotchPage::Clipboard), 350);
+        assert_eq!(saved.page_height(NotchPage::Music), 285);
+        Ok(())
+    }
+
+    #[test]
+    fn old_timing_preferences_gain_popup_and_hover_defaults() {
+        let old: AppearanceSettings =
+            serde_json::from_str(r#"{"animation":{"expand_ms":425,"shrink_ms":500}}"#).unwrap();
+        assert_eq!(old.animation.expand_ms, 425);
+        assert_eq!(old.animation.leave_ms, 1000);
+        assert_eq!(old.animation.hover_ms, 250);
+        assert_eq!(old.animation.popup_time().as_millis(), 1500);
+        assert_eq!(old.popups, Popups::default());
+    }
+
+    #[test]
+    fn themes_and_custom_dimensions_round_trip() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for (background, _) in Background::THEMES {
+            let s = AppearanceSettings {
+                background,
+                top_gap: 8,
+                layout: Layout {
+                    floating: true,
+                    closed_width: 254,
+                    closed_height: 41,
+                    open_width: 660,
+                    open_height: 270,
+                    closed_corners: 17,
+                    open_corners: 28,
+                },
+                ..Default::default()
+            };
+            s.save_to(dir.path())?;
+            assert_eq!(AppearanceSettings::load_from(dir.path()), s);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_and_malformed_files_use_defaults() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let defaults = AppearanceSettings {
             background: Background::Black,
+            popups: Popups::default(),
+            layout: Layout::default(),
             corners: Corners::Rounded,
             animation: AnimationSettings::default(),
+            clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
             top_gap: 0,
-            offset: 5,
+            page_heights: Default::default(),
             monitor: None,
             open_on_startup: true,
             auto_minimal: false,
             always_minimal: false,
             sync_visualizer: false,
+            shortcuts: Default::default(),
+            search_favorites: Vec::new(),
+            search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
             hidden_pages: Vec::new(),
             idle_collapse_delay_secs: 20,
@@ -373,7 +668,6 @@ mod tests {
             assert!(sound.custom_file.is_none());
         }
         assert_eq!(settings.top_gap, 0);
-        assert_eq!(settings.offset, 5);
         assert_eq!(settings.monitor, None);
         assert!(!settings.auto_minimal);
         assert!(!settings.always_minimal);
@@ -407,6 +701,9 @@ mod tests {
                 NotchPage::PrayerTimes,
                 NotchPage::FileShelf,
                 NotchPage::Clipboard,
+                NotchPage::ScreenTime,
+                NotchPage::TaskManager,
+                NotchPage::Search,
             ]
         );
         assert!(!settings.page_visible(NotchPage::Music));
@@ -429,9 +726,58 @@ mod tests {
                 NotchPage::Music,
                 NotchPage::Pomodoro,
                 NotchPage::Clipboard,
+                NotchPage::ScreenTime,
+                NotchPage::TaskManager,
+                NotchPage::Search,
             ],
         );
         assert!(!settings.page_visible(NotchPage::FileShelf));
+    }
+
+    #[test]
+    fn five_page_order_appends_screen_time_without_unhiding_pages() {
+        let settings: AppearanceSettings = serde_json::from_str(
+            r#"{"page_order":["clipboard","music","prayer_times","pomodoro","file_shelf"],"hidden_pages":["music"]}"#,
+        ).unwrap();
+        assert_eq!(settings.page_order[0], NotchPage::Clipboard);
+        assert_eq!(settings.page_order[5], NotchPage::ScreenTime);
+        assert!(!settings.page_visible(NotchPage::Music));
+    }
+
+    #[test]
+    fn six_page_order_preserves_screen_time_and_appends_task_manager() {
+        let settings: AppearanceSettings = serde_json::from_str(
+            r#"{"page_order":["screen_time","pomodoro","music","prayer_times","clipboard","file_shelf"],"hidden_pages":["screen_time"]}"#,
+        ).unwrap();
+        assert_eq!(settings.page_order[0], NotchPage::ScreenTime);
+        assert_eq!(settings.page_order[6], NotchPage::TaskManager);
+        assert!(!settings.page_visible(NotchPage::ScreenTime));
+    }
+
+    #[test]
+    fn existing_order_adds_search_and_empty_scope_stays_empty() {
+        let settings: AppearanceSettings = serde_json::from_str(
+            r#"{"page_order":["task_manager","screen_time","pomodoro","music","prayer_times","clipboard","file_shelf"],"search_locations":[]}"#,
+        ).unwrap();
+        assert_eq!(settings.page_order[0], NotchPage::TaskManager);
+        assert_eq!(settings.page_order[7], NotchPage::Search);
+        assert!(settings.search_locations.is_empty());
+    }
+
+    #[test]
+    fn legacy_search_files_are_ignored_and_never_deleted() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "keep")?;
+        let mut settings = AppearanceSettings::default();
+        settings.search_locations = vec![file.clone(), dir.path().to_owned()];
+        settings.save_to(dir.path())?;
+        assert_eq!(
+            AppearanceSettings::load_from(dir.path()).search_locations,
+            vec![dir.path().to_owned()]
+        );
+        assert_eq!(fs::read_to_string(file)?, "keep");
+        Ok(())
     }
 
     #[test]
@@ -489,10 +835,17 @@ mod tests {
         let directory = temp.path().join("wi-notch");
         let settings = AppearanceSettings {
             background: Background::Charcoal,
+            popups: Popups::default(),
+            layout: Layout::default(),
             corners: Corners::Square,
             animation: AnimationSettings {
                 expand_ms: 400,
                 shrink_ms: 850,
+                ..Default::default()
+            },
+            clipboard: ClipboardSettings {
+                persistent: true,
+                history_limit: 17,
             },
             notification_sounds: NotificationSounds {
                 notification: SoundSetting {
@@ -506,18 +859,24 @@ mod tests {
                 ..Default::default()
             },
             top_gap: 125,
-            offset: 15,
+            page_heights: Default::default(),
             monitor: Some("DISPLAY2".into()),
             open_on_startup: false,
             auto_minimal: true,
             always_minimal: true,
             sync_visualizer: true,
+            shortcuts: Default::default(),
+            search_favorites: vec![PathBuf::from("D:/Projects/Notes.txt")],
+            search_locations: vec![PathBuf::from(r"D:\Projects")],
             page_order: [
                 NotchPage::Pomodoro,
                 NotchPage::Music,
                 NotchPage::PrayerTimes,
                 NotchPage::FileShelf,
                 NotchPage::Clipboard,
+                NotchPage::ScreenTime,
+                NotchPage::TaskManager,
+                NotchPage::Search,
             ],
             hidden_pages: vec![NotchPage::Music],
             idle_collapse_delay_secs: 45,

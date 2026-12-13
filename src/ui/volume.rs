@@ -68,6 +68,7 @@ fn fill_for(volume: Volume) -> f32 {
 #[derive(Default)]
 pub(super) struct VolumeFeedback {
     last_reading: Option<OutputVolume>,
+    pub(super) display_time: Option<Duration>,
     hide_at: Option<Instant>,
     fill: Option<FillAnimation>,
     stretch: Option<LimitStretch>,
@@ -133,7 +134,7 @@ impl VolumeFeedback {
                             started: now,
                         });
                     }
-                    self.hide_at = Some(now + DISPLAY_TIME);
+                    self.hide_at = Some(now + self.display_time.unwrap_or(DISPLAY_TIME));
                 } else if self.hide_at.is_some_and(|deadline| now >= deadline) {
                     self.hide_at = None;
                 }
@@ -149,7 +150,7 @@ impl VolumeFeedback {
     }
 }
 
-fn volume_icon(volume: Volume) -> &'static str {
+pub(super) fn volume_icon(volume: Volume) -> &'static str {
     match (volume.muted, volume.percent) {
         (true, _) | (_, 0) => "volume-mute.svg",
         (_, 1..=33) => "volume-low.svg",
@@ -208,6 +209,28 @@ mod tests {
             volume: Volume { percent, muted },
             peak: None,
         })
+    }
+
+    #[test]
+    fn volume_uses_configured_popup_duration() {
+        let mut feedback = VolumeFeedback {
+            display_time: Some(Duration::from_millis(650)),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        feedback.update(reading("speakers", 20, false), now, NO_KEYS);
+        feedback.update(reading("speakers", 40, false), now, NO_KEYS);
+        assert!(!feedback.update(
+            reading("speakers", 40, false),
+            now + Duration::from_millis(649),
+            NO_KEYS
+        ));
+        assert!(feedback.update(
+            reading("speakers", 40, false),
+            now + Duration::from_millis(650),
+            NO_KEYS
+        ));
+        assert!(feedback.visible().is_none());
     }
 
     #[test]
