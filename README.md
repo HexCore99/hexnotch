@@ -6,7 +6,7 @@
 
 | Search · Recent and Favorites | Music · Playback and volume |
 | :---: | :---: |
-| ![Recent apps on the left and favorites on the right](docs/screenshots/search.png) | ![Music player with album art, transport controls and a wavy seek bar](docs/screenshots/music.png) |
+| ![Recent apps on the left and favorites on the right](docs/screenshots/search.png) | ![Music player showing Moonlit Tide, a fictional wi-notch demo track, with original moon artwork and playback controls](docs/screenshots/music.png) |
 | **Pomodoro · Focus timer** | **Pomodoro · Seven-day history** |
 | ![A 25-minute focus session with Rust selected as the topic](docs/screenshots/pomodoro.png) | ![Daily focus totals for the last seven days](docs/screenshots/focus-history.png) |
 
