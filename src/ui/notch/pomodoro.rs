@@ -152,6 +152,7 @@ impl Timer {
 
 #[derive(Default)]
 pub(super) struct Pomodoro {
+    enabled: bool,
     timer: Timer,
     refresh: Option<Task<()>>,
     reminder: Option<Task<()>>,
@@ -164,6 +165,32 @@ pub(super) struct Pomodoro {
 }
 
 impl Pomodoro {
+    pub(super) fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled == enabled {
+            return;
+        }
+        self.enabled = enabled;
+        if enabled {
+            if !self.history.failed {
+                self.history = super::focus_history::FocusHistory::open();
+            }
+            return;
+        }
+        let now = Instant::now();
+        self.checkpoint(now, true);
+        if matches!(self.timer.state, State::Running(_)) {
+            self.timer.state = State::Paused(self.timer.remaining(now));
+        }
+        self.refresh = None;
+        self.reminder = None;
+        self.menu_open = false;
+        self.chart = false;
+        self.selected_day = None;
+        if !self.history.failed {
+            self.history = Default::default();
+        }
+    }
+
     pub(super) fn checkpoint(&mut self, now: Instant, force: bool) {
         if let (Phase::Focus, State::Running(deadline), Some(before)) =
             (self.timer.phase, self.timer.state, self.focus_remaining)
@@ -179,11 +206,11 @@ impl Pomodoro {
     }
 
     pub(super) fn in_cycle(&self) -> bool {
-        self.timer.state != State::Idle
+        self.enabled && self.timer.state != State::Idle
     }
 
     pub(super) fn awaiting_choice(&self) -> bool {
-        self.timer.state == State::AwaitingChoice
+        self.enabled && self.timer.state == State::AwaitingChoice
     }
 
     pub(super) fn clear_removed_session(&mut self, names: &[String]) {
@@ -1039,6 +1066,29 @@ fn countdown(remaining: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Action, Duration, Instant, Phase, ROUNDS, State, Timer, countdown};
+
+    #[test]
+    fn disabling_pauses_focus_and_releases_saved_totals() {
+        use super::super::focus_history::FocusHistory;
+        let dir = tempfile::tempdir().unwrap();
+        let path = Some(dir.path().join("usage.json"));
+        let mut pom = super::Pomodoro {
+            enabled: true,
+            history: FocusHistory::load(path.clone()),
+            ..Default::default()
+        };
+        pom.timer
+            .apply(Action::Toggle, Instant::now() - Duration::from_secs(7));
+        pom.focus_remaining = Some(1500);
+        pom.set_enabled(false);
+        assert!(matches!(pom.timer.state, State::Paused(_)));
+        assert!(!pom.in_cycle());
+        let today = chrono::Local::now().date_naive();
+        let total =
+            |history: &FocusHistory| history.week(today).iter().map(|(_, s)| *s).sum::<u64>();
+        assert_eq!(total(&pom.history), 0);
+        assert!(total(&FocusHistory::load(path)) >= 7);
+    }
 
     #[test]
     fn focus_history_counts_running_seconds_once_and_excludes_breaks() {

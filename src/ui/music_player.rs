@@ -99,6 +99,13 @@ impl MusicPlayer {
         cx.notify();
     }
 
+    pub fn unload(&mut self, cx: &mut Context<Self>) {
+        self.set_visible(false, cx);
+        self.update_track(None, cx);
+        self.volume = None;
+        self.pressed = None;
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if !visible {
             self.drag = None;

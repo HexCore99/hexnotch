@@ -231,13 +231,13 @@ impl NotchPage {
 
     pub const DEFAULT_ORDER: [Self; 8] = [
         Self::Music,
-        Self::PrayerTimes,
-        Self::Pomodoro,
-        Self::FileShelf,
+        Self::Search,
         Self::Clipboard,
+        Self::FileShelf,
         Self::ScreenTime,
         Self::TaskManager,
-        Self::Search,
+        Self::Pomodoro,
+        Self::PrayerTimes,
     ];
 
     pub fn label(self) -> &'static str {
@@ -252,6 +252,20 @@ impl NotchPage {
             Self::Search => "Search",
         }
     }
+}
+
+fn legacy_page_order() -> [NotchPage; 8] {
+    use NotchPage::*;
+    [
+        Music,
+        PrayerTimes,
+        Pomodoro,
+        FileShelf,
+        Clipboard,
+        ScreenTime,
+        TaskManager,
+        Search,
+    ]
 }
 
 fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 8], D::Error>
@@ -364,11 +378,15 @@ pub struct AppearanceSettings {
     pub always_minimal: bool,
     pub sync_visualizer: bool,
     pub shortcuts: crate::windows::hotkeys::Bindings,
+    pub recent_apps: Vec<PathBuf>,
     pub search_favorites: Vec<PathBuf>,
     pub search_locations: Vec<PathBuf>,
-    #[serde(deserialize_with = "deserialize_page_order")]
+    #[serde(
+        default = "legacy_page_order",
+        deserialize_with = "deserialize_page_order"
+    )]
     pub page_order: [NotchPage; 8],
-    #[serde(deserialize_with = "deserialize_hidden_pages")]
+    #[serde(default, deserialize_with = "deserialize_hidden_pages")]
     hidden_pages: Vec<NotchPage>,
     pub idle_collapse_delay_secs: u32,
     pub prayer_city_id: u32,
@@ -395,10 +413,11 @@ impl Default for AppearanceSettings {
             always_minimal: false,
             sync_visualizer: false,
             shortcuts: Default::default(),
+            recent_apps: Vec::new(),
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
-            hidden_pages: Vec::new(),
+            hidden_pages: vec![NotchPage::Pomodoro, NotchPage::PrayerTimes],
             idle_collapse_delay_secs: 20,
             prayer_city_id: DHAKA_ID,
             prayer_reminders: ReminderSettings::default(),
@@ -409,6 +428,10 @@ impl Default for AppearanceSettings {
 }
 
 impl AppearanceSettings {
+    pub fn follows_mouse(&self) -> bool {
+        self.monitor.as_deref() == Some(crate::windows::display::FOLLOW_MOUSE)
+    }
+
     pub fn gap(&self) -> u32 {
         if self.layout.floating {
             self.top_gap
@@ -628,10 +651,11 @@ mod tests {
             always_minimal: false,
             sync_visualizer: false,
             shortcuts: Default::default(),
+            recent_apps: Vec::new(),
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
-            hidden_pages: Vec::new(),
+            hidden_pages: vec![NotchPage::Pomodoro, NotchPage::PrayerTimes],
             idle_collapse_delay_secs: 20,
             prayer_city_id: DHAKA_ID,
             prayer_reminders: ReminderSettings::default(),
@@ -639,7 +663,23 @@ mod tests {
             pomodoro_repeat_sound: true,
         };
 
-        assert_eq!(AppearanceSettings::load_from(directory.path()), defaults);
+        let fresh = AppearanceSettings::load_from(directory.path());
+        assert_eq!(fresh, defaults);
+        assert_eq!(
+            fresh.visible_pages().collect::<Vec<_>>(),
+            [
+                NotchPage::Music,
+                NotchPage::Search,
+                NotchPage::Clipboard,
+                NotchPage::FileShelf,
+                NotchPage::ScreenTime,
+                NotchPage::TaskManager,
+            ]
+        );
+        assert_eq!(
+            fresh.page_order[6..],
+            [NotchPage::Pomodoro, NotchPage::PrayerTimes]
+        );
         fs::write(directory.path().join("settings.json"), "invalid JSON")?;
         assert_eq!(AppearanceSettings::load_from(directory.path()), defaults);
         Ok(())
@@ -672,7 +712,7 @@ mod tests {
         assert!(!settings.auto_minimal);
         assert!(!settings.always_minimal);
         assert!(!settings.sync_visualizer);
-        assert_eq!(settings.page_order, NotchPage::DEFAULT_ORDER);
+        assert_eq!(settings.page_order, legacy_page_order());
         assert_eq!(
             settings.visible_pages().count(),
             NotchPage::DEFAULT_ORDER.len()
@@ -866,6 +906,7 @@ mod tests {
             always_minimal: true,
             sync_visualizer: true,
             shortcuts: Default::default(),
+            recent_apps: Vec::new(),
             search_favorites: vec![PathBuf::from("D:/Projects/Notes.txt")],
             search_locations: vec![PathBuf::from(r"D:\Projects")],
             page_order: [

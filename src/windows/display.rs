@@ -2,7 +2,7 @@ use ::windows::Win32::{
     Foundation::{LPARAM, RECT},
     Graphics::Gdi::{
         DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
-        MONITORINFOEXW,
+        MONITOR_DEFAULTTONULL, MONITORINFOEXW, MonitorFromPoint,
     },
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -13,6 +13,8 @@ use ::windows::Win32::{
 };
 use ::windows::core::{BOOL, PCWSTR};
 use gpui::{Bounds, DisplayId, Pixels, point, px, size};
+
+pub const FOLLOW_MOUSE: &str = "follow_mouse";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
@@ -71,6 +73,25 @@ pub fn selected_monitor<'a>(
         })
         .or_else(|| monitors.iter().find(|monitor| monitor.primary))
         .or_else(|| monitors.first())
+}
+
+pub fn cursor_monitor() -> Option<DisplayId> {
+    let cursor = super::window::cursor_screen_position()?;
+    let handle = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL) };
+    (!handle.is_invalid()).then(|| DisplayId::new(handle.0 as u64))
+}
+
+pub fn placement_monitor<'a>(
+    monitors: &'a [Monitor],
+    selection: Option<&str>,
+    cursor_display: Option<DisplayId>,
+) -> Option<&'a Monitor> {
+    if selection == Some(FOLLOW_MOUSE) {
+        return cursor_display
+            .and_then(|id| monitors.iter().find(|monitor| monitor.display_id == id))
+            .or_else(|| selected_monitor(monitors, None));
+    }
+    selected_monitor(monitors, selection)
 }
 
 unsafe extern "system" fn collect_monitor(
@@ -172,6 +193,23 @@ mod tests {
             Some(&monitors[1])
         );
         assert_eq!(selected_monitor(&monitors, None), Some(&monitors[1]));
+        let cursor_display = Some(monitors[0].display_id);
+        assert_eq!(
+            placement_monitor(&monitors, Some(FOLLOW_MOUSE), cursor_display),
+            Some(&monitors[0])
+        );
+        assert_eq!(
+            placement_monitor(&monitors, None, cursor_display),
+            Some(&monitors[1])
+        );
+        assert_eq!(
+            placement_monitor(&monitors, Some("DISPLAY1"), cursor_display),
+            Some(&monitors[1])
+        );
+        assert_eq!(
+            placement_monitor(&monitors, Some(FOLLOW_MOUSE), Some(DisplayId::new(3))),
+            Some(&monitors[1])
+        );
     }
 
     #[test]

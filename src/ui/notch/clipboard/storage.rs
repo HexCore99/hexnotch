@@ -22,7 +22,7 @@ enum Change {
 
 enum Command {
     Write,
-    Flush(async_channel::Sender<()>),
+    Flush(async_channel::Sender<bool>),
 }
 
 pub(super) struct Store {
@@ -44,6 +44,7 @@ impl Store {
             .name("clipboard-storage".into())
             .spawn(move || {
                 let mut replace = true;
+                let mut saved = true;
                 while let Ok(command) = receiver.recv() {
                     let change = worker_pending.lock().unwrap().take();
                     if let Some(change) = change {
@@ -64,10 +65,11 @@ impl Store {
                         if let Err(error) = &result {
                             eprintln!("Clipboard storage failed: {error}");
                         }
-                        let _ = results.try_send(result.is_ok());
+                        saved = result.is_ok();
+                        let _ = results.try_send(saved);
                     }
                     if let Command::Flush(done) = command {
-                        let _ = done.try_send(());
+                        let _ = done.try_send(saved);
                     }
                 }
             })?;
@@ -81,26 +83,50 @@ impl Store {
         }
     }
 
-    pub(super) fn flush(&self) -> async_channel::Receiver<()> {
+    pub(super) fn flush(&self) -> async_channel::Receiver<bool> {
         let (done, wait) = async_channel::bounded(1);
         let _ = self.commands.send(Command::Flush(done));
         wait
     }
 }
 
-pub(super) fn load(path: &Path) -> StorageResult<Vec<(bool, Payload)>> {
+// Only persistent histories use temporary files. The file has no shared
+// handles and Windows deletes it when the last snapshot drops its handle.
+pub(super) fn cache_png(bytes: &[u8]) -> io::Result<Payload> {
+    use std::io::Write;
+    let mut file = tempfile::tempfile()?;
+    file.write_all(bytes)?;
+    Ok(Payload::CachedPng(Mutex::new(file)))
+}
+
+pub(super) fn read_png(file: &Mutex<fs::File>) -> io::Result<Vec<u8>> {
+    use std::io::{Read, Seek};
+    let mut file = file
+        .lock()
+        .map_err(|_| io::Error::other("Image cache unavailable"))?;
+    file.rewind()?;
+    let mut bytes = Vec::with_capacity(file.metadata()?.len() as usize);
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(super) fn load(path: &Path, mut visit: impl FnMut(bool, Payload)) -> StorageResult<()> {
     if !path.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(());
     }
     // Opening read/write allows SQLite to recover an interrupted transaction.
     let database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let mut query = database.prepare(
-        "SELECT pinned, text_value, paths, png, dib_v5, dib
-         FROM history JOIN items USING (id) ORDER BY position",
-    )?;
-    let mut rows = query.query([])?;
-    let mut history = Vec::new();
-    while let Some(row) = rows.next()? {
+    // Sort only the light history rows. Sorting joined image blobs would make
+    // SQLite buffer the entire clipboard before we can process the first item.
+    let mut order = database.prepare("SELECT id, pinned FROM history ORDER BY position DESC")?;
+    let mut query = database
+        .prepare("SELECT id, text_value, paths, png, dib_v5, dib FROM items WHERE id = ?")?;
+    let mut entries = order.query([])?;
+    while let Some(entry) = entries.next()? {
+        let mut item = query.query([entry.get::<_, i64>(0)?])?;
+        let Some(row) = item.next()? else {
+            continue;
+        };
         let payload = if let Some(text) = row.get::<_, Option<String>>(1)? {
             Payload::Text(text)
         } else if let Some(paths) = row.get::<_, Option<String>>(2)? {
@@ -124,9 +150,9 @@ pub(super) fn load(path: &Path) -> StorageResult<Vec<(bool, Payload)>> {
             }
             Payload::Image(formats)
         };
-        history.push((row.get(0)?, payload));
+        visit(entry.get(1)?, payload);
     }
-    Ok(history)
+    Ok(())
 }
 
 fn save(path: &Path, history: &Snapshot, replace: bool) -> StorageResult<()> {
@@ -159,7 +185,12 @@ fn save(path: &Path, history: &Snapshot, replace: bool) -> StorageResult<()> {
         let mut png = None;
         let mut dib_v5 = None;
         let mut dib = None;
+        let cached;
         match payload.as_ref() {
+            Payload::CachedPng(file) => {
+                cached = read_png(file)?;
+                png = Some(cached.as_slice());
+            }
             Payload::Text(value) => text = Some(value),
             Payload::Files(files) => {
                 let wide: Vec<Vec<_>> = files

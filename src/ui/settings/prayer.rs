@@ -12,7 +12,7 @@ use crate::prayer::{City, city, search_cities};
 pub(super) struct PrayerPage {
     settings: Entity<AppearanceSettings>,
     search: Entity<TextInput>,
-    results: Vec<&'static City>,
+    results: Vec<City>,
     results_scroll: ScrollHandle,
     save_failed: bool,
 }
@@ -35,7 +35,7 @@ impl PrayerPage {
         }
     }
 
-    fn select(&mut self, city: &City, cx: &mut Context<Self>) {
+    fn select(&mut self, city: City, cx: &mut Context<Self>) {
         self.update(|settings| settings.prayer_city_id = city.id, cx);
     }
 

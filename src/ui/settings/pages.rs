@@ -422,7 +422,17 @@ mod tests {
     #[test]
     fn insertion_shifts_neighbours_and_preserves_hidden_slots() {
         let mut s = AppearanceSettings::default();
-        s.toggle_page_visibility(PrayerTimes);
+        s.page_order = [
+            Music,
+            PrayerTimes,
+            Pomodoro,
+            FileShelf,
+            Clipboard,
+            ScreenTime,
+            TaskManager,
+            Search,
+        ];
+        s.toggle_page_visibility(Pomodoro);
         insert(&mut s, FileShelf, 0);
         assert_eq!(
             &s.page_order[..4],

@@ -13,7 +13,7 @@ use std::{
 use gpui::{prelude::*, *};
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage,
-    codecs::bmp::{BmpDecoder, BmpEncoder},
+    codecs::bmp::BmpDecoder,
 };
 use sha2::{Digest, Sha256};
 
@@ -70,7 +70,12 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn new(mut payload: Payload) -> Option<Self> {
+    #[cfg(test)]
+    fn new(payload: Payload) -> Option<Self> {
+        Self::prepare(payload, false)
+    }
+
+    fn prepare(mut payload: Payload, persistent: bool) -> Option<Self> {
         let mut prepared = Self {
             category: Category::Text,
             bytes: 0,
@@ -98,19 +103,18 @@ impl Prepared {
                     .collect::<Vec<_>>()
                     .join("\0");
             }
+            Payload::CachedPng(_) => return None,
             Payload::Image(formats) => {
                 prepared.category = Category::Images;
-                let mut image = None;
-                formats.retain(|format| {
-                    let Some(decoded) = decode_image(format) else {
-                        return false;
-                    };
-                    if image.is_none() {
-                        image = Some(decoded);
-                    }
-                    true
-                });
-                let image = image?.into_rgba8();
+                // Prefer a valid PNG; legacy histories may also contain two
+                // full bitmap copies. Decode only the first usable source.
+                let (i, image) = formats
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, format)| decode_image(format).map(|image| (i, image)))?;
+                let source = formats.swap_remove(i);
+                formats.clear();
+                let image = image.into_rgba8();
                 let dimensions = image.dimensions();
                 prepared.image_hash = Some(
                     Sha256::new()
@@ -121,26 +125,33 @@ impl Prepared {
                         .into(),
                 );
                 prepared.image_dimensions = Some(dimensions);
-                if formats.iter().all(|format| format.kind == ImageKind::Png) {
-                    formats.push(native::ImageFormat {
-                        kind: ImageKind::DibV5,
-                        bytes: dib_v5(&image),
-                    });
-                }
-                if !formats.iter().any(|format| format.kind == ImageKind::Dib) {
-                    formats.push(native::ImageFormat {
-                        kind: ImageKind::Dib,
-                        bytes: classic_dib(&image)?,
-                    });
-                }
+                let png = if source.kind == ImageKind::Png {
+                    source.bytes
+                } else {
+                    use image::ImageEncoder;
+                    let mut bytes = Vec::new();
+                    image::codecs::png::PngEncoder::new(&mut bytes)
+                        .write_image(
+                            image.as_raw(),
+                            dimensions.0,
+                            dimensions.1,
+                            image::ExtendedColorType::Rgba8,
+                        )
+                        .ok()?;
+                    bytes
+                };
                 let thumbnail = DynamicImage::ImageRgba8(image)
-                    .thumbnail(320, 100)
+                    .thumbnail(256, 96)
                     .into_rgba8();
-                prepared.bytes = formats
-                    .iter()
-                    .map(|format| format.bytes.capacity())
-                    .sum::<usize>()
-                    + thumbnail.as_raw().capacity();
+                prepared.bytes = png.len() + thumbnail.as_raw().capacity();
+                if persistent && let Ok(cached) = storage::cache_png(&png) {
+                    payload = cached;
+                } else {
+                    formats.push(native::ImageFormat {
+                        kind: ImageKind::Png,
+                        bytes: png,
+                    });
+                }
                 prepared.thumbnail = Some(thumbnail);
             }
         }
@@ -158,7 +169,7 @@ impl Prepared {
         match (self.payload.as_ref(), other.payload.as_ref()) {
             (Payload::Text(a), Payload::Text(b)) => a == b,
             (Payload::Files(a), Payload::Files(b)) => a == b,
-            (Payload::Image(_), Payload::Image(_)) => self.image_hash == other.image_hash,
+            _ if self.image_hash.is_some() => self.image_hash == other.image_hash,
             _ => false,
         }
     }
@@ -226,6 +237,30 @@ fn decode_image(format: &native::ImageFormat) -> Option<DynamicImage> {
     DynamicImage::from_decoder(decoder).ok()
 }
 
+fn paste_image(payload: &Payload) -> Option<Payload> {
+    let bytes = match payload {
+        Payload::CachedPng(file) => storage::read_png(file).ok()?,
+        Payload::Image(formats) => formats.first()?.bytes.clone(),
+        _ => return None,
+    };
+    let png = native::ImageFormat {
+        kind: ImageKind::Png,
+        bytes,
+    };
+    let image = decode_image(&png)?.into_rgba8();
+    Some(Payload::Image(vec![
+        png,
+        native::ImageFormat {
+            kind: ImageKind::DibV5,
+            bytes: dib_v5(&image),
+        },
+        native::ImageFormat {
+            kind: ImageKind::Dib,
+            bytes: classic_dib(&image)?,
+        },
+    ]))
+}
+
 fn dib_v5(image: &RgbaImage) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(124 + image.as_raw().len());
     for field in [
@@ -255,17 +290,28 @@ fn dib_v5(image: &RgbaImage) -> Vec<u8> {
 }
 
 fn classic_dib(image: &RgbaImage) -> Option<Vec<u8>> {
-    let rgb = DynamicImage::ImageRgba8(image.clone()).into_rgb8();
-    let mut bmp = Vec::new();
-    BmpEncoder::new(&mut bmp)
-        .encode(
-            rgb.as_raw(),
-            rgb.width(),
-            rgb.height(),
-            image::ExtendedColorType::Rgb8,
-        )
-        .ok()?;
-    Some(bmp.split_off(14))
+    // CF_DIB uses bottom-up BGR scanlines padded to a 4-byte boundary.
+    // Fill the final buffer directly instead of cloning RGBA, converting to RGB,
+    // encoding a BMP and then copying it again to strip the file header.
+    let stride = (image.width() as usize * 3).next_multiple_of(4);
+    let size = stride.checked_mul(image.height() as usize)?;
+    let mut bytes = vec![0; 40 + size];
+    for (chunk, field) in bytes.chunks_exact_mut(4).zip([
+        40u32,
+        image.width(),
+        image.height(),
+        1 | (24 << 16),
+        0,
+        u32::try_from(size).ok()?,
+    ]) {
+        chunk.copy_from_slice(&field.to_le_bytes());
+    }
+    for (row, src) in bytes[40..].chunks_exact_mut(stride).zip(image.rows().rev()) {
+        for (out, pixel) in row.chunks_exact_mut(3).zip(src) {
+            out.copy_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+    }
+    Some(bytes)
 }
 
 struct Entry {
@@ -297,13 +343,13 @@ impl History {
 
     fn load(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
         let mut history = Self::default();
-        for (pinned, payload) in storage::load(path)?.into_iter().rev() {
-            if let Some(prepared) = Prepared::new(payload)
+        storage::load(path, |pinned, payload| {
+            if let Some(prepared) = Prepared::prepare(payload, true)
                 && history.insert(prepared, MAX_CLIPBOARD_ITEMS as usize, MAX_BYTES)
             {
                 history.entries[0].pinned = pinned;
             }
-        }
+        })?;
         Ok(history)
     }
 
@@ -368,6 +414,8 @@ pub(super) struct Clipboard {
     paused: bool,
     history: History,
     options: ClipboardSettings,
+    enabled: bool,
+    load_task: Option<Task<()>>,
     loading: bool,
     store: Option<storage::Store>,
     storage_error: bool,
@@ -401,45 +449,17 @@ impl Clipboard {
         })
         .detach();
         let history_path = storage::Store::path();
-        let (ready, loaded) = async_channel::bounded::<()>(1);
-        if let Some(path) = history_path.clone().filter(|_| options.persistent) {
-            cx.spawn(async move |notch, cx| {
-                let history = cx
-                    .background_executor()
-                    .spawn(async move { History::load(&path).map_err(|error| error.to_string()) })
-                    .await;
-                let _ = notch.update(cx, |notch, cx| {
-                    let clipboard = &mut notch.clipboard;
-                    if std::mem::take(&mut clipboard.loading) {
-                        match history {
-                            Ok(history) => {
-                                clipboard.history = history;
-                                if clipboard.history.trim(clipboard.options.limit() as usize) {
-                                    clipboard.save_history(cx);
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("Could not load clipboard history: {error}");
-                                clipboard.storage_error = true;
-                            }
-                        }
-                        cx.notify();
-                    }
-                });
-                drop(ready);
-            })
-            .detach();
-        } else {
-            drop(ready);
-        }
-        let watch = match Watch::register(window, enabled) {
+        let watch = match Watch::register(window, enabled && !options.persistent) {
             Ok((watch, changes)) => {
                 cx.spawn_in(window, async move |notch, cx| {
-                    let _ = loaded.recv().await;
                     let executor = cx.background_executor().clone();
                     while changes.recv().await.is_ok() {
-                        let Ok(epoch) = notch.update(cx, |notch, _| notch.clipboard.capture_epoch)
-                        else {
+                        let Ok((epoch, persistent)) = notch.update(cx, |notch, _| {
+                            (
+                                notch.clipboard.capture_epoch,
+                                notch.clipboard.options.persistent,
+                            )
+                        }) else {
                             return;
                         };
                         for attempt in 0..4 {
@@ -455,8 +475,11 @@ impl Clipboard {
                             };
                             match read {
                                 Ok(Some(payload)) => {
-                                    let prepared =
-                                        executor.spawn(async move { Prepared::new(payload) }).await;
+                                    let prepared = executor
+                                        .spawn(
+                                            async move { Prepared::prepare(payload, persistent) },
+                                        )
+                                        .await;
                                     if let Some(prepared) = prepared {
                                         let _ = notch.update(cx, |notch, cx| {
                                             if notch.clipboard.capture_epoch == epoch {
@@ -502,7 +525,9 @@ impl Clipboard {
             paused: false,
             history: History::default(),
             options,
-            loading: options.persistent && history_path.is_some(),
+            enabled,
+            load_task: None,
+            loading: false,
             store: None,
             storage_error: options.persistent && history_path.is_none(),
             category: Category::All,
@@ -516,8 +541,135 @@ impl Clipboard {
         };
         if !options.persistent && history_path.is_some_and(|path| path.exists()) {
             clipboard.write_history(None, cx);
+            if !enabled {
+                clipboard.unload(cx);
+            }
+        }
+        if enabled && options.persistent {
+            clipboard.load_saved(cx);
         }
         clipboard
+    }
+
+    fn load_saved(&mut self, cx: &mut Context<Notch>) {
+        if let Some(path) = storage::Store::path() {
+            self.loading = true;
+            self.load_task = Some(cx.spawn(async move |notch, cx| {
+                let history = cx
+                    .background_executor()
+                    .spawn(async move { History::load(&path).map_err(|error| error.to_string()) })
+                    .await;
+                let _ = notch.update(cx, |notch, cx| {
+                    let clipboard = &mut notch.clipboard;
+                    if std::mem::take(&mut clipboard.loading) {
+                        match history {
+                            Ok(history) => {
+                                clipboard.history = history;
+                                if clipboard.history.trim(clipboard.options.limit() as usize) {
+                                    clipboard.save_history(cx);
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("Could not load clipboard history: {error}");
+                                clipboard.storage_error = true;
+                            }
+                        }
+                        clipboard.sync_capture(clipboard.enabled);
+                        cx.notify();
+                    }
+                });
+            }));
+        } else {
+            self.sync_capture(true);
+        }
+    }
+
+    pub(super) fn sync_visibility(&mut self, enabled: bool, cx: &mut Context<Notch>) {
+        if self.enabled == enabled {
+            return;
+        }
+        self.enabled = enabled;
+        if !enabled {
+            self.sync_capture(false);
+            self.load_task = None;
+            self.loading = false;
+            self.status_timer = None;
+            self.status = None;
+            self.paste_task = None;
+            self.unload(cx);
+        } else if self.options.persistent && self.history.entries.is_empty() {
+            self.load_saved(cx);
+        } else {
+            self.sync_capture(true);
+            self.restore_previews(cx);
+        }
+    }
+
+    fn unload(&mut self, cx: &mut Context<Notch>) {
+        if let Some(store) = self.store.take() {
+            self.storage_error = !store.flush().recv_blocking().unwrap_or(false);
+        }
+        for entry in &mut self.history.entries {
+            if let Some(image) = entry.thumbnail.take() {
+                cx.drop_image(image, None);
+            }
+            entry.data.search = String::new();
+        }
+        // Only discard payloads when there is a durable copy.
+        if self.options.persistent && !self.storage_error {
+            self.history = History::default();
+        }
+    }
+
+    fn restore_previews(&mut self, cx: &mut Context<Notch>) {
+        let mut images = Vec::new();
+        for entry in &mut self.history.entries {
+            match entry.data.payload.as_ref() {
+                Payload::Text(text) => entry.data.search = text.to_lowercase(),
+                Payload::Files(paths) => {
+                    entry.data.search = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().to_lowercase())
+                        .collect::<Vec<_>>()
+                        .join("\0")
+                }
+                _ => images.push((entry.id, entry.data.payload.clone())),
+            }
+        }
+        if images.is_empty() {
+            return;
+        }
+        self.load_task = Some(cx.spawn(async move |notch, cx| {
+            for (id, payload) in images {
+                let preview = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let image = match payload.as_ref() {
+                            Payload::Image(formats) => formats.iter().find_map(decode_image)?,
+                            Payload::CachedPng(file) => {
+                                image::load_from_memory(&storage::read_png(file).ok()?).ok()?
+                            }
+                            _ => return None,
+                        };
+                        Some(image.thumbnail(256, 96).into_rgba8())
+                    })
+                    .await;
+                if let Some(image) = preview {
+                    let _ = notch.update(cx, |notch, cx| {
+                        if let Some(entry) = notch
+                            .clipboard
+                            .history
+                            .entries
+                            .iter_mut()
+                            .find(|e| e.id == id)
+                        {
+                            entry.thumbnail = Some(render_image(image));
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        }));
     }
 
     pub(super) fn sync_options(&mut self, options: ClipboardSettings, cx: &mut Context<Notch>) {
@@ -526,14 +678,21 @@ impl Clipboard {
         let trimmed = self.history.trim(options.limit() as usize);
         if changed_persistence && !options.persistent {
             self.loading = false;
+            self.sync_capture(self.enabled);
             self.write_history(None, cx);
         } else if changed_persistence || trimmed {
             self.save_history(cx);
         }
+        if !self.enabled && self.store.is_some() {
+            self.unload(cx);
+        }
     }
 
     fn save_history(&mut self, cx: &mut Context<Notch>) {
-        if self.options.persistent && !self.loading {
+        if self.options.persistent
+            && !self.loading
+            && (self.enabled || !self.history.entries.is_empty())
+        {
             self.write_history(Some(self.history.snapshot()), cx);
         }
     }
@@ -579,7 +738,7 @@ impl Clipboard {
 
     pub(super) fn sync_capture(&mut self, visible: bool) {
         if let Some(watch) = &self.watch {
-            if watch.set_enabled(visible && !self.paused) {
+            if watch.set_enabled(visible && !self.loading && !self.paused) {
                 self.capture_epoch += 1;
             }
         }
@@ -682,10 +841,40 @@ impl Notch {
         else {
             return;
         };
+        let payload = entry.data.payload.clone();
+        if entry.data.category == Category::Images {
+            let sequence = native::sequence();
+            self.clipboard.paste_task = Some(cx.spawn_in(window, async move |notch, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { paste_image(&payload) })
+                    .await;
+                let _ = notch.update_in(cx, |n, window, cx| {
+                    n.clipboard.paste_task.take();
+                    if n.mode != Mode::Expanded(Some(Page::Clipboard))
+                        || n.calendar.is_some()
+                        || native::sequence() != sequence
+                        || !n.clipboard.history.entries.iter().any(|e| e.id == id)
+                    {
+                        return;
+                    }
+                    if let Some(image) = result {
+                        n.paste_payload(&image, window, cx);
+                    } else {
+                        n.clipboard_message("Couldn’t load image", cx);
+                    }
+                });
+            }));
+            return;
+        }
+        self.paste_payload(&payload, window, cx);
+    }
+
+    fn paste_payload(&mut self, payload: &Payload, window: &mut Window, cx: &mut Context<Self>) {
         let Some(watch) = self.clipboard.watch.clone() else {
             return;
         };
-        if watch.restore(&entry.data.payload).is_err() {
+        if watch.restore(payload).is_err() {
             self.clipboard_message("Couldn't restore the clipboard item", cx);
             return;
         }
@@ -829,13 +1018,12 @@ impl Notch {
                     )
                 },
             )
-            .child(
+            .child(crate::ui::scrollbar::with_scrollbar(
+                "clipboard-bar",
                 div()
                     .id("clipboard-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&clipboard.scroll)
                     .flex()
                     .flex_col()
                     .gap(px(GRID_GAP))
@@ -859,7 +1047,9 @@ impl Notch {
                         )
                     })
                     .children(entries.chunks(GRID_COLUMNS).map(|tiles| {
-                        let width = (body_width - GRID_GAP * (GRID_COLUMNS - 1) as f32)
+                        let width = (body_width
+                            - crate::ui::scrollbar::GUTTER
+                            - GRID_GAP * (GRID_COLUMNS - 1) as f32)
                             / GRID_COLUMNS as f32;
                         div().flex().flex_none().gap(px(GRID_GAP)).children(
                             tiles
@@ -867,12 +1057,14 @@ impl Notch {
                                 .map(|entry| self.clipboard_row(entry, width, cx)),
                         )
                     })),
-            )
+                &clipboard.scroll,
+            ))
     }
 
     fn clipboard_row(&self, entry: &Entry, body_width: f32, cx: &Context<Self>) -> Stateful<Div> {
         let id = entry.id;
         let kind = entry.data.category.kind();
+        let text_card = entry.data.category == Category::Text;
         let title = match entry.data.payload.as_ref() {
             Payload::Text(text) => text
                 .trim()
@@ -881,7 +1073,7 @@ impl Notch {
                 .map(|ch| if ch.is_control() { ' ' } else { ch })
                 .collect(),
             Payload::Files(paths) => file_title(paths),
-            Payload::Image(_) => entry
+            Payload::Image(_) | Payload::CachedPng(_) => entry
                 .data
                 .image_dimensions
                 .map_or_else(String::new, |(w, h)| format!("{w}×{h}")),
@@ -896,6 +1088,7 @@ impl Notch {
             .id(("clipboard-row", id))
             .relative()
             .w(px(body_width))
+            .when(text_card, |row| row.h(px(78.)))
             .flex_none()
             .flex()
             .items_start()
@@ -927,7 +1120,15 @@ impl Notch {
                                 .text_color(rgb(0xbabac3))
                                 .child(kind),
                         )
-                        .child(div().truncate().text_size(px(12.)).child(title.clone()))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .when(text_card, |text| {
+                                    text.whitespace_normal().line_height(px(15.)).line_clamp(3)
+                                })
+                                .when(!text_card, |text| text.truncate())
+                                .child(title.clone()),
+                        )
                     })
                     .when_some(entry.thumbnail.clone(), |row, thumbnail| {
                         row.h(px(76.))
@@ -1074,6 +1275,13 @@ mod tests {
         assert!(
             matches!(restored.entries[0].data.payload.as_ref(), Payload::Files(paths) if *paths == files)
         );
+        let cached = restored.entries[2].data.payload.as_ref();
+        assert!(matches!(cached, Payload::CachedPng(_)));
+        let Payload::Image(formats) = super::paste_image(cached).unwrap() else {
+            panic!("missing formats")
+        };
+        assert_eq!(formats.len(), 3);
+        assert_eq!(decode_image(&formats[1]).unwrap().into_rgba8(), image);
         assert_eq!(restored.entries[1].data.category, Category::Links);
         assert!(restored.entries[1].pinned);
         assert!(
@@ -1140,6 +1348,14 @@ mod tests {
             bytes: dib_v5(&image),
         };
         assert_eq!(decode_image(&format).unwrap().into_rgba8(), image);
+        let classic = native::ImageFormat {
+            kind: ImageKind::Dib,
+            bytes: super::classic_dib(&image).unwrap(),
+        };
+        assert_eq!(
+            decode_image(&classic).unwrap().into_rgb8(),
+            DynamicImage::ImageRgba8(image).into_rgb8()
+        );
     }
 
     #[test]
@@ -1156,7 +1372,11 @@ mod tests {
         .unwrap();
         assert!(prepared.matches(Category::Images, ""));
         assert_eq!(prepared.image_dimensions, Some((3, 2)));
-        let Payload::Image(formats) = prepared.payload.as_ref() else {
+        let Payload::Image(stored) = prepared.payload.as_ref() else {
+            panic!("expected PNG")
+        };
+        assert_eq!(stored.len(), 1);
+        let Payload::Image(formats) = super::paste_image(&prepared.payload).unwrap() else {
             panic!("expected image formats");
         };
         assert_eq!(formats.len(), 3);

@@ -72,6 +72,7 @@ impl Page {
 }
 
 pub struct SettingsView {
+    _icon: Option<crate::windows::tray::SettingsIcon>,
     page: Page,
     general_page: Entity<GeneralPage>,
     appearance_page: Entity<AppearancePage>,
@@ -112,7 +113,11 @@ impl SettingsView {
                 if let Err(error) = remove_window_border(window) {
                     eprintln!("Failed to remove the Settings window border: {error}");
                 }
+                let icon = crate::windows::tray::SettingsIcon::install(window)
+                    .inspect_err(|err| eprintln!("Failed to set Settings icon: {err}"))
+                    .ok();
                 cx.new(|cx| Self {
+                    _icon: icon,
                     page,
                     shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
                     general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),

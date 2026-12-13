@@ -1,5 +1,8 @@
 use super::{Notch, PAGE_ARROW_WIDTH, Page, SettingsPage, render_icon_pixels};
-use crate::ui::button::PressFeedback;
+use crate::ui::{
+    button::PressFeedback,
+    scrollbar::{GUTTER, with_scrollbar},
+};
 use crate::{
     ui::settings::text_input::{TextChanged, TextInput},
     windows::search::{self, Action, Hit, Kind, Request, Results},
@@ -9,10 +12,67 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 const TILE_GAP: f32 = 6.;
 fn favorite_columns(body_width: f32) -> usize {
-    ((body_width + TILE_GAP) / 72.).floor().max(1.) as usize
+    ((body_width + TILE_GAP) / 70.).floor().max(1.) as usize
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Results,
+    Recent,
+    Favorites,
+    Both,
+}
+
+impl View {
+    fn toggle(self, tab: Self, empty: bool) -> Self {
+        match (self, tab) {
+            (Self::Both, Self::Recent) => Self::Favorites,
+            (Self::Both, Self::Favorites) => Self::Recent,
+            (Self::Results, _) => tab,
+            _ if self == tab && !empty => Self::Results,
+            _ => Self::Both,
+        }
+    }
+
+    fn columns(self, body: f32) -> usize {
+        let count = favorite_columns(body - GUTTER);
+        match self {
+            Self::Results => 1,
+            Self::Both => 2 * (count / 2).max(1),
+            _ => count,
+        }
+    }
+
+    // Map visual cells to result indices. Keep the right column aligned
+    // even when the two groups have different numbers of rows.
+    fn cells(self, columns: usize, recent: usize, total: usize) -> Vec<Option<usize>> {
+        if self != Self::Both {
+            return (0..total).map(Some).collect();
+        }
+        let half = columns / 2;
+        let rows = recent.max(total - recent).div_ceil(half);
+        (0..rows * columns)
+            .map(|i| {
+                let local = i / columns * half + i % half;
+                if i % columns < half {
+                    (local < recent).then_some(local)
+                } else {
+                    (recent + local < total).then_some(recent + local)
+                }
+            })
+            .collect()
+    }
+}
+
+fn remember_app(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    paths.retain(|p| *p != path);
+    paths.insert(0, path);
+    paths.truncate(12);
 }
 
 pub(super) struct Search {
+    view: View,
+    recent_count: usize,
     pub(super) input: Entity<TextInput>,
     kind: Kind,
     menu: Option<(Hit, f32)>,
@@ -32,10 +92,19 @@ impl Search {
     pub(super) fn new(cx: &mut Context<Notch>) -> Self {
         let input =
             cx.new(|cx| TextInput::new("search-query", "Search apps, files and folders", cx));
-        cx.subscribe(&input, |n, _, _: &TextChanged, cx| n.run_search(cx))
-            .detach();
+        cx.subscribe(&input, |n, _, _: &TextChanged, cx| {
+            n.search.view = if n.search.input.read(cx).value().trim().is_empty() {
+                View::Both
+            } else {
+                View::Results
+            };
+            n.run_search(cx);
+        })
+        .detach();
         Self {
             input,
+            view: View::Both,
+            recent_count: 0,
             kind: Kind::All,
             menu: None,
             locations: vec![],
@@ -61,9 +130,10 @@ impl Notch {
         let settings = self.appearance.read(cx);
         if !settings.page_visible(Page::Search) {
             if state.live.take().is_some() {
-                state.locations.clear();
-                state.hits.clear();
-                state.icons.clear();
+                for image in state.icons.drain().filter_map(|(_, image)| image) {
+                    cx.drop_image(image, None);
+                }
+                *state = Search::new(cx);
             }
             return;
         }
@@ -102,7 +172,20 @@ impl Notch {
                         {
                             s.menu = None;
                         }
+                        s.recent_count = result.recent_count;
                         s.hits = result.hits;
+                        // Bound decoded artwork even after many unrelated app queries.
+                        if s.icons.len() > search::LIMIT {
+                            s.icons.retain(|path, icon| {
+                                if s.hits.iter().any(|hit| hit.path == *path) {
+                                    return true;
+                                }
+                                if let Some(image) = icon.take() {
+                                    cx.drop_image(image, None);
+                                }
+                                false
+                            });
+                        }
                         let missing = s
                             .hits
                             .iter()
@@ -125,7 +208,11 @@ impl Notch {
                                     })
                                     .await;
                                 let _ = this.update(cx, |n, cx| {
-                                    n.search.icons.extend(images);
+                                    for (path, image) in images {
+                                        if let Some(slot) = n.search.icons.get_mut(&path) {
+                                            *slot = image;
+                                        }
+                                    }
                                     cx.notify();
                                 });
                             })
@@ -146,6 +233,7 @@ impl Notch {
         s.menu = None;
         s.generation += 1;
         s.hits.clear();
+        s.recent_count = 0;
         s.scroll.set_offset(point(px(0.), px(0.)));
         s.selected = 0;
         s.navigated = false;
@@ -153,10 +241,23 @@ impl Notch {
         s.message = None;
         let request = Request {
             id: s.generation,
-            query: s.input.read(cx).value().trim().to_lowercase(),
+            query: if s.view == View::Results {
+                s.input.read(cx).value().trim().to_lowercase()
+            } else {
+                String::new()
+            },
+            recent: if matches!(s.view, View::Recent | View::Both) {
+                self.appearance.read(cx).recent_apps.clone()
+            } else {
+                vec![]
+            },
             kind: s.kind,
             roots: s.locations.clone(),
-            favorites: self.appearance.read(cx).search_favorites.clone(),
+            favorites: if matches!(s.view, View::Favorites | View::Both) {
+                self.appearance.read(cx).search_favorites.clone()
+            } else {
+                vec![]
+            },
         };
         let _ = send.try_send(request);
         cx.notify();
@@ -195,6 +296,8 @@ impl Notch {
             cx.notify();
             return;
         }
+        let launch = (hit.kind == Kind::App && matches!(action, Action::Open | Action::Admin))
+            .then(|| hit.path.clone());
         let result = hit.clone().perform(action);
         let generation = self.search.generation;
         if !matches!(action, Action::CopyPath | Action::Shortcut) {
@@ -204,6 +307,23 @@ impl Notch {
         cx.spawn(async move |this, cx| {
             let result = result.recv().await;
             let _ = this.update(cx, |n, cx| {
+                if let Some(path) = launch
+                    && matches!(result, Ok(Ok(None)))
+                {
+                    let saved = crate::ui::settings::update_settings(
+                        &n.appearance,
+                        |settings| remember_app(&mut settings.recent_apps, path),
+                        cx,
+                    );
+                    if matches!(n.search.view, View::Both | View::Recent) {
+                        n.run_search(cx);
+                    }
+                    if saved.is_err() {
+                        n.search.message = Some("Couldn’t save recent apps");
+                    }
+                    cx.notify();
+                    return;
+                }
                 let message = match result {
                     Ok(Ok(Some(path))) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(path));
@@ -370,20 +490,24 @@ impl Notch {
     fn search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let width = self.appearance.read(cx).layout.open_width as f32;
         let s = &mut self.search;
-        let grid = s.input.read(cx).value().trim().is_empty();
-        let columns = if grid {
-            favorite_columns(width - 2. * PAGE_ARROW_WIDTH)
-        } else {
-            1
-        };
-        if s.hits.is_empty() {
+        let columns = s.view.columns(width - 2. * PAGE_ARROW_WIDTH);
+        let cells = s.view.cells(columns, s.recent_count, s.hits.len());
+        let Some(pos) = cells.iter().position(|&cell| cell == Some(s.selected)) else {
             return;
-        }
-        match event.keystroke.key.as_str() {
-            "up" => s.selected = s.selected.saturating_sub(columns),
-            "down" => s.selected = (s.selected + columns).min(s.hits.len() - 1),
-            "left" if grid => s.selected = s.selected.saturating_sub(1),
-            "right" if grid => s.selected = (s.selected + 1).min(s.hits.len() - 1),
+        };
+        let next = match event.keystroke.key.as_str() {
+            "up" | "down" => {
+                let row = if event.keystroke.key == "up" {
+                    (pos / columns).saturating_sub(1)
+                } else {
+                    pos / columns + 1
+                };
+                (row * columns..(row + 1) * columns)
+                    .filter(|&i| cells.get(i).is_some_and(Option::is_some))
+                    .min_by_key(|i| (i % columns).abs_diff(pos % columns))
+            }
+            "left" if columns > 1 => (0..pos).rev().find(|&i| cells[i].is_some()),
+            "right" if columns > 1 => (pos + 1..cells.len()).find(|&i| cells[i].is_some()),
             "enter" => {
                 let hit = s.hits[s.selected].clone();
                 self.search_action(&hit, Action::Open, window, cx);
@@ -391,8 +515,10 @@ impl Notch {
             }
             _ => return,
         }
+        .unwrap_or(pos);
         s.navigated = true;
-        s.scroll.scroll_to_item(s.selected / columns);
+        s.selected = cells[next].unwrap();
+        s.scroll.scroll_to_item(next / columns);
         cx.stop_propagation();
         cx.notify();
     }
@@ -402,24 +528,34 @@ impl Notch {
         let muted = theme.muted();
 
         let s = &self.search;
-        let grid = s.input.read(cx).value().trim().is_empty();
+        let grid = s.view != View::Results;
         let body = width - 2. * PAGE_ARROW_WIDTH;
-        let columns = favorite_columns(body);
-        let tile_width = (body + TILE_GAP) / columns as f32 - TILE_GAP;
-        let status = if grid && s.message.is_none() {
-            if s.hits.is_empty() {
-                String::new()
-            } else {
-                "Favorites".into()
-            }
-        } else if s.busy {
-            "Indexing…".to_owned()
-        } else if let Some(m) = s.message {
-            m.into()
-        } else if s.hits.len() == search::LIMIT {
-            format!("Top {}", search::LIMIT)
-        } else {
-            format!("{} found", s.hits.len())
+        let columns = s.view.columns(body);
+        let split = s.view == View::Both;
+        let divider_gap = if split { TILE_GAP + 1. } else { 0. };
+        let tile_width = (body - GUTTER + TILE_GAP - divider_gap) / columns as f32 - TILE_GAP;
+        let tab = |label: &'static str, icon: &'static str, view: View| {
+            let active = s.view == view || s.view == View::Both;
+            let tint = rgb(if active { theme.accent() } else { muted });
+            div()
+                .id(label)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(5.))
+                .py(px(4.))
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(tint)
+                .when(active, |d| d.bg(rgba((theme.accent() << 8) | 0x24)))
+                .hover(|d| d.bg(rgba(0xffffff20)))
+                .child(svg().path(icon).size(px(13.)).text_color(tint))
+                .when(body >= 380., |d| d.child(label))
+                .on_press(cx.listener(move |n, _, _, cx| {
+                    let empty = n.search.input.read(cx).value().trim().is_empty();
+                    n.search.view = n.search.view.toggle(view, empty);
+                    n.run_search(cx);
+                }))
         };
         let tabs = div()
             .flex()
@@ -456,7 +592,9 @@ impl Notch {
                 }),
             )
             .child(div().flex_1())
-            .child(div().text_color(rgb(muted)).child(status));
+            .child(tab("Recent", "clock.svg", View::Recent))
+            .child(div().text_color(rgb(muted)).child("|"))
+            .child(tab("Favorites", "search-star.svg", View::Favorites));
         let empty = if s.busy {
             "Indexing…"
         } else if s.locations.is_empty() && s.kind != Kind::App {
@@ -464,20 +602,19 @@ impl Notch {
         } else {
             "No matches"
         };
-        let rows = div()
-            .id("search-results")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&s.scroll)
-            .when(!grid && s.hits.is_empty(), |d| {
-                d.flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(muted))
-                    .text_size(px(13.))
-                    .child(empty)
-            });
+        let rows =
+            div()
+                .id("search-results")
+                .flex_1()
+                .min_h_0()
+                .when(!grid && s.hits.is_empty(), |d| {
+                    d.flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(muted))
+                        .text_size(px(13.))
+                        .child(empty)
+                });
         let item = |(i, hit): (usize, &Hit)| {
             let icon = s.icons.get(&hit.path).cloned().flatten();
             let (symbol, kind, color) = match hit.kind {
@@ -587,15 +724,29 @@ impl Notch {
                 }))
         };
         let rows = if grid {
-            rows.flex().flex_col().gap(px(TILE_GAP)).children(
-                s.hits.chunks(columns).enumerate().map(|(row, hits)| {
+            let cells = s.view.cells(columns, s.recent_count, s.hits.len());
+            rows.flex()
+                .flex_col()
+                .gap(px(TILE_GAP))
+                .children(cells.chunks(columns).map(|row| {
                     div().flex().flex_none().gap(px(TILE_GAP)).children(
-                        hits.iter()
-                            .enumerate()
-                            .map(|(col, hit)| item((row * columns + col, hit))),
+                        row.iter().enumerate().flat_map(|(col, index)| {
+                            let divider = (split && col == columns / 2).then(|| {
+                                div()
+                                    .w(px(1.))
+                                    .flex_none()
+                                    .my(px(3.))
+                                    .bg(rgba(0x9999aa55))
+                                    .into_any_element()
+                            });
+                            let tile = match *index {
+                                Some(i) => item((i, &s.hits[i])).into_any_element(),
+                                None => div().w(px(tile_width)).flex_none().into_any_element(),
+                            };
+                            divider.into_iter().chain([tile])
+                        }),
                     )
-                }),
-            )
+                }))
         } else {
             rows.children(s.hits.iter().enumerate().map(item))
         };
@@ -646,10 +797,50 @@ impl Notch {
                     ),
             )
             .child(tabs)
-            .child(rows)
+            .when_some(s.message, |d, msg| {
+                d.child(div().text_color(rgb(muted)).text_size(px(10.)).child(msg))
+            })
+            .child(with_scrollbar("search-bar", rows, &s.scroll))
             .when_some(s.menu.as_ref(), |d, (hit, left)| {
                 d.child(self.result_menu(hit, *left, height, cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathBuf, View, remember_app};
+    #[test]
+    fn split_grid_keeps_empty_cells_and_keyboard_order() {
+        assert_eq!(
+            View::Both.cells(4, 1, 4),
+            vec![Some(0), None, Some(1), Some(2), None, None, Some(3), None]
+        );
+        assert_eq!(View::Both.cells(4, 0, 1), vec![None, None, Some(0), None]);
+        assert!(View::Both.cells(4, 0, 0).is_empty());
+    }
+    #[test]
+    fn toggle_returns_to_results_only_with_query() {
+        use View::*;
+        assert!(Both.toggle(Recent, true) == Favorites);
+        assert!(Favorites.toggle(Favorites, true) == Both);
+        assert!(Results.toggle(Recent, false) == Recent);
+        assert!(Recent.toggle(Recent, false) == Results);
+    }
+    #[test]
+    fn recent_launches_are_unique_bounded_and_newest_first() {
+        let mut paths = Vec::new();
+        for i in 0..14 {
+            remember_app(&mut paths, i.to_string().into());
+        }
+        remember_app(&mut paths, "7".into());
+        assert_eq!(paths.len(), 12);
+        assert_eq!(paths[0], PathBuf::from("7"));
+        assert_eq!(paths[1], PathBuf::from("13"));
+        assert_eq!(
+            paths.iter().filter(|p| **p == PathBuf::from("7")).count(),
+            1
+        );
     }
 }
 

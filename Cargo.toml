@@ -1,6 +1,6 @@
 [package]
 name = "wi-notch"
-version = "0.6.0"
+version = "0.6.5"
 edition = "2024"
 
 [dependencies]
@@ -69,3 +69,4 @@ windows = { version = "0.61", features = [
 notify = { version = "8.2", default-features = false }
 memchr = "2.8"
 crossbeam-channel = "0.5"
+bytemuck = "1"

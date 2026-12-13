@@ -28,6 +28,7 @@ fn decode(bytes: &[u8]) -> Option<Totals> {
     )
 }
 
+#[derive(Default)]
 pub(super) struct FocusHistory {
     path: Option<PathBuf>,
     totals: Totals,
@@ -35,14 +36,12 @@ pub(super) struct FocusHistory {
     pub(super) failed: bool,
 }
 
-impl Default for FocusHistory {
-    fn default() -> Self {
+impl FocusHistory {
+    pub(super) fn open() -> Self {
         let path = crate::appearance::settings_directory().map(|p| p.join("pomodoro-focus.json"));
         Self::load(path)
     }
-}
 
-impl FocusHistory {
     pub(super) fn load(path: Option<PathBuf>) -> Self {
         let totals = path.as_ref().and_then(|p| match fs::read(p) {
             Ok(data) => decode(&data),

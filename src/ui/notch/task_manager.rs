@@ -13,6 +13,7 @@ const POINTS: usize = 60;
 #[derive(Default)]
 pub(super) struct TaskManager {
     live: Option<(Sampler, Task<()>)>,
+    scroll: ScrollHandle,
     sample: SystemSample,
     history: [Vec<f32>; 5],
     sort: SortBy,
@@ -48,6 +49,15 @@ impl Notch {
         let visible =
             self.mode == Mode::Expanded(Some(Page::TaskManager)) && self.calendar.is_none();
         let state = &mut self.task_manager;
+        if !self.appearance.read(cx).page_visible(Page::TaskManager) {
+            if state.live.is_some() || !state.history[0].is_empty() || !state.icons.is_empty() {
+                for image in state.icons.drain().filter_map(|(_, image)| image) {
+                    cx.drop_image(image, None);
+                }
+                *state = Default::default();
+            }
+            return;
+        }
         if visible == state.live.is_some() {
             return;
         }
@@ -247,7 +257,6 @@ impl Notch {
         let body = div()
             .id("process-rows")
             .min_h_0()
-            .overflow_y_scroll()
             .flex_1()
             .flex()
             .flex_col()
@@ -376,7 +385,13 @@ impl Notch {
                     )),
             );
         }
-        panel.child(header).child(body)
+        panel
+            .child(header)
+            .child(crate::ui::scrollbar::with_scrollbar(
+                "process-bar",
+                body,
+                &state.scroll,
+            ))
     }
 }
 

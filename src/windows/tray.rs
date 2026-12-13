@@ -25,6 +25,50 @@ pub enum Command {
     Quit,
 }
 
+fn app_icon() -> windows::core::Result<HICON> {
+    unsafe {
+        CreateIconFromResourceEx(
+            include_bytes!("../../assets/icons/wi-notch.png"),
+            true,
+            0x30000,
+            0,
+            0,
+            LR_DEFAULTCOLOR,
+        )
+    }
+}
+
+pub struct SettingsIcon(HICON);
+
+impl SettingsIcon {
+    pub fn install(window: &gpui::Window) -> Result<Self, Box<dyn std::error::Error>> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
+        };
+        let hwnd = window_hwnd(window)?;
+        let icon = Self(app_icon()?);
+        for size in [ICON_BIG, ICON_SMALL] {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(size as usize)),
+                    Some(LPARAM(icon.0.0 as isize)),
+                );
+            }
+        }
+        Ok(icon)
+    }
+}
+
+impl Drop for SettingsIcon {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyIcon(self.0);
+        }
+    }
+}
+
 pub struct Tray {
     hwnd: HWND,
     icon: HICON,
@@ -40,14 +84,7 @@ impl Tray {
         let hwnd = window_hwnd(window)?;
         let (commands, receiver) = async_channel::unbounded();
         unsafe {
-            let icon = CreateIconFromResourceEx(
-                include_bytes!("../../assets/icons/wi-notch.png"),
-                true,
-                0x30000,
-                0,
-                0,
-                LR_DEFAULTCOLOR,
-            )?;
+            let icon = app_icon()?;
             let tray = Rc::new(Self {
                 hwnd,
                 icon,

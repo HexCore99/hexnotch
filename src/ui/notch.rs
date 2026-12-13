@@ -34,7 +34,7 @@ use crate::prayer::{PrayerReminder, PrayerReminders, Schedule, city};
 use crate::ui::clock::Clock;
 use crate::windows::app_icons::{read_registered_icon, read_shell_icon};
 use crate::windows::audio::{VolumeKeyWatch, play_alert_sound, read_default_output};
-use crate::windows::display::{Monitor, monitors, selected_monitor};
+use crate::windows::display::{Monitor, cursor_monitor, monitors, placement_monitor};
 use crate::windows::file_drag::{self, DropState};
 use crate::windows::hotkeys::{Action as Shortcut, Hotkeys};
 use crate::windows::media::SessionManager;
@@ -103,6 +103,7 @@ pub struct Notch {
     keyboard_open: bool,
     suppress_hover: bool,
     hotkeys: std::rc::Rc<Hotkeys>,
+    shortcut_retry: Option<Task<()>>,
     playback_started: Option<Instant>,
     reactive_wave: ReactiveWave,
     always_minimal: bool,
@@ -117,8 +118,9 @@ pub struct Notch {
     status: Option<(Status, Instant)>,
     volume_stretch: f32,
     displays: Vec<Monitor>,
+    cursor_display: Option<DisplayId>,
     _placement_watch: Task<()>,
-    _playback_watch: Task<()>,
+    playback_watch: Option<Task<()>>,
     _volume_watch: Task<()>,
     _notification_watch: Option<Task<()>>,
     preview_timeout: Option<Task<()>>,
@@ -185,6 +187,8 @@ impl Notch {
                 .update(cx, |player, cx| player.set_style(style, cx));
             let settings = appearance.read(cx);
             this.pomodoro
+                .set_enabled(settings.page_visible(Page::Pomodoro));
+            this.pomodoro
                 .clear_removed_session(&settings.pomodoro_session_names);
             if !settings.sync_visualizer {
                 this.reactive_wave = ReactiveWave::default();
@@ -210,20 +214,26 @@ impl Notch {
             if let Some(state) = &this.shelf.native {
                 state.set_enabled(shelf_visible);
             }
+            this.sync_shelf(shelf_visible, cx);
             if !shelf_visible {
                 this.finish_shelf_intake(false, cx);
             }
             this.clipboard
-                .sync_capture(appearance.read(cx).page_visible(Page::Clipboard));
+                .sync_visibility(appearance.read(cx).page_visible(Page::Clipboard), cx);
             this.clipboard
                 .sync_options(appearance.read(cx).clipboard, cx);
             if !appearance.read(cx).popups.notifications && matches!(this.mode, Mode::Preview(_)) {
                 this.set_mode(this.hover_mode(), cx);
             }
+            this.sync_task_manager(cx);
+            this.sync_search(cx);
+            this.sync_shortcut_retry(cx);
+            this.sync_music(cx);
             this.sync_screen_time(cx);
             this.sync_prayer_settings(cx);
             this.sync_pomodoro_reminder(cx);
             this.sync_idle_policy(cx);
+            this.refresh_cursor_display(cx);
             this.sync_placement(window, cx);
             cx.notify();
         })
@@ -241,46 +251,46 @@ impl Notch {
         // A primary-display change can leave the notch off screen without a render.
         let placement_watch = cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor().clone();
+            let refresh_interval = Duration::from_millis(500);
+            let mut last_refresh = Instant::now();
             loop {
-                executor.timer(Duration::from_millis(500)).await;
-                let displays = executor.spawn(async { monitors() }).await;
+                let Ok(follows_mouse) =
+                    this.read_with(cx, |notch, cx| notch.appearance.read(cx).follows_mouse())
+                else {
+                    break;
+                };
+                let interval = if follows_mouse {
+                    Duration::from_millis(100)
+                } else {
+                    refresh_interval
+                };
+                executor.timer(interval).await;
+                let displays = if last_refresh.elapsed() >= refresh_interval {
+                    last_refresh = Instant::now();
+                    Some(executor.spawn(async { monitors() }).await)
+                } else {
+                    None
+                };
                 if this
                     .update_in(cx, |notch, window, cx| {
-                        notch.displays = displays;
-                        notch.sync_placement(window, cx);
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        let playback_watch = cx.spawn(async move |this, cx| {
-            let mut manager = None;
-            loop {
-                if manager.is_none() {
-                    manager = SessionManager::connect().await;
-                }
-                let playing = manager.as_ref().is_some_and(SessionManager::is_playing);
-                if this
-                    .update(cx, |notch, cx| {
-                        if notch.playback_started.is_some() != playing {
-                            notch.playback_started = playing.then(Instant::now);
-                            notch.reactive_wave = ReactiveWave::default();
+                        let refresh = displays.is_some();
+                        let topology_changed = displays.is_some_and(|displays| {
+                            let changed = notch.displays != displays;
+                            notch.displays = displays;
+                            changed
+                        });
+                        let cursor_changed = notch.refresh_cursor_display(cx);
+                        if refresh || cursor_changed {
+                            notch.sync_placement(window, cx);
+                        }
+                        if topology_changed || cursor_changed {
                             cx.notify();
                         }
-                        notch.sync_idle_policy(cx);
                     })
                     .is_err()
                 {
                     break;
                 }
-                let interval = if manager.is_some() {
-                    PLAYBACK_POLL_INTERVAL
-                } else {
-                    Duration::from_secs(1)
-                };
-                cx.background_executor().timer(interval).await;
             }
         });
         let mut watcher = Watch::new(window);
@@ -385,6 +395,7 @@ impl Notch {
             })
         });
         let settings = appearance.read(cx);
+        let cursor_display = settings.follows_mouse().then(cursor_monitor).flatten();
         let style = (
             settings.background,
             settings.layout.open_width as f32 - 2. * PAGE_ARROW_WIDTH,
@@ -422,7 +433,12 @@ impl Notch {
             notch.pomodoro.checkpoint(Instant::now(), true);
             // Commit the final snapshot before GPUI's short async shutdown window starts.
             notch.clipboard.flush();
-            async {}
+            let screen_time = notch.shutdown_screen_time();
+            async move {
+                if let Some(done) = screen_time {
+                    let _ = done.recv().await;
+                }
+            }
         })
         .detach();
         match Tray::register(window) {
@@ -495,6 +511,7 @@ impl Notch {
             keyboard_open: false,
             suppress_hover: false,
             hotkeys,
+            shortcut_retry: None,
             playback_started: None,
             reactive_wave: ReactiveWave::default(),
             always_minimal,
@@ -509,8 +526,9 @@ impl Notch {
             status: None,
             volume_stretch: 0.0,
             displays,
+            cursor_display,
             _placement_watch: placement_watch,
-            _playback_watch: playback_watch,
+            playback_watch: None,
             _volume_watch: volume_watch,
             _notification_watch: notification_watch,
             preview_timeout: None,
@@ -544,11 +562,42 @@ impl Notch {
             update_banner_until: None,
             settings_window: None,
         };
+        notch
+            .pomodoro
+            .set_enabled(notch.appearance.read(cx).page_visible(Page::Pomodoro));
+        notch.sync_shortcut_retry(cx);
+        notch.sync_music(cx);
         notch.sync_screen_time(cx);
         notch.update_idle_start(cx);
         notch.sync_prayer_refresh(cx);
         notch.sync_placement(window, cx);
         notch
+    }
+
+    fn sync_shortcut_retry(&mut self, cx: &mut Context<Self>) {
+        if !self.hotkeys.pending(self.appearance.read(cx).shortcuts) {
+            self.shortcut_retry = None;
+        } else if self.shortcut_retry.is_none() {
+            self.shortcut_retry = Some(cx.spawn(async |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    if this
+                        .update(cx, |n, cx| {
+                            let bindings = n.appearance.read(cx).shortcuts;
+                            if n.hotkeys.retry(bindings) {
+                                if let Some(handle) = n.settings_window {
+                                    let _ = handle.update(cx, |_, _, cx| cx.notify());
+                                }
+                                n.sync_shortcut_retry(cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
     fn shortcut(&mut self, key: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
@@ -731,8 +780,59 @@ impl Notch {
         cx.notify();
     }
 
+    fn sync_music(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.appearance.read(cx).page_visible(Page::Music);
+        if self.playback_watch.is_some() == enabled {
+            return;
+        }
+        if !enabled {
+            self.playback_watch = None;
+            self.playback_started = None;
+            self.reactive_wave = Default::default();
+            self.music_player.update(cx, |player, cx| player.unload(cx));
+            return;
+        }
+        let playback_watch = cx.spawn(async move |this, cx| {
+            let mut manager = None;
+            loop {
+                if manager.is_none() {
+                    manager = SessionManager::connect().await;
+                }
+                let playing = manager.as_ref().is_some_and(SessionManager::is_playing);
+                if this
+                    .update(cx, |notch, cx| {
+                        if notch.playback_started.is_some() != playing {
+                            notch.playback_started = playing.then(Instant::now);
+                            notch.reactive_wave = ReactiveWave::default();
+                            cx.notify();
+                        }
+                        notch.sync_idle_policy(cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                let interval = if manager.is_some() {
+                    PLAYBACK_POLL_INTERVAL
+                } else {
+                    Duration::from_secs(1)
+                };
+                cx.background_executor().timer(interval).await;
+            }
+        });
+        self.playback_watch = Some(playback_watch);
+    }
+
     fn sync_prayer_settings(&mut self, cx: &mut Context<Self>) {
         let settings = self.appearance.read(cx);
+        if !settings.page_visible(Page::PrayerTimes) {
+            self.prayer_schedule = None;
+            self.prayer_refresh = None;
+            self.prayer_banner = None;
+            self.prayer_reminders =
+                PrayerReminders::new(settings.prayer_city_id, Default::default(), Utc::now());
+            return;
+        }
         if self.prayer_reminders.configure(
             settings.prayer_city_id,
             settings.prayer_reminders,
@@ -744,8 +844,10 @@ impl Notch {
     }
 
     fn sync_prayer_refresh(&mut self, cx: &mut Context<Self>) {
-        let needed = self.mode == Mode::Expanded(Some(Page::PrayerTimes))
-            || self.appearance.read(cx).prayer_reminders.enabled();
+        let settings = self.appearance.read(cx);
+        let needed = settings.page_visible(Page::PrayerTimes)
+            && (self.mode == Mode::Expanded(Some(Page::PrayerTimes))
+                || settings.prayer_reminders.enabled());
         if needed == self.prayer_refresh.is_some() {
             return;
         }
@@ -765,13 +867,12 @@ impl Notch {
     }
 
     fn update_prayer_schedule(&mut self, city_id: u32, now: DateTime<Utc>) {
-        let selected = city(city_id);
         if !self
             .prayer_schedule
             .as_ref()
-            .is_some_and(|schedule| schedule.is_current(selected.id, now))
+            .is_some_and(|schedule| schedule.is_current(city_id, now))
         {
-            self.prayer_schedule = Some(Schedule::new(selected, now));
+            self.prayer_schedule = Some(Schedule::new(city(city_id), now));
         }
     }
 
@@ -1253,9 +1354,27 @@ impl Notch {
         }
     }
 
+    fn refresh_cursor_display(&mut self, cx: &App) -> bool {
+        let display = self
+            .appearance
+            .read(cx)
+            .follows_mouse()
+            .then(cursor_monitor)
+            .flatten();
+        std::mem::replace(&mut self.cursor_display, display) != display
+    }
+
+    fn placement_monitor(&self, settings: &AppearanceSettings) -> Option<&Monitor> {
+        placement_monitor(
+            &self.displays,
+            settings.monitor.as_deref(),
+            self.cursor_display,
+        )
+    }
+
     fn sync_placement(&self, window: &Window, cx: &App) {
         let settings = self.appearance.read(cx);
-        let Some(monitor) = selected_monitor(&self.displays, settings.monitor.as_deref()) else {
+        let Some(monitor) = self.placement_monitor(settings) else {
             return;
         };
         let surface = Self::surface_size(self.compact_size.1, monitor.bounds.size);
@@ -1402,6 +1521,8 @@ mod tests {
     #[test]
     fn page_arrows_follow_the_configured_order_and_wrap() {
         let mut settings = AppearanceSettings::default();
+        settings.toggle_page_visibility(Page::Pomodoro);
+        settings.toggle_page_visibility(Page::PrayerTimes);
         settings.page_order = [
             Page::PrayerTimes,
             Page::Music,
@@ -1438,7 +1559,7 @@ mod tests {
         settings.toggle_page_visibility(Page::ScreenTime);
         settings.toggle_page_visibility(Page::TaskManager);
         settings.toggle_page_visibility(Page::Search);
-        settings.toggle_page_visibility(Page::PrayerTimes);
+        settings.toggle_page_visibility(Page::Pomodoro);
         assert_eq!(
             Page::Music.neighbor(PageDirection::Right, &settings),
             Some(Page::Pomodoro)
@@ -1496,7 +1617,8 @@ impl Notch {
     fn render_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let now = Instant::now();
         let settings = self.appearance.read(cx);
-        let screen = selected_monitor(&self.displays, settings.monitor.as_deref())
+        let screen = self
+            .placement_monitor(settings)
             .map(|monitor| monitor.bounds.size)
             .unwrap_or_else(|| window.viewport_size());
         let surface = Self::surface_size(self.compact_size.1, screen);

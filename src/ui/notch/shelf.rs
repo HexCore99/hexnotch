@@ -36,7 +36,7 @@ pub(super) struct Shelf {
     items: Vec<Item>,
     selected: HashSet<usize>,
     next_id: usize,
-    refreshing: bool,
+    refresh: Option<Task<()>>,
     mode: TransferMode,
     status: Option<&'static str>,
     pub(super) native: Option<DropState>,
@@ -161,17 +161,31 @@ impl Notch {
         }
     }
 
-    fn refresh_shelf(&mut self, cx: &mut Context<Self>) {
-        if self.shelf.refreshing || self.shelf.items.is_empty() {
+    pub(super) fn sync_shelf(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled {
+            self.refresh_shelf(cx);
             return;
         }
-        self.shelf.refreshing = true;
-        cx.spawn(async |this, cx| {
+        self.shelf.refresh = None;
+        self.shelf.selected = Default::default();
+        self.shelf.gesture = None;
+        for item in &mut self.shelf.items {
+            if let Some(image) = item.icon.take().and_then(|icon| icon.image) {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    fn refresh_shelf(&mut self, cx: &mut Context<Self>) {
+        if self.shelf.refresh.is_some() || self.shelf.items.is_empty() {
+            return;
+        }
+        self.shelf.refresh = Some(cx.spawn(async |this, cx| {
             let executor = cx.background_executor().clone();
             loop {
                 let Ok(items) = this.update(cx, |notch, _| {
                     if notch.shelf.items.is_empty() {
-                        notch.shelf.refreshing = false;
+                        notch.shelf.refresh = None;
                     }
                     notch
                         .shelf
@@ -223,8 +237,7 @@ impl Notch {
                 }
                 executor.timer(REFRESH_INTERVAL).await;
             }
-        })
-        .detach();
+        }));
     }
 
     pub(super) fn finish_shelf_intake(&mut self, accepted: bool, cx: &mut Context<Self>) {

@@ -212,10 +212,12 @@ pub struct Request {
     pub query: String,
     pub kind: Kind,
     pub roots: Vec<PathBuf>,
+    pub recent: Vec<PathBuf>,
     pub favorites: Vec<PathBuf>,
 }
 
 pub struct Results {
+    pub recent_count: usize,
     pub id: u64,
     pub hits: Vec<Hit>,
     pub busy: bool,
@@ -223,8 +225,8 @@ pub struct Results {
 }
 
 pub const LIMIT: usize = 60;
-// Store each directory path once. Search the packed lowercase names without
-// touching the disk or allocating full paths for every matching file.
+mod catalog;
+use catalog::{Catalog, Source};
 #[derive(Default)]
 struct Directory {
     names: String,
@@ -242,7 +244,7 @@ impl Directory {
 
 #[derive(Default)]
 struct Index {
-    dirs: HashMap<PathBuf, Directory>,
+    dirs: Catalog,
     roots: Vec<Hit>,
     skipped: bool,
     building: bool,
@@ -261,17 +263,18 @@ impl Index {
     fn apply(&mut self, update: Update) {
         match update {
             Update::Directory(dir, items) => {
-                self.dirs.insert(dir, items);
+                self.skipped |= self.dirs.insert(dir, items).is_err();
             }
             Update::Removed(path) => {
-                if self.dirs.contains_key(&path) {
-                    self.dirs.retain(|dir, _| !dir.starts_with(&path));
-                }
+                self.skipped |= self.dirs.remove(path.clone()).is_err();
                 self.roots.retain(|root| root.path != path);
             }
             Update::Root(hit) => self.roots.push(hit),
             Update::Skipped => self.skipped = true,
-            Update::Ready => self.building = false,
+            Update::Ready => {
+                self.dirs.finish_scan();
+                self.building = false;
+            }
             Update::Reset => {
                 *self = Self {
                     building: true,
@@ -287,98 +290,83 @@ impl Request {
         let files = !self.query.is_empty() && self.kind != Kind::App;
         let terms = self.query.split_whitespace().collect::<Vec<_>>();
         let mut best = BTreeMap::new();
-        let mut include =
-            |kind: Kind, lower: &str, path: &Path, name: Option<&std::ffi::OsStr>, label: &str| {
-                if self.kind != Kind::All && self.kind != kind {
-                    return;
-                }
-                let rank = if lower == self.query {
-                    0
-                } else if lower.starts_with(&self.query) {
-                    1
-                } else if terms.iter().all(|part| lower.contains(part)) {
-                    2
-                } else {
-                    return;
-                };
-                if best.len() == LIMIT {
-                    let ((r, k, n, _), _) = best.last_key_value().unwrap();
-                    if (rank, kind, lower) > (*r, *k, String::as_str(n)) {
-                        return;
-                    }
-                }
-                let path = name.map_or_else(|| path.to_owned(), |n| path.join(n));
-                let name =
-                    name.map_or_else(|| label.to_owned(), |n| n.to_string_lossy().into_owned());
-                best.insert(
-                    (rank, kind, lower.to_owned(), path.clone()),
-                    Hit { kind, name, path },
-                );
-                if best.len() > LIMIT {
-                    best.pop_last();
-                }
+        let mut include = |kind: Kind, lower: &str, source: Source| {
+            if self.kind != Kind::All && self.kind != kind {
+                return;
+            }
+            let rank = if lower == self.query {
+                0
+            } else if lower.starts_with(&self.query) {
+                1
+            } else if (terms.len() == 1 && matches!(source, Source::Indexed(..)))
+                || terms.iter().all(|part| lower.contains(part))
+            {
+                2
+            } else {
+                return;
             };
+            if best.len() == LIMIT {
+                let ((r, k, n, _), _) = best.last_key_value().unwrap();
+                if (rank, kind, lower) > (*r, *k, String::as_str(n)) {
+                    return;
+                }
+            }
+            let hit = source.hit(kind);
+            best.insert((rank, kind, lower.to_owned(), hit.path.clone()), hit);
+            if best.len() > LIMIT {
+                best.pop_last();
+            }
+        };
         if !self.query.is_empty() && matches!(self.kind, Kind::App | Kind::All) {
             for hit in apps {
-                include(
-                    hit.kind,
-                    &hit.name.to_lowercase(),
-                    &hit.path,
-                    None,
-                    &hit.name,
-                );
+                include(hit.kind, &hit.name.to_lowercase(), Source::Existing(hit));
             }
         }
         if files && !terms.is_empty() {
             for hit in &index.roots {
-                include(
-                    hit.kind,
-                    &hit.name.to_lowercase(),
-                    &hit.path,
-                    None,
-                    &hit.name,
-                );
+                include(hit.kind, &hit.name.to_lowercase(), Source::Existing(hit));
             }
-            let finder = memchr::memmem::Finder::new(terms[0]);
-            for (i, (path, dir)) in index.dirs.iter().enumerate() {
-                if i % 256 == 0 && cancelled() {
-                    return None;
-                }
-                let mut offset = 0;
-                while let Some(pos) = finder.find(&dir.names.as_bytes()[offset..]) {
-                    let j = dir.items.partition_point(|item| item.0 <= offset + pos) - 1;
-                    let (start, name, kind) = &dir.items[j];
-                    offset = dir.items.get(j + 1).map_or(dir.names.len(), |item| item.0);
-                    include(*kind, &dir.names[*start..offset - 1], path, Some(name), "");
+            match index.dirs.search(terms[0], cancelled, &mut include) {
+                Ok(false) => return None,
+                Ok(true) => {}
+                Err(_) => {
+                    return Some(Results {
+                        recent_count: 0,
+                        id: self.id,
+                        hits: best.into_values().collect(),
+                        busy: false,
+                        skipped: true,
+                    });
                 }
             }
         }
         if !self.query.is_empty() {
             return Some(Results {
+                recent_count: 0,
                 id: self.id,
                 hits: best.into_values().collect(),
                 busy: files && index.building,
                 skipped: files && index.skipped,
             });
         }
-        // Only favorites belong in the empty-query grid. Resolve them against the live catalog.
+        // Resolve recent launches only against installed apps. A pinned app can
+        // appear on both sides; the split is measured after stale entries are skipped.
         let mut hits = Vec::new();
+        if matches!(self.kind, Kind::All | Kind::App) {
+            hits.extend(
+                self.recent
+                    .iter()
+                    .filter_map(|path| apps.iter().find(|app| &app.path == path).cloned()),
+            );
+        }
+        let recent_count = hits.len();
         for path in &self.favorites {
             let found = apps
                 .iter()
                 .chain(&index.roots)
                 .find(|h| &h.path == path)
                 .cloned()
-                .or_else(|| {
-                    let dir = index.dirs.get(path.parent()?)?;
-                    let file = path.file_name()?;
-                    let (_, name, kind) = dir.items.iter().find(|(_, n, _)| n.as_ref() == file)?;
-                    Some(Hit {
-                        kind: *kind,
-                        name: name.to_string_lossy().into_owned(),
-                        path: path.clone(),
-                    })
-                });
+                .or_else(|| index.dirs.favorite(path));
             if let Some(hit) = found
                 && (self.kind == Kind::All || self.kind == hit.kind)
             {
@@ -386,6 +374,7 @@ impl Request {
             }
         }
         Some(Results {
+            recent_count,
             id: self.id,
             hits,
             busy: false,
@@ -402,11 +391,9 @@ fn scan(
     mut pending: VecDeque<PathBuf>,
     recursive: bool,
 ) -> bool {
-    let mut seen = HashSet::new();
+    // Explicit roots are unique and skipped below other roots. Descend depth
+    // first without retaining a second full set of visited paths.
     while let Some(dir) = pending.pop_front() {
-        if !seen.insert(dir.clone()) {
-            continue;
-        }
         let Ok(entries) = fs::read_dir(&dir) else {
             if changes.send(Update::Removed(dir)).is_err() || changes.send(Update::Skipped).is_err()
             {
@@ -430,7 +417,7 @@ fn scan(
                 if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
                     && !roots.contains(&child)
                 {
-                    pending.push_back(child);
+                    pending.push_front(child);
                 }
             }
             items.add(
@@ -449,7 +436,15 @@ fn scan(
 
 fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Receiver<()>) {
     use notify::{EventKind, RecursiveMode, Watcher, event::ModifyKind};
-    let (send, events) = crossbeam_channel::unbounded();
+    // Bound change bursts while an initial scan is still running. If events
+    // overflow, request one fresh snapshot rather than silently losing changes.
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let (send, events) = crossbeam_channel::bounded(8192);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let missed = overflow.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(e) = &event {
             let content_only = matches!(
@@ -461,7 +456,9 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
                 return;
             }
         }
-        let _ = send.send(event);
+        if send.try_send(event).is_err() {
+            missed.store(true, Ordering::Release);
+        }
     })
     .ok();
     let mut selected = Vec::new();
@@ -503,12 +500,15 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
             };
             std::thread::sleep(Duration::from_millis(75));
             let mut paths = HashSet::new();
-            for event in std::iter::once(first).chain(events.try_iter()) {
+            for event in std::iter::once(first).chain(events.try_iter().take(8192)) {
                 let Ok(event) = event else {
                     let _ = changes.send(Update::Skipped);
                     continue;
                 };
-                if event.need_rescan() || event.kind == EventKind::Any {
+                if overflow.swap(false, Ordering::AcqRel)
+                    || event.need_rescan()
+                    || event.kind == EventKind::Any
+                {
                     if changes.send(Update::Reset).is_err() {
                         return;
                     }
@@ -588,7 +588,7 @@ pub fn worker(
                     _stop = None;
                     if !req.roots.is_empty() {
                         let roots = req.roots.clone();
-                        let (tx, rx) = crossbeam_channel::bounded(128);
+                        let (tx, rx) = crossbeam_channel::bounded(16);
                         let (shutdown, stop) = crossbeam_channel::bounded(0);
                         _stop = Some(shutdown);
                         updates = rx;
@@ -606,6 +606,9 @@ pub fn worker(
                 let ready = matches!(update, Some(Update::Ready));
                 if let Some(update) = update {
                     index.apply(update);
+                    if !index.building && updates.is_empty() && requests.is_empty() {
+                        index.skipped |= index.dirs.compact_if_needed().is_err();
+                    }
                 } else {
                     updates = crossbeam_channel::never();
                     index.building = false;
@@ -672,6 +675,7 @@ mod tests {
                 id,
                 query: "needle".into(),
                 kind: Kind::File,
+                recent: vec![],
                 favorites: vec![],
                 roots: vec![root],
             })
@@ -704,13 +708,15 @@ mod tests {
             }
             index
                 .dirs
-                .insert(PathBuf::from(format!("folder-{folder}")), dir);
+                .insert(PathBuf::from(format!("folder-{folder}")), dir)
+                .unwrap();
         }
         for query in ["sample-1912-98.pdf", "912-", "s"] {
             let req = Request {
                 id: 1,
                 query: query.into(),
                 kind: Kind::File,
+                recent: vec![],
                 favorites: vec![],
                 roots: vec![],
             };
@@ -723,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_search_only_shows_pins_and_typing_restores_ranked_apps() {
+    fn empty_search_resolves_recents_and_pins_and_typing_restores_ranked_apps() {
         let apps = ["Calculator", "Calendar"].map(|name| Hit {
             name: name.into(),
             path: PathBuf::from(name),
@@ -734,6 +740,7 @@ mod tests {
             kind: Kind::All,
             query: String::new(),
             roots: vec![],
+            recent: vec![],
             favorites: vec![],
         };
         let index = Index::default();
@@ -741,6 +748,11 @@ mod tests {
         assert!(results(&request).is_empty());
         request.favorites.push(apps[1].path.clone());
         assert_eq!(results(&request), apps[1..]);
+        request.recent = vec!["missing".into(), apps[0].path.clone(), apps[1].path.clone()];
+        let both = request.search(&apps, &index, || false).unwrap();
+        assert_eq!(both.recent_count, 2);
+        assert_eq!(&both.hits[..2], &apps);
+        assert_eq!(both.hits[2], apps[1]);
         request.query = "cal".into();
         assert_eq!(results(&request), apps);
         request.query.clear();
@@ -766,6 +778,7 @@ mod tests {
             id: 3,
             query: "report".into(),
             kind: Kind::All,
+            recent: vec![],
             favorites: vec![],
             roots: vec![root.clone(), single, root],
         };

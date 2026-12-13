@@ -11,7 +11,7 @@ use appearance::AppearanceSettings;
 use gpui::{prelude::*, *};
 use notch_geometry::notch_origin;
 use ui::notch::Notch;
-use windows::display::{monitors, selected_monitor};
+use windows::display::{cursor_monitor, monitors, placement_monitor};
 
 fn main() {
     let app = gpui_platform::application().with_assets(icons::Icons);
@@ -30,7 +30,8 @@ fn main() {
             eprintln!("Couldn’t configure wi-notch to open on startup: {error}");
         }
         let displays = monitors();
-        let monitor = selected_monitor(&displays, settings.monitor.as_deref())
+        let cursor_display = settings.follows_mouse().then(cursor_monitor).flatten();
+        let monitor = placement_monitor(&displays, settings.monitor.as_deref(), cursor_display)
             .expect("Failed to get a display");
         if settings.monitor.as_deref() == Some(monitor.device.as_str())
             && monitor.identity() != monitor.device

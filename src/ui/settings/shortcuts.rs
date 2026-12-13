@@ -52,8 +52,8 @@ impl SettingsView {
         let i = action as usize;
         s.error = if chord.is_some() && old.iter().enumerate().any(|(j, c)| j != i && *c == chord) {
             Some("Already assigned to another action.")
-        } else if !s.manager.change(action, chord) {
-            Some("That shortcut is unavailable. Try a different combination.")
+        } else if !s.manager.change(action, chord) && s.manager.active(action).is_some() {
+            Some("That shortcut is in use. Your previous shortcut is still active.")
         } else if update_settings(&s.settings, |v| v.shortcuts[i] = chord, cx).is_err() {
             Some("Couldn’t save shortcuts. Changes apply until exit.")
         } else {
@@ -121,7 +121,7 @@ impl SettingsView {
                             div()
                                 .text_size(px(10.))
                                 .text_color(rgb(0xffafa6))
-                                .child("Unavailable"),
+                                .child("Waiting"),
                         )
                     })
                     .child(
@@ -168,6 +168,7 @@ impl SettingsView {
             .flex().flex_col().gap(px(10.))
             .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("These shortcuts work across Windows while wi-notch runs. Choose an action and press a combination. Esc cancels and × removes a shortcut."))
             .child(setting_group("Keyboard shortcuts",rows))
+            .when(s.manager.pending(bindings), |d| d.child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Windows couldn’t assign a shortcut. Release it in the other app and wi-notch will retry automatically.")))
             .when_some(s.error,|d,msg|d.child(div().text_color(rgb(0xffafa6)).text_size(px(12.)).child(msg)))
     }
 }

@@ -42,6 +42,7 @@ pub enum Payload {
     Text(String),
     Files(Vec<PathBuf>),
     Image(Vec<ImageFormat>),
+    CachedPng(std::sync::Mutex<std::fs::File>),
 }
 
 pub struct ImageFormat {
@@ -90,7 +91,9 @@ impl Watch {
             changed,
         });
         unsafe {
-            AddClipboardFormatListener(hwnd)?;
+            if enabled {
+                AddClipboardFormatListener(hwnd)?;
+            }
             let state = Rc::into_raw(watch.clone());
             if !SetWindowSubclass(hwnd, Some(window_proc), 1, state as usize).as_bool() {
                 drop(Rc::from_raw(state));
@@ -102,7 +105,17 @@ impl Watch {
     }
 
     pub fn set_enabled(&self, enabled: bool) -> bool {
-        if self.enabled.replace(enabled) != enabled {
+        if self.enabled.get() != enabled {
+            unsafe {
+                if enabled {
+                    if AddClipboardFormatListener(self.hwnd).is_err() {
+                        return false;
+                    }
+                } else {
+                    let _ = RemoveClipboardFormatListener(self.hwnd);
+                }
+            }
+            self.enabled.set(enabled);
             self.pending.set(false);
             return true;
         }
@@ -149,6 +162,12 @@ impl Watch {
                 formats.push((
                     registered("Preferred DropEffect"),
                     ClipboardMemory::new(&1u32.to_le_bytes())?,
+                ));
+            }
+            // Cached images must be materialized off the UI thread first.
+            Payload::CachedPng(_) => {
+                return Err(windows::core::Error::from(
+                    windows::Win32::Foundation::E_INVALIDARG,
                 ));
             }
             Payload::Image(image) => {
@@ -301,7 +320,7 @@ fn external_window(hwnd: HWND) -> Option<PasteWindow> {
     })
 }
 
-fn sequence() -> u32 {
+pub(crate) fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 

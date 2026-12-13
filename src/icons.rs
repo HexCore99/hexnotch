@@ -22,6 +22,7 @@ impl AssetSource for Icons {
             "timer.svg" => include_bytes!("../assets/icons/timer.svg"),
             "shelf.svg" => include_bytes!("../assets/icons/shelf.svg"),
             "clipboard.svg" => include_bytes!("../assets/icons/clipboard.svg"),
+            "search-star.svg" => include_bytes!("../assets/icons/search-star.svg"),
             "clock.svg" => include_bytes!("../assets/icons/clock.svg"),
             "monitor.svg" => include_bytes!("../assets/icons/monitor.svg"),
             "calendar.svg" => include_bytes!("../assets/icons/calendar.svg"),

@@ -27,9 +27,11 @@ enum Period {
 
 #[derive(Default)]
 pub(super) struct ScreenTime {
+    scroll: ScrollHandle,
     history: History,
     commands: Option<Sender<Command>>,
     enabled: bool,
+    watch: Option<Task<()>>,
     period: Period,
     clear_until: Option<Instant>,
     icons: HashMap<PathBuf, Option<Arc<RenderImage>>>,
@@ -44,24 +46,25 @@ impl Notch {
             return;
         }
         state.enabled = enabled;
-        if let Some(commands) = &state.commands {
-            state.error = commands.send(Command::Enabled(enabled)).is_err();
+        if !enabled {
+            state.watch = None;
+            if let Some(commands) = state.commands.take() {
+                let (done, wait) = async_channel::bounded(1);
+                let _ = commands.send(Command::Shutdown(done));
+                let _ = wait.recv_blocking();
+            }
+            for image in state.icons.drain().filter_map(|(_, image)| image) {
+                cx.drop_image(image, None);
+            }
+            *state = Default::default();
             return;
         }
         let Ok((commands, updates)) = screen_time::start() else {
             state.error = true;
             return;
         };
-        state.commands = Some(commands.clone());
-        cx.on_app_quit(move |_, _| {
-            let (done, finished) = async_channel::bounded(1);
-            let _ = commands.send(Command::Shutdown(done));
-            async move {
-                let _ = finished.recv().await;
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
+        state.commands = Some(commands);
+        state.watch = Some(cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 let Ok(missing) = this.update(cx, |notch, cx| {
                     let state = &mut notch.screen_time;
@@ -113,11 +116,18 @@ impl Notch {
                     }
                 });
             }
-        })
-        .detach();
+        }));
+    }
+
+    pub(super) fn shutdown_screen_time(&mut self) -> Option<async_channel::Receiver<()>> {
+        let commands = self.screen_time.commands.take()?;
+        let (done, wait) = async_channel::bounded(1);
+        commands.send(Command::Shutdown(done)).ok()?;
+        Some(wait)
     }
 
     fn choose_period(&mut self, period: Period, cx: &mut Context<Self>) {
+        self.screen_time.scroll.set_offset(point(px(0.), px(0.)));
         self.screen_time.period = period;
         self.screen_time.clear_until = None;
         cx.notify();
@@ -300,7 +310,6 @@ impl Notch {
             .id(SharedString::from(format!("usage-{first}-{last}")))
             .flex_1()
             .min_w(px(0.))
-            .overflow_y_scroll()
             .when(state.error, |d| {
                 d.text_size(px(12.)).child("Couldn’t save screen time")
             })
@@ -336,7 +345,11 @@ impl Notch {
             .py(px(9.))
             .gap(px(16.))
             .child(summary)
-            .child(list)
+            .child(crate::ui::scrollbar::with_scrollbar(
+                "usage-bar",
+                list,
+                &state.scroll,
+            ))
     }
 }
 

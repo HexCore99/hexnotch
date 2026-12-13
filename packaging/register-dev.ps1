@@ -47,20 +47,24 @@ $manifest = Join-Path $packageDirectory 'AppxManifest.xml'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AppxManifest.xml') -Destination $manifest -Force
 
 Add-Type -AssemblyName System.Drawing
-foreach ($logo in @(@{ Name = 'StoreLogo.png'; Size = 50 }, @{ Name = 'Logo150.png'; Size = 150 }, @{ Name = 'Logo44.png'; Size = 44 })) {
-    $logoPath = Join-Path $assetDirectory $logo.Name
-    if ($Launch -and (Test-Path -LiteralPath $logoPath)) { continue }
-    $size = $logo.Size
-    $bitmap = [System.Drawing.Bitmap]::new($size, $size)
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    try {
-        $graphics.Clear([System.Drawing.Color]::FromArgb(27, 34, 48))
-        $graphics.FillRectangle([System.Drawing.Brushes]::WhiteSmoke, [int]($size * 0.2), [int]($size * 0.4), [int]($size * 0.6), [int]($size * 0.2))
-        $bitmap.Save($logoPath, [System.Drawing.Imaging.ImageFormat]::Png)
-    } finally {
-        $graphics.Dispose()
-        $bitmap.Dispose()
+$iconPath = Join-Path $projectDirectory 'assets/icons/wi-notch.png'
+$icon = [System.Drawing.Image]::FromFile($iconPath)
+try {
+    foreach ($logo in @(@{ Name = 'StoreLogo.png'; Size = 50 }, @{ Name = 'Logo150.png'; Size = 150 }, @{ Name = 'Logo44.png'; Size = 44 })) {
+        $logoPath = Join-Path $assetDirectory $logo.Name
+        $bitmap = [System.Drawing.Bitmap]::new($logo.Size, $logo.Size)
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $graphics.DrawImage($icon, 0, 0, $logo.Size, $logo.Size)
+            $bitmap.Save($logoPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        } finally {
+            $graphics.Dispose()
+            $bitmap.Dispose()
+        }
     }
+} finally {
+    $icon.Dispose()
 }
 
 if ($StageOnly) {

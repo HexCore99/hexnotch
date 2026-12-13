@@ -1,7 +1,5 @@
 mod reminders;
 
-use std::sync::OnceLock;
-
 use adhan::{Madhab, Method, Parameters, Prayer, prayer_times};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
@@ -10,7 +8,7 @@ pub use reminders::{PrayerReminder, PrayerReminders, ReminderSettings};
 
 pub const DHAKA_ID: u32 = 1_185_241;
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct City {
     pub id: u32,
     pub name: &'static str,
@@ -19,9 +17,6 @@ pub struct City {
     pub zone: Tz,
     latitude: f64,
     longitude: f64,
-    search_name: String,
-    search_ascii: String,
-    search_location: String,
 }
 
 impl City {
@@ -29,7 +24,7 @@ impl City {
         let [
             id,
             name,
-            ascii_name,
+            _ascii_name,
             region,
             country,
             zone,
@@ -44,37 +39,34 @@ impl City {
             zone: zone.parse().ok()?,
             latitude: latitude.parse().ok()?,
             longitude: longitude.parse().ok()?,
-            search_name: name.to_lowercase(),
-            search_ascii: ascii_name.to_lowercase(),
-            search_location: format!("{region} {country}").to_lowercase(),
         })
     }
 }
 
-fn cities() -> &'static [City] {
-    static CITIES: OnceLock<Vec<City>> = OnceLock::new();
-    CITIES.get_or_init(|| {
-        include_str!("../assets/prayer-cities.tsv")
-            .lines()
-            .filter(|row| !row.starts_with('#'))
-            .filter_map(City::from_row)
-            .collect()
-    })
+// Keep only the selected city and the displayed search results. The bundled
+// table is already ordered by population and can be read in place.
+fn rows() -> impl Iterator<Item = &'static str> {
+    include_str!("../assets/prayer-cities.tsv")
+        .lines()
+        .filter(|r| !r.starts_with('#'))
 }
 
-pub fn city(id: u32) -> &'static City {
-    let cities = cities();
-    cities
-        .iter()
-        .find(|city| city.id == id)
-        .or_else(|| cities.iter().find(|city| city.id == DHAKA_ID))
+pub fn city(id: u32) -> City {
+    let find = |id| {
+        let prefix = format!("{id}\t");
+        rows()
+            .find(|row| row.starts_with(&prefix))
+            .and_then(City::from_row)
+    };
+    find(id)
+        .or_else(|| find(DHAKA_ID))
         .expect("the bundled city list includes Dhaka")
 }
 
-pub fn search_cities(query: &str, limit: usize) -> Vec<&'static City> {
+pub fn search_cities(query: &str, limit: usize) -> Vec<City> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
-        return cities().iter().take(limit).collect();
+        return rows().filter_map(City::from_row).take(limit).collect();
     }
     let terms: Vec<_> = query
         .split(|ch: char| ch.is_whitespace() || ch == ',')
@@ -88,21 +80,30 @@ pub fn search_cities(query: &str, limit: usize) -> Vec<&'static City> {
     let mut other = Vec::new();
 
     // The bundled rows are already ordered by population within each match class.
-    for city in cities() {
-        let results = if city.search_name == query || city.search_ascii == query {
+    for row in rows() {
+        let mut fields = row.split('\t').skip(1);
+        let Some(name) = fields.next() else { continue };
+        let Some(ascii) = fields.next() else { continue };
+        let name = name.to_lowercase();
+        let ascii = ascii.to_lowercase();
+        let location = std::cell::LazyCell::new(|| {
+            fields.take(2).collect::<Vec<_>>().join(" ").to_lowercase()
+        });
+        let results = if name == query || ascii == query {
             &mut exact
-        } else if city.search_name.starts_with(&query) || city.search_ascii.starts_with(&query) {
+        } else if name.starts_with(&query) || ascii.starts_with(&query) {
             &mut prefixes
-        } else if terms.iter().all(|term| {
-            city.search_name.contains(term)
-                || city.search_ascii.contains(term)
-                || city.search_location.contains(term)
-        }) {
+        } else if terms
+            .iter()
+            .all(|term| name.contains(term) || ascii.contains(term) || location.contains(term))
+        {
             &mut other
         } else {
             continue;
         };
-        if results.len() < limit {
+        if results.len() < limit
+            && let Some(city) = City::from_row(row)
+        {
             results.push(city);
         }
     }
@@ -176,7 +177,7 @@ fn seconds((hours, minutes, seconds): (i64, u32, u32)) -> i64 {
 }
 
 pub struct Schedule {
-    pub city: &'static City,
+    pub city: City,
     date: NaiveDate,
     days: Vec<DaySchedule>,
 }
@@ -194,13 +195,13 @@ pub struct Waqt<'a> {
 }
 
 impl Schedule {
-    pub fn new(city: &'static City, now: DateTime<Utc>) -> Self {
+    pub fn new(city: City, now: DateTime<Utc>) -> Self {
         let date = now.with_timezone(&city.zone).date_naive();
         // At the date line, a solar day's starting date can be a day away
         // from the civil date. Keep yesterday's schedule for Isha after midnight.
         let days = (-2..=2)
             .filter_map(|offset| date.checked_add_signed(TimeDelta::days(offset)))
-            .filter_map(|date| DaySchedule::calculate(city, date))
+            .filter_map(|date| DaySchedule::calculate(&city, date))
             .filter(|day| (day.date - date).num_days().abs() <= 1)
             .collect();
         Self { city, date, days }

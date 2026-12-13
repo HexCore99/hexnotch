@@ -5,7 +5,7 @@ use super::{
     CONTROL_BACKGROUND, CONTROL_HOVER, save_error, setting_group, setting_row, update_settings,
 };
 use crate::appearance::AppearanceSettings;
-use crate::windows::display::{Monitor, monitors, selected_monitor};
+use crate::windows::display::{FOLLOW_MOUSE, Monitor, monitors, selected_monitor};
 
 pub(super) struct DisplayPage {
     appearance: Entity<AppearanceSettings>,
@@ -25,13 +25,14 @@ impl DisplayPage {
     fn monitor_picker(
         &self,
         monitor: Option<&Monitor>,
-        follow_primary: bool,
+        selection: Option<&str>,
         cx: &Context<Self>,
     ) -> Div {
-        let label = match monitor {
-            Some(_) if follow_primary => "Follow Windows primary".into(),
-            Some(monitor) => monitor.label(),
-            None => "No display available".into(),
+        let label = match (monitor, selection) {
+            (None, _) => "No display available".into(),
+            (Some(_), None) => "Follow Windows primary".into(),
+            (Some(_), Some(FOLLOW_MOUSE)) => "Follow Mouse".into(),
+            (Some(monitor), _) => monitor.label(),
         };
         setting_row(
             "Monitor",
@@ -96,10 +97,11 @@ impl DisplayPage {
 impl Render for DisplayPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.appearance.read(cx);
-        let follow_primary = settings.monitor.is_none();
+        let selection = settings.monitor.as_deref();
+        let follows_mouse = settings.follows_mouse();
         let monitors = monitors();
-        let monitor = selected_monitor(&monitors, settings.monitor.as_deref());
-        let monitor_picker = self.monitor_picker(monitor, follow_primary, cx);
+        let monitor = selected_monitor(&monitors, selection);
+        let monitor_picker = self.monitor_picker(monitor, selection, cx);
         let monitor_options = (self.monitor_list_open && !monitors.is_empty()).then(|| {
             div().p(px(5.0)).child(
                 div()
@@ -109,14 +111,20 @@ impl Render for DisplayPage {
                     .child(Self::monitor_option(
                         "Follow Windows primary",
                         None,
-                        follow_primary,
+                        selection.is_none(),
+                        cx,
+                    ))
+                    .child(Self::monitor_option(
+                        "Follow Mouse",
+                        Some(FOLLOW_MOUSE),
+                        follows_mouse,
                         cx,
                     ))
                     .children(monitors.iter().map(|item| {
                         Self::monitor_option(
                             item.label(),
                             Some(item.identity()),
-                            !follow_primary && monitor == Some(item),
+                            selection.is_some() && !follows_mouse && monitor == Some(item),
                             cx,
                         )
                     })),

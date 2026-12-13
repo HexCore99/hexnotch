@@ -103,7 +103,6 @@ impl History {
 }
 
 pub enum Command {
-    Enabled(bool),
     Clear,
     Shutdown(async_channel::Sender<()>),
 }
@@ -119,7 +118,6 @@ pub fn start() -> io::Result<(
     std::thread::Builder::new()
         .name("screen-time".into())
         .spawn(move || {
-            let mut enabled = true;
             let file = directory.join("screen-time.json");
             let mut history = match fs::read(&file) {
                 Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
@@ -136,11 +134,7 @@ pub fn start() -> io::Result<(
             let mut last = unsafe { GetTickCount64() };
             let mut saved_at = 0;
             loop {
-                let event = if enabled {
-                    rx.recv_timeout(INTERVAL)
-                } else {
-                    rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
-                };
+                let event = rx.recv_timeout(INTERVAL);
                 let now = unsafe { GetTickCount64() };
                 let elapsed = now.saturating_sub(last);
                 last = now;
@@ -154,12 +148,6 @@ pub fn start() -> io::Result<(
                             let _ = done.try_send(());
                         }
                         break;
-                    }
-                    Ok(Command::Enabled(value)) => {
-                        enabled = value;
-                        if !dirty {
-                            continue;
-                        }
                     }
                     Ok(Command::Clear) => history = History::default(),
                     Err(RecvTimeoutError::Timeout) => {

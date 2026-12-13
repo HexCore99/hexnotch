@@ -173,6 +173,24 @@ impl Hotkeys {
         self.active.get()[action as usize]
     }
 
+    pub fn pending(&self, bindings: Bindings) -> bool {
+        ACTIONS
+            .iter()
+            .any(|&a| bindings[a as usize].is_some() && self.active(a).is_none())
+    }
+
+    pub fn retry(&self, bindings: Bindings) -> bool {
+        let mut changed = false;
+        for action in ACTIONS {
+            if let Some(chord) = bindings[action as usize]
+                && self.active(action).is_none()
+            {
+                changed |= self.change(action, Some(chord));
+            }
+        }
+        changed
+    }
+
     pub fn change(&self, action: Action, chord: Option<Chord>) -> bool {
         let Some(hwnd) = self.hwnd else { return false };
         let index = action as usize;
