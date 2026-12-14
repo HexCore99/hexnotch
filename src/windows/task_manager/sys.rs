@@ -47,6 +47,7 @@ struct SpiHead {
     image_name: UNICODE_STRING,
     base_priority: i32,
     unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
 }
 const _: () = assert!(std::mem::offset_of!(SpiHead, image_name) == 56);
 const _: () = assert!(std::mem::offset_of!(SpiHead, unique_process_id) == 80);
@@ -115,6 +116,7 @@ unsafe fn parse_spi(base: *const u8, len: usize) -> Vec<ProcRaw> {
                     create_time: e.create_time as u64,
                 },
                 image,
+                parent_pid: e.inherited_from_unique_process_id as u32,
                 cpu_100ns: (e.kernel_time + e.user_time) as u64,
                 private_ws: e.working_set_private_size.max(0) as u64,
             });
@@ -412,23 +414,23 @@ fn first_string(text: &[u16]) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// Path + description cache, keyed by the lowercase image name.
+/// Resolve each running process group once, including separate installations.
 #[derive(Default)]
 pub struct Names {
-    by_key: HashMap<String, (Option<String>, Option<String>)>,
+    by_key: HashMap<ProcId, (Option<String>, Option<String>)>,
     admin: HashMap<ProcId, bool>,
 }
 
 impl Names {
     /// (exe path, FileDescription) for a group; tries each pid until one opens.
-    pub fn resolve(&mut self, key: &str, procs: &[ProcId]) -> (Option<String>, Option<String>) {
-        if let Some(v) = self.by_key.get(key) {
+    pub fn resolve(&mut self, procs: &[ProcId]) -> (Option<String>, Option<String>) {
+        let key = procs[0];
+        if let Some(v) = self.by_key.get(&key) {
             return v.clone();
         }
         let path = procs.iter().find_map(|p| exe_path(p.pid));
         let desc = path.as_deref().and_then(file_description);
-        self.by_key
-            .insert(key.to_string(), (path.clone(), desc.clone()));
+        self.by_key.insert(key, (path.clone(), desc.clone()));
         (path, desc)
     }
 
@@ -438,6 +440,7 @@ impl Names {
 
     /// Drop cached admin results for processes that are gone.
     pub fn retain(&mut self, alive: &std::collections::HashSet<ProcId>) {
+        self.by_key.retain(|id, _| alive.contains(id));
         self.admin.retain(|id, _| alive.contains(id));
     }
 }

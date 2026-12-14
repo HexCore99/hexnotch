@@ -63,6 +63,7 @@ impl Notch {
         }
         if !visible {
             state.live = None;
+            state.sample.apps = Vec::new();
             state.confirm = None;
             state.message = None;
             return;
@@ -71,29 +72,26 @@ impl Notch {
         // while it primes the counters, even if the last visit had just one reading.
         state.sample.reading = 0;
         let (tx, rx) = async_channel::unbounded();
-        let sampler = Sampler::start(tx, 5, state.sort);
+        let sampler = Sampler::start(tx, state.sort);
         let watch = cx.spawn(async move |this, cx| {
             while let Ok(sample) = rx.recv().await {
                 let Ok(paths) = this.update(cx, |notch, cx| {
                     let state = &mut notch.task_manager;
                     state.update(sample);
                     cx.notify();
-                    let paths = state
-                        .sample
-                        .apps
-                        .iter()
+                    // Keep icon decoding bounded even with hundreds of process rows.
+                    let start =
+                        ((-f32::from(state.scroll.offset().y) / 23.) as usize).saturating_sub(4);
+                    let visible = state.sample.apps.iter().skip(start).take(32);
+                    let paths = visible
+                        .clone()
                         .filter_map(|row| row.exe_path.as_ref())
                         .filter(|path| !state.icons.contains_key(*path))
                         .cloned()
-                        .collect::<Vec<_>>();
+                        .collect::<std::collections::HashSet<_>>();
                     if state.icons.len() > 64 {
                         state.icons.retain(|path, icon| {
-                            if state
-                                .sample
-                                .apps
-                                .iter()
-                                .any(|r| r.exe_path.as_ref() == Some(path))
-                            {
+                            if visible.clone().any(|r| r.exe_path.as_ref() == Some(path)) {
                                 return true;
                             }
                             if let Some(image) = icon.take() {
@@ -204,7 +202,7 @@ impl Notch {
                 div()
                     .flex_1()
                     .text_color(rgb(muted))
-                    .child(state.message.unwrap_or("Apps")),
+                    .child(state.message.unwrap_or("Processes")),
             )
             .children(
                 [("CPU", SortBy::Cpu), ("Memory", SortBy::Memory)].map(|(label, sort)| {
@@ -221,6 +219,7 @@ impl Notch {
                         .child(label)
                         .on_press(cx.listener(move |n, _, _, cx| {
                             let state = &mut n.task_manager;
+                            state.scroll.set_offset(point(px(0.), px(0.)));
                             state.sort = sort;
                             state.message = None;
                             if let Some((sampler, _)) = &state.live {
@@ -304,10 +303,10 @@ impl Notch {
                     )
                     .child(
                         div()
-                            .w(px(64.))
+                            .w(px(75.))
                             .text_right()
                             .text_color(rgb(muted))
-                            .child(format!("{} MB", row.mem / 1048576)),
+                            .child(format!("{:.1} MB", row.mem as f64 / 1048576.)),
                     )
                     .child(
                         div()
@@ -318,7 +317,10 @@ impl Notch {
                             .when(!row.protected && !row.admin, |d| {
                                 d.child(
                                     div()
-                                        .id(SharedString::from(format!("close-{}", row.key)))
+                                        .id(SharedString::from(format!(
+                                            "close-{}",
+                                            row.procs[0].pid
+                                        )))
                                         .rounded_md()
                                         .bg(rgba(0xffffff14))
                                         .cursor_pointer()

@@ -15,13 +15,14 @@ pub struct ProcId {
 pub struct ProcRaw {
     pub id: ProcId,
     pub image: String,
+    pub parent_pid: u32,
     pub cpu_100ns: u64,
     pub private_ws: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct AppRow {
-    /// Lowercase image name; the grouping key.
+    /// Lowercase image name for sorting.
     pub key: String,
     pub display: String,
     pub exe_path: Option<String>,
@@ -43,7 +44,7 @@ pub fn cpu_percent(prev: u64, cur: u64, elapsed_100ns: u64, cpus: u32) -> f32 {
     pct.min(100.0) as f32
 }
 
-/// Groups processes by lowercase image name; CPU from the previous sample's
+/// Groups related processes with the same image. CPU uses the previous sample's
 /// counters (a process absent from `prev` contributes 0 on its first sample).
 pub fn group(
     prev: &HashMap<ProcId, u64>,
@@ -51,15 +52,35 @@ pub fn group(
     elapsed_100ns: u64,
     cpus: u32,
 ) -> Vec<AppRow> {
-    let mut by_key: HashMap<String, AppRow> = HashMap::new();
+    let processes: HashMap<_, _> = cur.iter().map(|p| (p.id.pid, p)).collect();
+    let mut by_key: HashMap<ProcId, AppRow> = HashMap::new();
     for p in cur {
         let key = p.image.to_lowercase();
+        // The compression store contributes to system RAM, not the Processes list.
+        if matches!(key.as_str(), "" | "memory compression" | "memcompression") {
+            continue;
+        }
+        // Group same-image descendants, keeping independent instances and
+        // service hosts separate. A reused parent PID cannot be newer than its child.
+        let mut root = p;
+        for _ in 0..cur.len() {
+            let Some(parent) = processes.get(&root.parent_pid) else {
+                break;
+            };
+            if parent.id.create_time > root.id.create_time
+                || parent.id == root.id
+                || !parent.image.eq_ignore_ascii_case(&p.image)
+            {
+                break;
+            }
+            root = parent;
+        }
         let cpu = prev.get(&p.id).map_or(0.0, |&before| {
             cpu_percent(before, p.cpu_100ns, elapsed_100ns, cpus)
         });
         let protected =
             is_protected(&key) || p.id.pid == std::process::id() || p.id.pid == 0 || p.id.pid == 4;
-        let row = by_key.entry(key.clone()).or_insert_with(|| AppRow {
+        let row = by_key.entry(root.id).or_insert_with(|| AppRow {
             display: display_fallback(&p.image),
             key,
             exe_path: None,
@@ -86,7 +107,7 @@ pub fn display_fallback(image: &str) -> String {
     }
 }
 
-pub fn top_n(mut rows: Vec<AppRow>, sort: SortBy, n: usize) -> Vec<AppRow> {
+pub fn sorted(mut rows: Vec<AppRow>, sort: SortBy) -> Vec<AppRow> {
     rows.sort_by(|a, b| {
         let primary = match sort {
             SortBy::Cpu => b.cpu.total_cmp(&a.cpu),
@@ -95,8 +116,13 @@ pub fn top_n(mut rows: Vec<AppRow>, sort: SortBy, n: usize) -> Vec<AppRow> {
         primary
             .then(b.mem.cmp(&a.mem))
             .then_with(|| a.key.cmp(&b.key))
+            .then_with(|| {
+                a.procs
+                    .first()
+                    .map(|p| p.pid)
+                    .cmp(&b.procs.first().map(|p| p.pid))
+            })
     });
-    rows.truncate(n);
     rows
 }
 
@@ -163,6 +189,7 @@ mod tests {
                 create_time: ct,
             },
             image: image.into(),
+            parent_pid: 0,
             cpu_100ns: cpu,
             private_ws: mem,
         }
@@ -200,7 +227,10 @@ mod tests {
         ]);
         let cur = [
             raw(1, 1, "chrome.exe", 5_000_000, 100),
-            raw(2, 1, "Chrome.exe", 5_000_000, 50),
+            ProcRaw {
+                parent_pid: 1,
+                ..raw(2, 1, "Chrome.exe", 5_000_000, 50)
+            },
         ];
         let rows = group(&prev, &cur, 10_000_000, 2);
         assert_eq!(rows.len(), 1);
@@ -209,6 +239,32 @@ mod tests {
             ("chrome.exe", 150, 2)
         );
         assert_eq!(rows[0].cpu, 50.0);
+    }
+
+    #[test]
+    fn process_list_excludes_compression_before_ranking() {
+        let cur = [
+            raw(8, 1, "Memory Compression", 0, 9000),
+            raw(9, 1, "MemCompression", 0, 8000),
+            raw(10, 1, "Secure System", 0, 100),
+            raw(11, 1, "game.exe", 0, 700),
+        ];
+        let rows = sorted(group(&HashMap::new(), &cur, 1, 1), SortBy::Memory);
+        assert_eq!(rows[0].key, "game.exe");
+        assert_eq!(rows[1].key, "secure system");
+    }
+
+    #[test]
+    fn independent_instances_and_reused_parent_ids_stay_separate() {
+        let cur = [
+            raw(8, 10, "app.exe", 0, 10),
+            raw(9, 1, "app.exe", 0, 20),
+            ProcRaw {
+                parent_pid: 8,
+                ..raw(10, 2, "app.exe", 0, 30)
+            },
+        ];
+        assert_eq!(group(&HashMap::new(), &cur, 1, 1).len(), 3);
     }
 
     #[test]
@@ -252,19 +308,19 @@ mod tests {
     }
 
     #[test]
-    fn top_n_sorts_by_memory_with_ties_by_name() {
+    fn list_sorts_by_memory_with_ties_by_name() {
         let rows = vec![row("b", 1.0, 10), row("a", 2.0, 10), row("c", 0.0, 99)];
-        let top: Vec<_> = top_n(rows, SortBy::Memory, 2)
+        let top: Vec<_> = sorted(rows, SortBy::Memory)
             .into_iter()
             .map(|r| r.key)
             .collect();
-        assert_eq!(top, ["c", "a"]);
+        assert_eq!(top, ["c", "a", "b"]);
     }
 
     #[test]
-    fn top_n_sorts_by_cpu_then_memory() {
+    fn list_sorts_by_cpu_then_memory() {
         let rows = vec![row("x", 5.0, 1), row("y", 5.0, 9), row("z", 9.0, 0)];
-        let top: Vec<_> = top_n(rows, SortBy::Cpu, 3)
+        let top: Vec<_> = sorted(rows, SortBy::Cpu)
             .into_iter()
             .map(|r| r.key)
             .collect();

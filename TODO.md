@@ -1,8 +1,6 @@
 # TODO
 
 - [] ADD notification Grouping
-- [] Spotify music dont catch
-- [] App update issue
 - [] clicking over word should select the whole word and can be perform deletion,copy,cut in the Search's input section.
 - remove 285px
 - [] task manager dont open.
@@ -12,6 +10,12 @@
 - [] add blinking icon at the left when no pomodoro icon is there
 - [] Some files didn’t shown up to the search bar
 - [] if i click the notification from the windows notification manager, it directly take me to the app and open that particular notification section. for example if i click a notification of "Spark Deskstop" , it directly opens that mail's inbox. but when i click from the notch. it just opens the "Spark Desktop" app
+- [] Add a Re-Scan Button in the Search section
+
+# Pending for Verification
+
+- [] fixes: some files/folder dont show up in search
+- [] Memory compression process
 
 # Done
 
@@ -24,3 +28,5 @@
 - [x] not expanding on hover
 - [x] show a notification 10 minute before the prayer and the right time of the prayer
 - [x] clear notifications button
+- [x] Spotify music dont catch
+- [x] App update issue

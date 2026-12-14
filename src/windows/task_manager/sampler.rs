@@ -7,7 +7,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use super::SortBy;
-use super::calc::{AppRow, ProcId, display_fallback, group, top_n};
+use super::calc::{AppRow, ProcId, display_fallback, group, sorted};
 use super::sys::{self, Names, Nvml, Pdh, ProcReader};
 
 const SAMPLE_MS: u64 = 1000;
@@ -32,12 +32,12 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    pub fn start(tx: async_channel::Sender<SystemSample>, rows: usize, sort: SortBy) -> Sampler {
+    pub fn start(tx: async_channel::Sender<SystemSample>, sort: SortBy) -> Sampler {
         let (cmd, rx) = channel();
         let spawned = std::thread::Builder::new()
             .name("taskmgr-sampler".into())
             .spawn(move || {
-                let mut st = State::new(rows, sort);
+                let mut st = State::new(sort);
                 st.prime();
                 let mut wait = FIRST_SAMPLE_MS;
                 loop {
@@ -70,7 +70,6 @@ impl Sampler {
 }
 
 struct State {
-    rows: usize,
     sort: SortBy,
     procs: ProcReader,
     names: Names,
@@ -88,9 +87,8 @@ struct State {
 }
 
 impl State {
-    fn new(rows: usize, sort: SortBy) -> State {
+    fn new(sort: SortBy) -> State {
         State {
-            rows,
             sort,
             procs: ProcReader::default(),
             names: Names::default(),
@@ -165,10 +163,13 @@ impl State {
 
     /// The last machine totals with the rows re-sorted (after a sort change).
     fn resend(&mut self) -> SystemSample {
-        let mut top = top_n(self.all_rows.clone(), self.sort, self.rows);
+        let mut top = sorted(self.all_rows.clone(), self.sort);
         for row in &mut top {
-            let (path, desc) = self.names.resolve(&row.key, &row.procs);
+            let (path, desc) = self.names.resolve(&row.procs);
             row.display = desc.unwrap_or_else(|| display_fallback(&row.display));
+            if row.procs.len() > 1 {
+                row.display.push_str(&format!(" ({})", row.procs.len()));
+            }
             row.exe_path = path;
             row.admin = !row.protected && row.procs.iter().any(|&id| self.names.admin(id));
         }
@@ -202,4 +203,33 @@ impl State {
         };
         (gpu, temp, disk)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn windows_process_snapshot_matches_visible_rows() {
+    let mut state = State::new(SortBy::Memory);
+    state.prime();
+    let sample = state.sample();
+    assert!(
+        sample
+            .apps
+            .iter()
+            .any(|row| row.procs.iter().any(|id| id.pid == std::process::id()))
+    );
+    assert!(sample.apps.windows(2).all(|w| w[0].mem >= w[1].mem));
+    assert!(
+        sample
+            .apps
+            .iter()
+            .all(|row| !matches!(row.key.as_str(), "memory compression" | "memcompression"))
+    );
+    let raw = state.procs.read();
+    println!(
+        "Raw processes {}, compression present {}, visible groups {}",
+        raw.len(),
+        raw.iter()
+            .any(|p| p.image.eq_ignore_ascii_case("Memory Compression")),
+        sample.apps.len()
+    );
 }
