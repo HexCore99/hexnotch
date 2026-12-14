@@ -665,6 +665,7 @@ impl Notch {
             self.hotkeys.remember_focus();
             window.activate_window();
         }
+        self.search.focus_pending = key == Shortcut::Search;
         match key {
             Shortcut::Search => self
                 .search
@@ -761,6 +762,9 @@ impl Notch {
             }
             _ => None,
         };
+        if mode != Mode::Expanded(Some(Page::Search)) {
+            self.search.focus_pending = false;
+        }
         self.mode = mode;
         if !matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
             self.keyboard_open = false;
@@ -1905,6 +1909,11 @@ impl Notch {
         };
         let content_opacity = player_opacity * page_opacity;
         let page_body_visible = shown_calendar.is_none() && content_opacity > 0.0;
+        // The shortcut can arrive before the input is mounted during expansion.
+        if self.search.focus_pending && visible_page == Some(Page::Search) && page_body_visible {
+            self.search.focus_pending = false;
+            self.search.input.update(cx, |input, cx| input.focus_field(window, cx));
+        }
 
         let radius = px((layout.closed_corners as f32 * (1. - expansion)
             + layout.open_corners as f32 * expansion)

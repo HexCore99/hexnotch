@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::Duration;
 
 use gpui::{prelude::*, *};
 
@@ -12,6 +13,10 @@ pub(in crate::ui) struct TextInput {
     anchor: usize,
     cursor: usize,
     marked: Option<Range<usize>>,
+    select_words: bool,
+    drag_start: Option<(Pixels, usize)>,
+    caret_visible: bool,
+    blink: Option<Task<()>>,
     layout: Option<(ShapedLine, Bounds<Pixels>)>,
 }
 
@@ -24,6 +29,17 @@ fn previous_word_start(prefix: &str) -> usize {
     trimmed
         .trim_end_matches(|ch: char| !ch.is_whitespace() && separator(ch) == separator(last))
         .len()
+}
+
+fn word_at(text: &str, index: usize) -> Option<Range<usize>> {
+    let word_char = |ch: char| !ch.is_whitespace() && (!ch.is_ascii_punctuation() || ch == '_');
+    let suffix = text.get(index..)?;
+    if !word_char(suffix.chars().next()?) {
+        return None;
+    }
+    let start = text[..index].trim_end_matches(word_char).len();
+    let end = text.len() - suffix.trim_start_matches(word_char).len();
+    Some(start..end)
 }
 
 impl EventEmitter<TextChanged> for TextInput {}
@@ -42,8 +58,22 @@ impl TextInput {
             anchor: 0,
             cursor: 0,
             marked: None,
+            select_words: false,
+            drag_start: None,
+            caret_visible: true,
+            blink: None,
             layout: None,
         }
+    }
+
+    pub(in crate::ui) fn select_words_on_click(mut self) -> Self {
+        self.select_words = true;
+        self
+    }
+
+    fn reset_caret(&mut self) {
+        self.blink = None;
+        self.caret_visible = true;
     }
 
     pub(in crate::ui) fn value(&self) -> &str {
@@ -63,6 +93,7 @@ impl TextInput {
     }
 
     fn move_to(&mut self, index: usize, select: bool) {
+        self.reset_caret();
         self.cursor = index;
         if !select {
             self.anchor = index;
@@ -84,6 +115,7 @@ impl TextInput {
             .map(|ch| if ch.is_control() { ' ' } else { ch })
             .collect();
         let end = range.start + text.len();
+        self.drag_start = None;
         self.value.replace_range(range.clone(), &text);
         self.marked = None;
         self.move_to(end, false);
@@ -288,6 +320,22 @@ impl Render for TextInput {
         let focus = self.focus.clone();
         let entity = cx.entity();
         let selection = self.selection();
+        if !focused || !selection.is_empty() {
+            self.reset_caret();
+        } else if self.blink.is_none() {
+            // Schedule only one tick so a hidden input stops waking the window.
+            self.blink = Some(cx.spawn(async move |input, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ = input.update(cx, |input, cx| {
+                    input.blink = None;
+                    input.caret_visible = !input.caret_visible;
+                    cx.notify();
+                });
+            }));
+        }
+        let show_caret = focused && selection.is_empty() && self.caret_visible;
         let cursor = self.cursor;
         let placeholder = self.value.is_empty();
         let display: SharedString = if placeholder {
@@ -311,13 +359,31 @@ impl Render for TextInput {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
-                    this.move_to(this.index_at(event.position.x), event.modifiers.shift);
+                    let x = event.position.x;
+                    let index = this.index_at(x);
+                    this.move_to(index, event.modifiers.shift);
+                    this.drag_start = Some((x, this.anchor));
+                    if this.select_words
+                        && !event.modifiers.shift
+                        && let Some((line, bounds)) = &this.layout
+                        && x >= bounds.left()
+                        && let Some(hit) = line.index_for_x(x - bounds.left())
+                        && let Some(word) = word_at(&this.value, hit)
+                    {
+                        this.anchor = word.start;
+                        this.cursor = word.end;
+                    }
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if event.pressed_button == Some(MouseButton::Left) && this.focus.is_focused(window)
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.drag_start = None;
+                } else if this.focus.is_focused(window)
+                    && let Some((x, anchor)) = this.drag_start
+                    && (event.position.x - x).abs() >= px(3.)
                 {
+                    this.anchor = anchor;
                     this.move_to(this.index_at(event.position.x), true);
                     cx.notify();
                 }
@@ -366,7 +432,7 @@ impl Render for TextInput {
                             window,
                             cx,
                         );
-                        if focused && selection.is_empty() {
+                        if show_caret {
                             let x = layout.left() + line.x_for_index(cursor);
                             window.paint_quad(fill(
                                 Bounds::new(
@@ -387,6 +453,22 @@ impl Render for TextInput {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clicking_any_character_selects_the_word_only() {
+        let text = "test_1 বাংলা.txt";
+        for word in ["test_1", "বাংলা", "txt"] {
+            let start = text.find(word).unwrap();
+            for (i, _) in word.char_indices() {
+                let range = super::word_at(text, start + i).unwrap();
+                assert_eq!(&text[range], word);
+            }
+        }
+        for i in [6, text.find('.').unwrap(), text.len()] {
+            assert_eq!(super::word_at(text, i), None);
+        }
+        assert_eq!(super::word_at("", 0), None);
+    }
+
     #[test]
     fn ctrl_backspace_skips_spaces_and_preserves_utf8_boundaries() {
         for (value, remaining) in [

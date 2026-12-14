@@ -73,6 +73,7 @@ fn remember_app(paths: &mut Vec<PathBuf>, path: PathBuf) {
 pub(super) struct Search {
     view: View,
     recent_count: usize,
+    pub(super) focus_pending: bool,
     pub(super) input: Entity<TextInput>,
     kind: Kind,
     menu: Option<(Hit, f32)>,
@@ -90,8 +91,10 @@ pub(super) struct Search {
 
 impl Search {
     pub(super) fn new(cx: &mut Context<Notch>) -> Self {
-        let input =
-            cx.new(|cx| TextInput::new("search-query", "Search apps, files and folders", cx));
+        let input = cx.new(|cx| {
+            TextInput::new("search-query", "Search apps, files and folders", cx)
+                .select_words_on_click()
+        });
         cx.subscribe(&input, |n, _, _: &TextChanged, cx| {
             n.search.view = if n.search.input.read(cx).value().trim().is_empty() {
                 View::Both
@@ -103,6 +106,7 @@ impl Search {
         .detach();
         Self {
             input,
+            focus_pending: false,
             view: View::Both,
             recent_count: 0,
             kind: Kind::All,

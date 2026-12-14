@@ -2,7 +2,6 @@
 
 - [] ADD notification Grouping
 - [] clicking over word should select the whole word and can be perform deletion,copy,cut in the Search's input section.
-- remove 285px
 - [] add functionality for hide WHEN FullScreen
 - [] add blinking icon at the left when no pomodoro icon is there
 - [] Some files didn’t shown up to the search bar
@@ -10,6 +9,7 @@
 - [] Add a Re-Scan Button in the Search section
 - [] Add telemetery option. keep it optional
 - [] SHORTCUT for search button should automatically focus to the search input
+- [] Pages Height slider width can be increased
 
 # Pending for Verification
 
@@ -22,6 +22,7 @@
 - [x] Memory compression process
 - [x] i have set ALT + RIGHT arrow to change the page, every time i have to re press ALT+RIGHT ARROW to change page, if i kept pressed ALT and then press again in the RIGHT ARROW it dont work
 
+- remove 285px
 - [x] show wi-notch icon, when settings is opened
 - [x] **Taking Huge amount of Ram around [390] MB**
 - [x] Slider to the clipboard
