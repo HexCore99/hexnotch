@@ -36,7 +36,7 @@ use crate::windows::app_icons::{read_registered_icon, read_shell_icon};
 use crate::windows::audio::{VolumeKeyWatch, play_alert_sound, read_default_output};
 use crate::windows::display::{Monitor, cursor_monitor, monitors, placement_monitor};
 use crate::windows::file_drag::{self, DropState};
-use crate::windows::hotkeys::{Action as Shortcut, Hotkeys, Press as ShortcutPress};
+use crate::windows::hotkeys::{Action as Shortcut, Hotkeys};
 use crate::windows::media::SessionManager;
 use crate::windows::notifications::{
     Access, Listener, Snapshot, Toast, ToastKey, open_notification, read_artwork, read_icon,
@@ -93,21 +93,14 @@ fn shortcut_page(key: Shortcut) -> Option<Page> {
 }
 
 impl Mode {
-    fn closes_with_shortcut(
-        self,
-        key: Shortcut,
-        calendar_open: bool,
-        repeated_navigation: bool,
-    ) -> bool {
+    fn closes_with_shortcut(self, key: Shortcut, calendar_open: bool) -> bool {
         match key {
             Shortcut::Expand => matches!(self, Self::Expanded(_) | Self::Notifications),
             Shortcut::Shrink => matches!(
                 self,
                 Self::Expanded(_) | Self::Notifications | Self::Preview(_)
             ),
-            Shortcut::Next | Shortcut::Previous => {
-                !calendar_open && matches!(self, Self::Expanded(_)) && repeated_navigation
-            }
+            Shortcut::Next | Shortcut::Previous => false,
             Shortcut::Calendar => calendar_open,
             Shortcut::Search | Shortcut::Music | Shortcut::Clipboard => {
                 !calendar_open && self == Self::Expanded(shortcut_page(key))
@@ -134,7 +127,6 @@ pub struct Notch {
     compact_size: (f32, f32),
     hovered: bool,
     keyboard_open: bool,
-    page_shortcut: Option<ShortcutPress>,
     suppress_hover: bool,
     hotkeys: std::rc::Rc<Hotkeys>,
     shortcut_retry: Option<Task<()>>,
@@ -543,7 +535,6 @@ impl Notch {
             compact_size,
             hovered: false,
             keyboard_open: false,
-            page_shortcut: None,
             suppress_hover: false,
             hotkeys,
             shortcut_retry: None,
@@ -635,8 +626,7 @@ impl Notch {
         }
     }
 
-    fn shortcut(&mut self, press: ShortcutPress, window: &mut Window, cx: &mut Context<Self>) {
-        let key = press.action;
+    fn shortcut(&mut self, key: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window
             && handle
                 .update(cx, |v, w, cx| v.capture_registered(key, w, cx))
@@ -647,13 +637,7 @@ impl Notch {
         if self.shelf.incoming.is_some() || self.shelf.dragging {
             return;
         }
-        let repeated_navigation = self
-            .page_shortcut
-            .is_some_and(|previous| press.starts_new_chord_after(previous));
-        if self
-            .mode
-            .closes_with_shortcut(key, self.calendar.is_some(), repeated_navigation)
-        {
+        if self.mode.closes_with_shortcut(key, self.calendar.is_some()) {
             self.keyboard_open = false;
             self.suppress_hover = true;
             self.hovered = false;
@@ -678,18 +662,23 @@ impl Notch {
         self.suppress_hover = false;
         self.hover_timer = None;
         self.page_switch = None;
-        self.calendar = None;
         self.closing_panel = None;
-        self.set_mode(Mode::Expanded(self.page), cx);
         match key {
-            Shortcut::Next => self.switch_page(PageDirection::Right, cx),
-            Shortcut::Previous => self.switch_page(PageDirection::Left, cx),
-            Shortcut::Calendar => self.toggle_calendar(cx),
-            _ => {}
+            Shortcut::Next => self.navigate_shortcut(PageDirection::Right, cx),
+            Shortcut::Previous => self.navigate_shortcut(PageDirection::Left, cx),
+            _ => {
+                self.calendar = None;
+                self.set_mode(Mode::Expanded(self.page), cx);
+                if key == Shortcut::Calendar {
+                    self.toggle_calendar(cx);
+                }
+            }
         }
-        self.page_shortcut = matches!(key, Shortcut::Next | Shortcut::Previous).then_some(press);
-        self.hotkeys.remember_focus();
-        window.activate_window();
+        // GPUI's Windows activation sends an Alt key-up, which interrupts held navigation chords.
+        if !matches!(key, Shortcut::Next | Shortcut::Previous) {
+            self.hotkeys.remember_focus();
+            window.activate_window();
+        }
         match key {
             Shortcut::Search => self
                 .search
@@ -787,7 +776,6 @@ impl Notch {
             _ => None,
         };
         self.mode = mode;
-        self.page_shortcut = None;
         if !matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
             self.keyboard_open = false;
             self.hotkeys.restore_focus();
@@ -1001,7 +989,6 @@ impl Notch {
     }
 
     fn toggle_calendar(&mut self, cx: &mut Context<Self>) {
-        self.page_shortcut = None;
         let outgoing_calendar = self.calendar.take();
         self.closing_panel = outgoing_calendar.map(|calendar| ClosingPanel {
             mode: self.mode,
@@ -1561,29 +1548,29 @@ mod tests {
     fn direct_shortcuts_close_their_view_and_switch_from_other_views() {
         for key in [Shortcut::Music, Shortcut::Search, Shortcut::Clipboard] {
             let target = Mode::Expanded(shortcut_page(key));
-            assert!(!Mode::Compact.closes_with_shortcut(key, false, false));
-            assert!(target.closes_with_shortcut(key, false, false));
-            assert!(!target.closes_with_shortcut(key, true, false));
-            assert!(!Mode::Expanded(Some(Page::FileShelf)).closes_with_shortcut(key, false, false));
+            assert!(!Mode::Compact.closes_with_shortcut(key, false));
+            assert!(target.closes_with_shortcut(key, false));
+            assert!(!target.closes_with_shortcut(key, true));
+            assert!(!Mode::Expanded(Some(Page::FileShelf)).closes_with_shortcut(key, false));
         }
         let music = Mode::Expanded(Some(Page::Music));
-        assert!(!music.closes_with_shortcut(Shortcut::Calendar, false, false));
-        assert!(music.closes_with_shortcut(Shortcut::Calendar, true, false));
+        assert!(!music.closes_with_shortcut(Shortcut::Calendar, false));
+        assert!(music.closes_with_shortcut(Shortcut::Calendar, true));
     }
 
     #[test]
-    fn notch_and_navigation_shortcuts_toggle() {
+    fn notch_shortcuts_toggle_and_navigation_shortcuts_stay_open() {
         let music = Mode::Expanded(Some(Page::Music));
         for key in [Shortcut::Expand, Shortcut::Shrink] {
-            assert!(!Mode::Compact.closes_with_shortcut(key, false, false));
-            assert!(!Mode::Collapsed.closes_with_shortcut(key, false, false));
-            assert!(music.closes_with_shortcut(key, false, false));
-            assert!(Mode::Notifications.closes_with_shortcut(key, false, false));
+            assert!(!Mode::Compact.closes_with_shortcut(key, false));
+            assert!(!Mode::Collapsed.closes_with_shortcut(key, false));
+            assert!(music.closes_with_shortcut(key, false));
+            assert!(Mode::Notifications.closes_with_shortcut(key, false));
         }
         for key in [Shortcut::Next, Shortcut::Previous] {
-            assert!(!music.closes_with_shortcut(key, false, false));
-            assert!(music.closes_with_shortcut(key, false, true));
-            assert!(!Mode::Compact.closes_with_shortcut(key, false, true));
+            assert!(!music.closes_with_shortcut(key, false));
+            assert!(!music.closes_with_shortcut(key, true));
+            assert!(!Mode::Compact.closes_with_shortcut(key, false));
         }
     }
 
