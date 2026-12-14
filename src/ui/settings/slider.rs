@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
-const TRACK: f32 = 194.;
+
 #[derive(Clone, Copy)]
 pub(super) struct Drag {
     pub row: usize,
@@ -12,7 +12,7 @@ impl Drag {
     fn at<S: SliderPage>(&self, x: Pixels) -> u32 {
         let (_, min, max) = S::ROWS[self.row];
         let raw = min
-            + ((max - min) as f32 * (f32::from(x - self.left) / TRACK).clamp(0., 1.)).round()
+            + ((max - min) as f32 * (f32::from(x - self.left) / S::TRACK).clamp(0., 1.)).round()
                 as u32;
         ((raw + S::STEP / 2) / S::STEP * S::STEP).clamp(min, max)
     }
@@ -20,6 +20,7 @@ impl Drag {
 
 pub(super) trait SliderPage: Sized + 'static {
     const ROWS: &'static [(&'static str, u32, u32)];
+    const TRACK: f32 = 194.;
     const STEP: u32 = 1;
     const UNIT: &'static str = "px";
     fn drag(&mut self) -> &mut Option<Drag>;
@@ -62,10 +63,7 @@ pub(super) trait SliderPage: Sized + 'static {
     }
 
     fn slider(row: usize, value: u32, enabled: bool, accent: u32, cx: &Context<Self>) -> Div {
-        let (name, min, max) = Self::ROWS[row];
-        let x = TRACK * (value.clamp(min, max) - min) as f32 / (max - min) as f32;
-        let start = Rc::new(Cell::new(px(0.)));
-        let left = start.clone();
+        let (name, _, _) = Self::ROWS[row];
         row_box()
             .h(px(if Self::UNIT == "px" { 31. } else { 48. }))
             .opacity(if enabled { 1. } else { 0.48 })
@@ -80,52 +78,58 @@ pub(super) trait SliderPage: Sized + 'static {
                         format!("{value} {}", Self::UNIT)
                     }),
             )
+            .child(Self::slider_track(row, value, enabled, accent, cx).mr(px(5.)))
+    }
+
+    fn slider_track(row: usize, value: u32, enabled: bool, accent: u32, cx: &Context<Self>) -> Div {
+        let (_, min, max) = Self::ROWS[row];
+        let x = Self::TRACK * (value.clamp(min, max) - min) as f32 / (max - min) as f32;
+        let start = Rc::new(Cell::new(px(0.)));
+        let left = start.clone();
+        div()
+            .relative()
+            .h(px(28.))
+            .w(px(Self::TRACK))
+            .flex_none()
             .child(
                 div()
-                    .relative()
-                    .h(px(28.))
-                    .w(px(TRACK))
-                    .mr(px(5.))
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(12.))
-                            .w_full()
-                            .h(px(4.))
-                            .rounded_full()
-                            .bg(rgb(0x505056))
-                            .child(div().w(px(x)).h_full().rounded_full().bg(rgb(accent))),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(8.))
-                            .left(px(x - 6.))
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(rgb(0xffffff)),
-                    )
-                    .child(
-                        canvas(move |b, _, _| start.set(b.origin.x), |_, (), _, _| {})
-                            .absolute()
-                            .inset_0(),
-                    )
-                    .when(enabled, |track| {
-                        track.cursor_pointer().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                let mut drag = Drag {
-                                    row,
-                                    left: left.get(),
-                                    value,
-                                };
-                                drag.value = drag.at::<Self>(event.position.x);
-                                *this.drag() = Some(drag);
-                                cx.notify();
-                            }),
-                        )
-                    }),
+                    .absolute()
+                    .top(px(12.))
+                    .w_full()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(rgb(0x505056))
+                    .child(div().w(px(x)).h_full().rounded_full().bg(rgb(accent))),
             )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .left(px(x - 6.))
+                    .size(px(12.))
+                    .rounded_full()
+                    .bg(rgb(0xffffff)),
+            )
+            .child(
+                canvas(move |b, _, _| start.set(b.origin.x), |_, (), _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .when(enabled, |track| {
+                track.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let mut drag = Drag {
+                            row,
+                            left: left.get(),
+                            value,
+                        };
+                        drag.value = drag.at::<Self>(event.position.x);
+                        *this.drag() = Some(drag);
+                        cx.notify();
+                    }),
+                )
+            })
     }
 }
 

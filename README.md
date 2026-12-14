@@ -94,7 +94,7 @@ In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, bri
 
 ### Pages
 
-Drag any of the eight pages into position. Use **+** to reveal its height slider and **−** to hide it. **Default** restores the shared height from Appearance, initially 285 px. Each page has a minimum height to keep controls visible.
+Drag any of the eight pages into position. Adjust each page’s height with its inline slider. **Reset all heights to default** restores the shared height from Appearance for visible and hidden pages. Each page has a minimum height to keep controls visible.
 
 Switching a page off stops its background work and releases its caches. Screen Time and Clipboard stop collecting data. Pomodoro saves elapsed focus time and pauses. Unsaved clipboard items and shelf paths remain available for the current session. Re-enabling a page restores its position.
 

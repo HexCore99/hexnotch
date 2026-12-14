@@ -10,13 +10,26 @@ use crate::{
     notch_geometry::MAX_OPEN_HEIGHT,
 };
 use gpui::{prelude::*, *};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Instant,
-};
+use std::{collections::BTreeMap, time::Instant};
+const ROW: f32 = 43.;
+const GAP: f32 = 10.;
+const PAD: f32 = 10.;
+const VALUE_WIDTH: f32 = 48.;
+const SWITCH_WIDTH: f32 = 34.;
+const ACCENT: u32 = 0xb49be2;
 
-const ROW: f32 = 42.;
-const SLIDER: f32 = 34.;
+fn grip() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .children((0..3).map(|_| {
+            div()
+                .flex()
+                .gap(px(2.))
+                .children((0..2).map(|_| div().size(px(2.5)).rounded_full().bg(rgb(0x909095))))
+        }))
+}
 struct Move {
     page: Page,
     start: Pixels,
@@ -27,7 +40,6 @@ struct Move {
 pub(super) struct Pages {
     settings: Entity<AppearanceSettings>,
     save_failed: bool,
-    expanded: BTreeSet<Page>,
     slider: Option<Drag>,
     moving: Option<Move>,
     positions: BTreeMap<Page, f32>,
@@ -61,6 +73,7 @@ fn insert(settings: &mut AppearanceSettings, page: Page, to: usize) {
 }
 
 impl SliderPage for Pages {
+    const TRACK: f32 = 86.;
     const ROWS: &'static [(&'static str, u32, u32)] = &{
         let mut rows = [("Height", 0, MAX_OPEN_HEIGHT); Page::DEFAULT_ORDER.len()];
         let mut i = 0;
@@ -89,7 +102,6 @@ impl Pages {
         Self {
             settings,
             save_failed: false,
-            expanded: BTreeSet::new(),
             slider: None,
             moving: None,
             positions: BTreeMap::new(),
@@ -112,24 +124,15 @@ impl Pages {
             }
             let settings = this.settings.read(cx);
             let same_group = |p: &Page| settings.page_visible(*p) == settings.page_visible(m.page);
-            let mut y = 0.;
-            let mut slots = vec![];
-            for page in settings.page_order.into_iter().filter(same_group) {
-                slots.push((page, y));
-                y += ROW
-                    + if this.expanded.contains(&page) {
-                        SLIDER
-                    } else {
-                        0.
-                    };
-            }
-            let start = slots.iter().find(|(p, _)| *p == m.page).unwrap().1;
-            let top = (start + f32::from(event.position.y - m.start)).clamp(0., y - ROW);
+            let group = settings.page_order.into_iter().filter(same_group);
+            let Some(from) = group.clone().position(|p| p == m.page) else {
+                return;
+            };
+            let start = from as f32 * ROW;
+            let top = (start + f32::from(event.position.y - m.start))
+                .clamp(0., (group.count() - 1) as f32 * ROW);
             m.delta = top - start;
-            m.target = slots
-                .iter()
-                .rposition(|(_, y)| *y <= top + ROW / 2.)
-                .unwrap_or(0);
+            m.target = (top / ROW).round() as usize;
             cx.notify();
         });
         let release = cx.listener(|this, event: &MouseUpEvent, _, cx| {
@@ -165,147 +168,91 @@ impl Pages {
         lifted: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let expanded = self.expanded.contains(&page);
         let settings = self.settings.read(cx);
         let slider_index = Page::DEFAULT_ORDER.iter().position(|p| *p == page).unwrap();
         let value = self
             .slider
             .filter(|d| d.row == slider_index)
             .map_or(settings.page_height(page), |d| d.value);
+        let handle = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.moving = Some(Move {
+                        page,
+                        start: event.position.y,
+                        delta: 0.,
+                        target: i,
+                    });
+                    cx.notify();
+                }),
+            )
+            .child(grip())
+            .child(
+                div()
+                    .w(px(11.))
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED_TEXT))
+                    .child(if visible {
+                        (i + 1).to_string()
+                    } else {
+                        "–".into()
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(33.))
+                    .h(px(25.))
+                    .flex_none()
+                    .rounded_md()
+                    .bg(rgb(0x1c1c20))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .path(page_icon(page))
+                            .size(px(16.))
+                            .text_color(rgb(if visible { 0xb9aaff } else { MUTED_TEXT })),
+                    ),
+            )
+            .child(div().truncate().text_size(px(13.)).child(page.label()));
         div()
             .id(page.label())
             .absolute()
             .w_full()
+            .h(px(ROW - 2.))
             .flex()
-            .flex_col()
-            .cursor_pointer()
-            .bg(rgb(if lifted { 0x494452 } else { 0x28282a }))
+            .items_center()
+            .px(px(PAD))
+            .gap(px(GAP))
+            .rounded(px(4.))
+            .bg(rgb(if lifted { 0x494452 } else { 0x2b2b2e }))
             .hover(|d| d.bg(rgb(0x36363a)))
-            .when(lifted, |d| {
-                d.rounded_lg()
-                    .shadow_lg()
-                    .border_1()
-                    .border_color(rgb(0x9985e6))
-            })
+            .when(lifted, |d| d.shadow_lg())
+            .child(handle)
+            .child(Self::slider_track(slider_index, value, true, ACCENT, cx))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .h(px(ROW))
-                    .px(px(10.))
-                    .gap(px(9.))
-                    .child(
-                        div()
-                            .id("height")
-                            .size(px(23.))
-                            .rounded_md()
-                            .bg(rgb(0x414147))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|d| d.bg(rgb(0x565661)))
-                            .child(if expanded { "−" } else { "+" })
-                            .on_press(cx.listener(move |this, _, _, cx| {
-                                if !this.expanded.remove(&page) {
-                                    this.expanded.insert(page);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(9.))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    this.moving = Some(Move {
-                                        page,
-                                        start: event.position.y,
-                                        delta: 0.,
-                                        target: i,
-                                    });
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(15.))
-                                    .text_color(rgb(MUTED_TEXT))
-                                    .child(if visible {
-                                        (i + 1).to_string()
-                                    } else {
-                                        "–".into()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(38.))
-                                    .h(px(25.))
-                                    .rounded_md()
-                                    .bg(rgb(0x16161a))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(svg().path(page_icon(page)).size(px(16.)).text_color(
-                                        rgb(if visible { 0xb9aaff } else { MUTED_TEXT }),
-                                    )),
-                            )
-                            .child(page.label())
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(MUTED_TEXT))
-                                    .child(format!("{value} px")),
-                            ),
-                    )
-                    .child(setting_switch("visible", visible).on_press(cx.listener(
-                        move |this, _, _, cx| {
-                            this.positions.clear();
-                            this.change(|s| s.toggle_page_visibility(page), cx);
-                        },
-                    ))),
+                    .w(px(VALUE_WIDTH))
+                    .text_center()
+                    .text_size(px(12.))
+                    .text_color(rgb(0xcacacf))
+                    .child(format!("{value} px")),
             )
-            .when(expanded, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(SLIDER))
-                        .px(px(7.))
-                        .gap(px(6.))
-                        .child(
-                            Self::slider(
-                                slider_index,
-                                value,
-                                true,
-                                settings.background.accent(),
-                                cx,
-                            )
-                            .flex_1(),
-                        )
-                        .child(
-                            div()
-                                .id("default")
-                                .text_size(px(11.))
-                                .text_color(rgb(0xc4b3ff))
-                                .child("Default")
-                                .on_press(cx.listener(move |this, _, _, cx| {
-                                    this.change(
-                                        |s| {
-                                            s.page_heights.remove(&page);
-                                        },
-                                        cx,
-                                    )
-                                })),
-                        ),
-                )
-            })
+            .child(setting_switch("visible", visible).on_press(cx.listener(
+                move |this, _, _, cx| {
+                    this.positions.clear();
+                    this.change(|s| s.toggle_page_visibility(page), cx);
+                },
+            )))
     }
     fn group(
         &mut self,
@@ -319,16 +266,7 @@ impl Pages {
         if let Some(m) = &self.moving
             && let Some(from) = pages.iter().position(|p| *p == m.page)
         {
-            let start = pages[..from]
-                .iter()
-                .map(|p| {
-                    ROW + if self.expanded.contains(p) {
-                        SLIDER
-                    } else {
-                        0.
-                    }
-                })
-                .sum::<f32>();
+            let start = from as f32 * ROW;
             floating = Some((m.page, start + m.delta));
             pages.remove(from);
             pages.insert(m.target, m.page);
@@ -348,12 +286,7 @@ impl Pages {
             }
             let top = *pos;
             rows.push((lifted, self.row(page, i, visible, lifted, cx).top(px(top))));
-            y += ROW
-                + if self.expanded.contains(&page) {
-                    SLIDER
-                } else {
-                    0.
-                };
+            y += ROW;
         }
         rows.sort_by_key(|(lifted, _)| *lifted);
         div()
@@ -362,17 +295,28 @@ impl Pages {
             .gap(px(5.))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .flex()
+                    .items_center()
+                    .pr(px(PAD))
+                    .h(px(21.))
+                    .text_size(px(12.))
                     .text_color(rgb(MUTED_TEXT))
-                    .child(if visible { "In your notch" } else { "Hidden" }),
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(if visible { "In your notch" } else { "Hidden" }),
+                    )
+                    .child(
+                        div()
+                            .w(px(Self::TRACK + VALUE_WIDTH + SWITCH_WIDTH + 2. * GAP))
+                            .child("Page height"),
+                    ),
             )
             .child(
                 div()
                     .relative()
                     .h(px(y))
-                    .rounded_lg()
                     .overflow_hidden()
-                    .bg(rgb(0x19191c))
                     .children(rows.into_iter().map(|(_, row)| row)),
             )
     }
@@ -398,19 +342,31 @@ impl Render for Pages {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .pb(px(12.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED_TEXT))
-                            .child("Drag to reorder. Use + to adjust a page’s height."),
-                    )
                     .when(!shown.is_empty(), |d| {
                         d.child(self.group(shown, true, blend, window, cx))
                     })
                     .when(!hidden.is_empty(), |d| {
                         d.child(self.group(hidden, false, blend, window, cx))
                     })
+                    .child(
+                        div()
+                            .id("reset-heights")
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(32.))
+                            .px(px(6.))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED_TEXT))
+                            .hover(|d| d.bg(rgb(0x303034)).text_color(rgb(0xffffff)))
+                            .child("Reset all heights to default")
+                            .child(div().text_size(px(18.)).text_color(rgb(ACCENT)).child("↺"))
+                            .on_press(cx.listener(|this, _, _, cx| {
+                                this.change(|s| s.page_heights.clear(), cx)
+                            })),
+                    )
                     .when(self.save_failed, |d| d.child(save_error())),
             )
     }

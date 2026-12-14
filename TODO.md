@@ -15,11 +15,11 @@
 - [] shortcut key should be toggleable
 - [] task manager dont open.
 - [] fixes: some files/folder dont show up in search
-- [] Memory compression process
-
-- [] i have set ALT + RIGHT arrow to change the page, every time i have to re press ALT+RIGHT ARROW to change page, if i kept pressed ALT and then press again in the RIGHT ARROW it dont work
 
 # Done
+
+- [x] Memory compression process
+- [x] i have set ALT + RIGHT arrow to change the page, every time i have to re press ALT+RIGHT ARROW to change page, if i kept pressed ALT and then press again in the RIGHT ARROW it dont work
 
 - [x] show wi-notch icon, when settings is opened
 - [x] **Taking Huge amount of Ram around [390] MB**
