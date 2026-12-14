@@ -50,10 +50,18 @@ pub fn restart(administrator: bool) -> io::Result<()> {
 }
 
 fn launch_from_desktop(executable: &std::path::Path, arguments: &str) -> windows::core::Result<()> {
+    use windows::{Win32::System::Variant::VARIANT, core::BSTR};
+    let empty = VARIANT::default();
+    let file = BSTR::from_wide(&executable.as_os_str().encode_wide().collect::<Vec<_>>());
+    let launcher = desktop_launcher()?;
+    unsafe { launcher.ShellExecute(&file, &VARIANT::from(arguments), &empty, &empty, &empty) }
+}
+
+fn desktop_launcher() -> windows::core::Result<windows::Win32::UI::Shell::IShellDispatch2> {
     use windows::{
         Win32::{
             System::{
-                Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider},
+                Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider},
                 Variant::VARIANT,
             },
             UI::Shell::{
@@ -62,22 +70,34 @@ fn launch_from_desktop(executable: &std::path::Path, arguments: &str) -> windows
                 ShellWindows,
             },
         },
-        core::{BSTR, Interface},
+        core::Interface,
     };
     let empty = VARIANT::default();
-    let file = BSTR::from_wide(&executable.as_os_str().encode_wide().collect::<Vec<_>>());
     unsafe {
         let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
         let desktop = shell.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut 0, SWFO_NEEDDISPATCH)?;
         let browser: IShellBrowser = desktop
             .cast::<IServiceProvider>()?
             .QueryService(&SID_STopLevelBrowser)?;
+        // Explorer exposes the background object through IDispatch first.
         let view: IShellFolderViewDual = browser
             .QueryActiveShellView()?
-            .GetItemObject(SVGIO_BACKGROUND)?;
+            .GetItemObject::<IDispatch>(SVGIO_BACKGROUND)?
+            .cast()?;
         let launcher: IShellDispatch2 = view.Application()?.cast()?;
-        launcher.ShellExecute(&file, &VARIANT::from(arguments), &empty, &empty, &empty)
+        Ok(launcher)
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive Windows Explorer desktop"]
+fn resolves_desktop_launcher_for_standard_restart() {
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    unsafe { OleInitialize(None).unwrap() };
+    let result = desktop_launcher().map(drop);
+    unsafe { OleUninitialize() };
+    result.unwrap();
 }
 
 // Give the old instance time to flush state and release its tray icon and hotkeys.
