@@ -2,6 +2,7 @@
 
 - [] Add GIF and Emoji Picker
 - [] Bug in sound-control in the music section
+- [] Items should be dragged from the clipboard
 
 <!--- [] Next buttons are not clickable in the Music Page-->
 

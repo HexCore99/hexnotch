@@ -20,14 +20,39 @@ pub(super) struct VolumeFrame {
     pub(super) animating: bool,
 }
 
-struct FillAnimation {
+pub(super) struct FillAnimation {
     from: f32,
     to: f32,
     started: Instant,
 }
 
 impl FillAnimation {
-    fn sample(&self, now: Instant) -> f32 {
+    pub(super) fn at(level: f32, now: Instant) -> Self {
+        Self {
+            from: level,
+            to: level,
+            started: now,
+        }
+    }
+
+    pub(super) fn retarget(&mut self, to: f32, now: Instant) {
+        if self.to != to {
+            *self = Self {
+                from: self.sample(now),
+                to,
+                started: now,
+            };
+        }
+    }
+
+    pub(super) fn active(&self, now: Instant) -> bool {
+        self.from != self.to && now < self.started + FILL_TIME
+    }
+
+    pub(super) fn sample(&self, now: Instant) -> f32 {
+        if !self.active(now) {
+            return self.to;
+        }
         let progress =
             now.saturating_duration_since(self.started).as_secs_f32() / FILL_TIME.as_secs_f32();
         self.from + (self.to - self.from) * ease_out(progress)
@@ -57,7 +82,7 @@ fn ease_out(progress: f32) -> f32 {
     1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
 }
 
-fn fill_for(volume: Volume) -> f32 {
+pub(super) fn fill_for(volume: Volume) -> f32 {
     if volume.muted {
         0.0
     } else {
@@ -88,7 +113,7 @@ impl VolumeFeedback {
             volume,
             fill: fill.map_or_else(|| fill_for(volume), |fill| fill.sample(now)),
             stretch: stretch.map_or(0.0, |stretch| stretch.sample(now) * stretch.direction),
-            animating: fill.is_some_and(|fill| now < fill.started + FILL_TIME)
+            animating: fill.is_some_and(|fill| fill.active(now))
                 || stretch
                     .is_some_and(|pulse| now < pulse.started + STRETCH_RISE + STRETCH_RELEASE),
         })
@@ -127,12 +152,9 @@ impl VolumeFeedback {
                     let from = fill_for(previous.volume);
                     let to = fill_for(current.volume);
                     if from != to {
-                        let from = self.fill.as_ref().map_or(from, |fill| fill.sample(now));
-                        self.fill = Some(FillAnimation {
-                            from,
-                            to,
-                            started: now,
-                        });
+                        self.fill
+                            .get_or_insert_with(|| FillAnimation::at(from, now))
+                            .retarget(to, now);
                     }
                     self.hide_at = Some(now + self.display_time.unwrap_or(DISPLAY_TIME));
                 } else if self.hide_at.is_some_and(|deadline| now >= deadline) {

@@ -56,6 +56,85 @@ pub struct NowPlaying {
 }
 
 impl NowPlaying {
+    pub fn needs_zen_refresh(&self) -> bool {
+        // Zen's default Windows install advertises its hashed AppUserModelID.
+        is_zen(&self.source_app)
+            && self.playing
+            && self.can_pause
+            && self.seek_enabled
+            && self.timeline.duration == 0
+    }
+
+    pub async fn refresh_zen_timeline(
+        &self,
+        executor: &gpui::BackgroundExecutor,
+        cancelled: &std::cell::Cell<bool>,
+    ) {
+        // Recheck the live session before interrupting it. A failed read or a
+        // live stream with an unbounded end isn't the all-zero Zen bug.
+        let status = || {
+            self.session
+                .GetPlaybackInfo()
+                .and_then(|p| p.PlaybackStatus())
+                .ok()
+        };
+        let Ok(t) = self.session.GetTimelineProperties() else {
+            return;
+        };
+        if cancelled.get()
+            || !self.needs_zen_refresh()
+            || ![
+                t.StartTime(),
+                t.EndTime(),
+                t.MinSeekTime(),
+                t.MaxSeekTime(),
+                t.Position(),
+            ]
+            .iter()
+            .all(|v| v.as_ref().is_ok_and(|v| v.Duration == 0))
+            || status() != Some(PlaybackStatus::Playing)
+            || !self.send_action(MediaAction::Pause).await.unwrap_or(false)
+        {
+            return;
+        }
+        // Acceptance precedes the browser's state change. An immediate Play
+        // can be ignored, leaving the track paused.
+        for attempt in 0..30 {
+            if cancelled.get() {
+                return;
+            }
+            if status() == Some(PlaybackStatus::Paused) {
+                break;
+            }
+            let delay = if attempt < 10 { 12 } else { 50 };
+            executor
+                .timer(std::time::Duration::from_millis(delay))
+                .await;
+        }
+        if cancelled.get() || status() != Some(PlaybackStatus::Paused) {
+            return;
+        }
+        // Don't let a stalled metadata request hold playback paused.
+        let changed = futures_lite::future::or(
+            async {
+                let Ok(op) = self.session.TryGetMediaPropertiesAsync() else {
+                    return false;
+                };
+                op.await
+                    .and_then(|media| media.Title())
+                    .is_ok_and(|title| !title.is_empty() && title.to_string() != self.title)
+            },
+            async {
+                executor.timer(std::time::Duration::from_millis(100)).await;
+                false
+            },
+        )
+        .await;
+        if !changed && !cancelled.get() && status() == Some(PlaybackStatus::Paused) {
+            let _ = self.send_action(MediaAction::Play).await;
+        }
+    }
+
     pub async fn read(manager: &SessionManager) -> Option<Self> {
         let session = manager.0.GetCurrentSession().ok()?;
         let media = session.TryGetMediaPropertiesAsync().ok()?.await.ok()?;
@@ -203,6 +282,9 @@ impl NowPlaying {
 
     pub fn source_name(&self) -> &str {
         let id = &self.source_app;
+        if is_zen(id) {
+            return "Zen";
+        }
         if id.to_ascii_lowercase().contains("spotify") {
             return "Spotify";
         }
@@ -234,6 +316,10 @@ impl NowPlaying {
         }?
         .await
     }
+}
+
+fn is_zen(id: &str) -> bool {
+    id.eq_ignore_ascii_case("F0DC299D809B9700") || id.eq_ignore_ascii_case("zen.exe")
 }
 
 const TICKS_PER_SECOND: i64 = 10_000_000;
@@ -357,6 +443,15 @@ fn position_at(elapsed: f64, duration: u64, playing: bool, rate: f64, since_samp
 #[cfg(test)]
 mod tests {
     use super::{PlaybackSnapshot, Timeline, position_at};
+
+    #[test]
+    fn zen_recovery_is_scoped_to_known_app_ids() {
+        assert!(super::is_zen("F0DC299D809B9700"));
+        assert!(super::is_zen("Zen.exe"));
+        assert!(!super::is_zen("firefox.exe"));
+        assert!(!super::is_zen("other-zen.exe"));
+        assert!(!super::is_zen(""));
+    }
 
     #[test]
     fn restart_recovers_the_clock_until_windows_reports_a_position() {

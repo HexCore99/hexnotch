@@ -1,4 +1,4 @@
-use super::volume::volume_icon;
+use super::volume::{FillAnimation, fill_for, volume_icon};
 use crate::appearance::Background;
 use crate::ui::button::PressFeedback;
 use crate::windows::audio::{OutputChange, Volume, change_output};
@@ -73,6 +73,38 @@ fn set_output(change: OutputChange, cx: &App) {
 }
 
 #[derive(Default)]
+struct TimelineRecovery {
+    key: Option<u64>,
+    missing: u8,
+    attempted: bool,
+    cancel: Rc<Cell<bool>>,
+}
+
+impl TimelineRecovery {
+    fn observe(&mut self, key: Option<u64>, eligible: bool) -> bool {
+        if self.key != key {
+            self.cancel.set(true);
+            *self = Self {
+                key,
+                ..Self::default()
+            };
+        }
+        if !eligible || key.is_none() || self.attempted {
+            self.missing = 0;
+            return false;
+        }
+        self.missing += 1;
+        // Give normal metadata updates three 200 ms polling intervals.
+        if self.missing < 4 {
+            return false;
+        }
+        self.attempted = true;
+        self.cancel = Rc::default();
+        true
+    }
+}
+
+#[derive(Default)]
 pub struct MusicPlayer {
     wave_started: Option<Instant>,
     pressed: Option<(&'static str, Instant)>,
@@ -80,8 +112,11 @@ pub struct MusicPlayer {
     width: f32,
     height: f32,
     volume: Option<Volume>,
+    volume_fill: Option<FillAnimation>,
+    pending_volume: Option<(f32, Instant)>,
     drag: Option<(Slider, f32)>,
     track: Option<NowPlaying>,
+    recovery: TimelineRecovery,
     refresh_task: Option<Task<()>>,
     artwork: Option<Arc<RenderImage>>,
     artwork_task: Option<Task<()>>,
@@ -117,6 +152,9 @@ impl MusicPlayer {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if !visible {
             self.drag = None;
+            self.recovery.missing = 0;
+            self.volume_fill = None;
+            self.pending_volume = None;
             // Dropping the task stops the refresh loop while the notch is closed.
             self.refresh_task = None;
             // Keep the last sample and let an in-flight cover finish. Only
@@ -182,15 +220,37 @@ impl MusicPlayer {
                 } else {
                     Duration::from_secs(1)
                 };
-                if this
-                    .update(cx, |player, cx| {
-                        if track.is_some() || (misses == 3 && player.track.is_some()) {
-                            player.update_track(track, cx);
-                        }
+                let Ok(recovering) = this.update(cx, |player, cx| {
+                    if track.is_some() || (misses == 3 && player.track.is_some()) {
+                        player.update_track(track, cx);
+                    } else {
+                        player.recovery.missing = 0;
+                        return false;
+                    }
+                    let Some(track) = &player.track else {
+                        return false;
+                    };
+                    if !player
+                        .recovery
+                        .observe(track.cache_key(), track.needs_zen_refresh())
+                    {
+                        return false;
+                    }
+                    let track = track.clone();
+                    let cancel = player.recovery.cancel.clone();
+                    // Closing the panel cancels polling, never the matching resume.
+                    cx.spawn(async move |_, cx| {
+                        track
+                            .refresh_zen_timeline(cx.background_executor(), &cancel)
+                            .await;
                     })
-                    .is_err()
-                {
+                    .detach();
+                    true
+                }) else {
                     break;
+                };
+                if recovering {
+                    delay = Duration::from_millis(400);
                 }
             }
         }));
@@ -287,7 +347,14 @@ impl MusicPlayer {
     }
 
     pub fn set_volume(&mut self, volume: Option<Volume>, cx: &mut Context<Self>) {
-        if self.volume != volume {
+        let settled = self.pending_volume.is_some_and(|(target, deadline)| {
+            Instant::now() >= deadline
+                || volume.is_some_and(|v| (f32::from(v.percent) / 100. - target).abs() < 0.01)
+        });
+        if settled {
+            self.pending_volume = None;
+        }
+        if settled || self.volume != volume {
             self.volume = volume;
             cx.notify();
         }
@@ -342,6 +409,9 @@ impl MusicPlayer {
                         .detach();
                     }
                 } else {
+                    // Keep the released value through stale system volume polls.
+                    player.pending_volume =
+                        Some((pos, Instant::now() + Duration::from_millis(350)));
                     set_output(OutputChange::Level(pos), cx);
                 }
             }
@@ -485,6 +555,8 @@ impl MusicPlayer {
                             cx.notify();
                         }
                         if let Some(track) = player.track.clone() {
+                            player.recovery.cancel.set(true);
+                            player.recovery.missing = 0;
                             cx.spawn(async move |this, cx| {
                                 let accepted = track.send_action(action).await.unwrap_or(false);
                                 let _ = this.update(cx, |player, cx| {
@@ -535,13 +607,24 @@ impl Render for MusicPlayer {
             _ => elapsed as f32 / duration.max(1) as f32,
         };
         let elapsed = (progress * duration as f32).floor() as u64;
-        let level = match self.drag {
+        let target = match self.drag {
             Some((Slider::Volume, p)) => p,
             _ => self
-                .volume
-                .filter(|v| !v.muted)
-                .map_or(0., |v| v.percent as f32 / 100.),
+                .pending_volume
+                .map_or_else(|| self.volume.map_or(0., fill_for), |(p, _)| p),
         };
+        let now = Instant::now();
+        let fill = self
+            .volume_fill
+            .get_or_insert_with(|| FillAnimation::at(target, now));
+        if cx.reduce_motion() || self.volume.is_none() {
+            *fill = FillAnimation::at(target, now);
+        }
+        fill.retarget(target, now);
+        if fill.active(now) {
+            window.request_animation_frame();
+        }
+        let level = fill.sample(now);
         let playing = track.is_some_and(|track| track.playing);
         let (play_icon, play_action, can_play_pause) = if playing {
             (
@@ -782,6 +865,52 @@ mod tests {
     use super::{format_time, fraction};
     use crate::ui::notch::PAGE_BODY_WIDTH;
     use gpui::px;
+
+    #[test]
+    fn recovery_requires_consecutive_missing_samples_and_runs_once_per_track() {
+        let mut recovery = super::TimelineRecovery::default();
+        for _ in 0..6 {
+            assert!(!recovery.observe(None, true));
+        }
+        for key in [1, 2, 1] {
+            for _ in 0..3 {
+                assert!(!recovery.observe(Some(key), true));
+            }
+            assert!(!recovery.observe(Some(key), false));
+            for _ in 0..3 {
+                assert!(!recovery.observe(Some(key), true));
+            }
+            assert!(recovery.observe(Some(key), true));
+            assert!(!recovery.observe(Some(key), false));
+            for _ in 0..10 {
+                assert!(!recovery.observe(Some(key), true));
+            }
+        }
+        let previous = recovery.cancel.clone();
+        assert!(!recovery.observe(Some(3), true));
+        assert!(previous.get());
+    }
+
+    #[test]
+    fn volume_redraws_do_not_restart_or_jump_the_animation() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut fill = super::FillAnimation::at(0.2, start);
+        fill.retarget(0.9, start);
+        let mid = start + Duration::from_millis(55);
+        let level = fill.sample(mid);
+        assert!(level > 0.2 && level < 0.9);
+        fill.retarget(0.1, mid);
+        assert_eq!(fill.sample(mid), level);
+        for frame in 1..=15 {
+            let now = mid + Duration::from_millis(frame * 16);
+            fill.retarget(0.1, now);
+            assert!(fill.sample(now) <= level);
+        }
+        let end = mid + Duration::from_millis(240);
+        assert_eq!(fill.sample(end), 0.1);
+        assert!(!fill.active(end));
+    }
 
     #[test]
     fn static_cover_is_cropped_and_bounded() {
