@@ -1,0 +1,125 @@
+ui/notch.rs
+hover|Hover to expand the clock and move away to collapse
+minimal|Hover over the always-minimal strip
+idle|Wait for auto-minimal after leaving
+ui/notch/navigation.rs
+navigation|Switch pages with the arrows and dock
+windows/hotkeys.rs
+shortcuts|Open Search and switch with Alt+Right and Alt+Left
+ui/notch/search.rs
+search|Type Atlas and navigate ranked results with the keyboard
+filters|Switch between file and folder results
+favorites|Pin a result from its context menu and revisit Favorites
+collections|Toggle Favorites without losing a query
+recent|Revisit Recent while searching
+edit-query|Remove a word with Ctrl+Backspace and clear with Escape
+launch|Launch a matching demo application with Enter
+file-actions|Open a file or folder and use Open with, location, copy, path or properties
+shell-actions|Show folder terminal, elevated launch and desktop shortcut actions
+index|Watch a new file appear during indexing
+ui/notch/clipboard.rs
+clipboard-filter|Filter history by links and text
+clipboard-search|Find Atlas snippets
+clipboard-pin|Pin a card and remove an item
+clipboard-pause|Pause and resume capture
+clipboard-clear|Confirm clear and retain pinned entries
+clipboard-scroll|Drag the scrollbar through history
+paste|Paste a saved item into the previous app
+ui/calendar.rs
+calendar|Browse months and return to Today
+agenda|Choose a day and return to its task list
+add-task|Enter a new task
+complete-task|Mark a task complete and undo it
+remove-task|Remove a task
+ui/notch/pomodoro.rs
+focus|Start a session and pause
+resume|Resume and stop the countdown
+sessions|Select a named focus session
+focus-history|Inspect the seven-day chart and a topic breakdown
+reset|Reset the Pomodoro cycle
+breaks|Finish a real round and enter a short or long break
+focus-alert|Observe completion and repeating reminder
+ui/prayer_times.rs
+prayer|Open the daily prayer timeline
+prayer-alert|Observe a scheduled prayer reminder
+ui/notch/screen_time.rs
+screen-time|Compare today and seven days
+daily-usage|Inspect daily foreground and background usage
+clear-usage|Confirm deletion of sample history
+ui/notch/task_manager.rs
+performance|Open live CPU, RAM, GPU, disk and network graphs
+sort|Sort processes by memory and CPU
+close-process|Review the close confirmation without closing the process
+system-manager|Open Windows Task Manager
+ui/notch/shelf.rs
+shelf|Drop demo files onto the shelf
+selection|Select a group and switch transfer mode
+transfer|Drag a group to a destination
+shelf-clear|Clear the shelf after copying
+remove-file|Remove one card without deleting its file
+multi-select|Ctrl+click individual cards
+ui/music_player.rs
+playback|Play and pause a demo track
+tracks|Skip between tracks
+seek|Seek on the waveform
+volume|Adjust volume and toggle mute
+ui/notch/playback_wave.rs
+visualizer|See audio-reactive bars
+looping|Collapse to the looping playback indicator
+ui/music_player.rs
+waveform|Watch the animated played portion of the timeline
+ui/notifications.rs
+notifications|Open the bell and enable access
+preview|Receive a demo notification
+dismiss|Dismiss one notification or clear the center
+deep-link|Open a notification target
+windows/popups.rs
+volume-popup|Change output volume
+mic-popup|Toggle microphone mute
+caps-popup|Toggle Caps Lock
+brightness-popup|Change screen brightness
+bluetooth-popup|Connect a Bluetooth device
+windows/tray.rs
+tray|Open settings or quit via the tray
+ui/settings/general.rs
+startup|Change Windows startup preference
+minimal-settings|Adjust automatic and always minimal modes
+sync|Toggle visualizer sync
+ui/settings/appearance.rs
+themes|Select themes and inspect preview
+shape|Switch between Hanging and Floating
+floating-gap|Adjust the floating gap in preview
+dimensions|Resize open and closed previews
+corners|Change corner radii
+ui/settings/animation.rs
+timing|Tune hover and leave delays
+popup-duration|Adjust popup duration
+ui/settings/pages.rs
+page-order|Drag pages into a new order
+visibility|Hide and restore a dock page
+height|Set page height and reset
+ui/settings/display.rs
+display|Select monitor, primary or Follow Mouse
+ui/settings/popups.rs
+popups|Toggle categories independently
+ui/settings/notifications.rs
+sounds|Toggle alerts for notifications, prayer and focus
+custom-sound|Choose a WAV and preview it
+ui/settings/clipboard.rs
+retention|Set history limit and persistence
+ui/settings/prayer.rs
+city|Search offline and select a city
+reminders|Configure before and at-start reminders
+ui/settings/pomodoro.rs
+topics|Add or remove session topics
+repeat|Toggle repeating reminders
+ui/settings/shortcuts.rs
+bindings|Assign and clear a shortcut
+ui/settings/search.rs
+locations|Add and remove indexed locations
+admin|Change elevated startup mode
+ui/settings/update.rs
+updates|Check for updates
+install|Install a verified release and restart
+
+

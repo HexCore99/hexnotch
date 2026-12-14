@@ -1,8 +1,8 @@
 // Adapted from PixelPerch (MIT), copyright 2026 Rover1218. See LICENSE.
-//! The sampling thread. Started when the task manager panel opens and
-//! stopped when it closes, so it costs nothing the rest of the time.
-
+//! Only the worker process initializes performance counters and NVIDIA libraries.
 use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ const SAMPLE_MS: u64 = 1000;
 /// The first sample comes sooner so the panel fills almost at once.
 const FIRST_SAMPLE_MS: u64 = 300;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct SystemSample {
     pub reading: u64,
     pub cpu: f32,
@@ -27,35 +27,25 @@ pub struct SystemSample {
     pub apps: Vec<AppRow>,
 }
 
+type Icons = Vec<(String, Option<image::RgbaImage>)>;
+
+enum Request {
+    Sort(SortBy),
+    Icons(HashSet<String>, async_channel::Sender<Icons>),
+}
+
 pub struct Sampler {
-    cmd: Sender<SortBy>,
+    cmd: Sender<Request>,
 }
 
 impl Sampler {
     pub fn start(tx: async_channel::Sender<SystemSample>, sort: SortBy) -> Sampler {
         let (cmd, rx) = channel();
         let spawned = std::thread::Builder::new()
-            .name("taskmgr-sampler".into())
+            .name("taskmgr-bridge".into())
             .spawn(move || {
-                let mut st = State::new(sort);
-                st.prime();
-                let mut wait = FIRST_SAMPLE_MS;
-                loop {
-                    match rx.recv_timeout(Duration::from_millis(wait)) {
-                        Ok(s) => {
-                            st.sort = s;
-                            if st.last.reading > 0 && tx.try_send(st.resend()).is_err() {
-                                break;
-                            }
-                            continue;
-                        }
-                        Err(RecvTimeoutError::Disconnected) => break,
-                        Err(RecvTimeoutError::Timeout) => {}
-                    }
-                    if tx.try_send(st.sample()).is_err() {
-                        break;
-                    }
-                    wait = SAMPLE_MS;
+                if let Err(error) = bridge(tx, rx, sort) {
+                    eprintln!("task manager worker failed: {error}");
                 }
             });
         if let Err(e) = spawned {
@@ -65,8 +55,162 @@ impl Sampler {
     }
 
     pub fn set_sort(&self, s: SortBy) {
-        let _ = self.cmd.send(s);
+        let _ = self.cmd.send(Request::Sort(s));
     }
+
+    pub fn icons(&self, paths: HashSet<String>) -> async_channel::Receiver<Icons> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.cmd.send(Request::Icons(paths, tx));
+        rx
+    }
+}
+
+// A single outstanding request keeps the pipe bounded. Dropping Sampler wakes
+// recv_timeout immediately. EOF also closes the worker if Winoch itself quits.
+fn bridge(
+    tx: async_channel::Sender<SystemSample>,
+    rx: std::sync::mpsc::Receiver<Request>,
+    mut sort: SortBy,
+) -> io::Result<()> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("--task-manager-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let result = (|| -> io::Result<()> {
+        let input = child.stdin.as_mut().unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line)?;
+        if line != "ready\n" {
+            return Err(io::Error::other("worker did not initialize"));
+        }
+        let mut next = Instant::now() + Duration::from_millis(FIRST_SAMPLE_MS);
+        let mut sampled = false;
+        loop {
+            let refresh = match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(Request::Icons(paths, reply)) => {
+                    let mut icons = Vec::new();
+                    for path in paths {
+                        if reply.is_closed() {
+                            break;
+                        }
+                        let pixels = request_icon(input, &mut output, &path)?;
+                        icons.push((path, pixels));
+                    }
+                    let _ = reply.try_send(icons);
+                    continue;
+                }
+                Ok(Request::Sort(s)) => {
+                    sort = s;
+                    if !sampled {
+                        continue;
+                    }
+                    false
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => true,
+            };
+            input.write_all(&[u8::from(refresh), u8::from(sort == SortBy::Memory)])?;
+            line.clear();
+            output.read_line(&mut line)?;
+            let sample = serde_json::from_str(&line)?;
+            if tx.try_send(sample).is_err() {
+                break;
+            }
+            if refresh {
+                sampled = true;
+                next = Instant::now() + Duration::from_millis(SAMPLE_MS);
+            }
+        }
+        Ok(())
+    })();
+    drop(child.stdin.take());
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    child.wait()?;
+    result
+}
+
+// Icons are raw RGBA preceded by two little-endian u16 dimensions.
+// A zero-sized reply means Windows could not provide an icon.
+const ICON_REQUEST: [u8; 2] = [2, 0];
+
+fn request_icon(
+    input: &mut impl Write,
+    output: &mut impl Read,
+    path: &str,
+) -> io::Result<Option<image::RgbaImage>> {
+    let mut request = ICON_REQUEST.to_vec();
+    serde_json::to_writer(&mut request, path)?;
+    request.push(b'\n');
+    input.write_all(&request)?;
+    let mut size = [0; 4];
+    output.read_exact(&mut size)?;
+    let w = u16::from_le_bytes([size[0], size[1]]) as u32;
+    let h = u16::from_le_bytes([size[2], size[3]]) as u32;
+    if w == 0 || h == 0 {
+        return Ok(None);
+    }
+    if w > 256 || h > 256 {
+        return Err(io::Error::other("invalid icon size"));
+    }
+    let mut image = image::RgbaImage::new(w, h);
+    output.read_exact(image.as_mut())?;
+    Ok(Some(image))
+}
+
+pub fn run_worker() -> io::Result<()> {
+    let mut state = State::new(SortBy::Cpu);
+    state.prime();
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    out.write_all(b"ready\n")?;
+    out.flush()?;
+    let mut input = io::stdin().lock();
+    let mut request = [0; 2];
+    let mut paths = HashSet::new();
+    while input.read_exact(&mut request).is_ok() {
+        // The Shell can keep libraries loaded after extracting icons. Keep it in
+        // this process and only look up paths from the latest process snapshot.
+        if request == ICON_REQUEST {
+            let mut line = String::new();
+            input.read_line(&mut line)?;
+            let path: String = serde_json::from_str(&line)?;
+            let icon = paths.get(&path).and_then(|p: &String| {
+                crate::windows::app_icons::read_file_icon(std::path::Path::new(p))
+            });
+            if let Some(icon) = icon {
+                out.write_all(&(icon.width() as u16).to_le_bytes())?;
+                out.write_all(&(icon.height() as u16).to_le_bytes())?;
+                out.write_all(icon.as_raw())?;
+            } else {
+                out.write_all(&[0; 4])?;
+            }
+            out.flush()?;
+            continue;
+        }
+        state.sort = if request[1] == 1 {
+            SortBy::Memory
+        } else {
+            SortBy::Cpu
+        };
+        let sample = if request[0] == 1 {
+            state.sample()
+        } else {
+            state.resend()
+        };
+        paths = sample
+            .apps
+            .iter()
+            .filter_map(|row| row.exe_path.clone())
+            .collect();
+        serde_json::to_writer(&mut out, &sample)?;
+        out.write_all(b"\n")?;
+        out.flush()?;
+    }
+    Ok(())
 }
 
 struct State {
@@ -232,4 +376,21 @@ fn windows_process_snapshot_matches_visible_rows() {
             .any(|p| p.image.eq_ignore_ascii_case("Memory Compression")),
         sample.apps.len()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn icon_replies_are_bounded_and_consume_exactly_one_frame() {
+    let mut bytes = &[1, 0, 1, 0, 10, 20, 30, 40, 0, 0, 0, 0, 1, 1, 1, 0][..];
+    let mut input = Vec::new();
+    let pixels = request_icon(&mut input, &mut bytes, "app")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pixels.as_raw(), &[10, 20, 30, 40]);
+    assert!(
+        request_icon(&mut input, &mut bytes, "missing")
+            .unwrap()
+            .is_none()
+    );
+    assert!(request_icon(&mut input, &mut bytes, "oversize").is_err());
 }

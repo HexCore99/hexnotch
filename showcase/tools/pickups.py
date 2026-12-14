@@ -1,0 +1,16 @@
+exec(Path('tools/panels.py').read_text(encoding='utf-8-sig'))
+import shutil
+shutil.copy2('tools/AtlasPad.exe',files/'AtlasPad.exe')
+def test():
+ shot('opening',lambda:(hover(),wait(2.02)))
+ nav(8)
+ shot('done',lambda:(c(179,109,.84),move(858,187),wait(1.45)))
+ nav(0);c(270,56);typein('atlaspad');wait(.9);snap('launch-preview')
+ shot('launch',lambda:(key(13),wait(1.9),hover(),wait(.76)))
+ wait(9);hover();nav(0);key(27);wait(.4)
+ nav(10);move(620,230);wait(2);tab(1)
+ take('floating-gap',lambda:(a(423,189),slide(151,371,311),wait(.8)))
+ tab(5)
+ take('restore-page',lambda:(a(442,125),a(442,263),wait(.6)))
+ tab(0)
+ take('autostart',lambda:(a(441,82),a(441,82)))

@@ -484,12 +484,28 @@ impl Notch {
                 if count == 1 { "item" } else { "items" }
             ))
         };
-        let contents = div().flex().flex_wrap().gap(px(GAP)).children(
-            shelf
-                .items
-                .iter()
-                .map(|item| self.shelf_card(item, card_width, can_drag, cx)),
-        );
+        let notch = cx.entity();
+        let contents = uniform_list(
+            "file-shelf-scroll",
+            count.div_ceil(columns),
+            move |range, window, cx| {
+                let view = notch.read(cx);
+                range
+                    .map(|row| {
+                        let cards = view.shelf.items.iter().skip(row * columns).take(columns);
+                        div()
+                            .w_full()
+                            .h(px(TILE_HEIGHT + GAP))
+                            .flex()
+                            .gap(px(GAP))
+                            .children(cards.map(|item| {
+                                view.shelf_card(item, card_width, can_drag, &notch, window)
+                            }))
+                    })
+                    .collect()
+            },
+        )
+        .size_full();
         let incoming = shelf.incoming.is_some();
         div()
             .id("file-shelf")
@@ -523,9 +539,9 @@ impl Notch {
                             .child("Drop files or folders here")
                     } else {
                         div()
-                            .id("file-shelf-scroll")
+                            .id("file-shelf-grid")
                             .size_full()
-                            .overflow_y_scroll()
+                            .overflow_hidden()
                             .child(contents)
                     })
                     .when(incoming && count > 0, |grid| {
@@ -557,7 +573,8 @@ impl Notch {
         item: &Item,
         width: f32,
         can_drag: bool,
-        cx: &Context<Self>,
+        entity: &Entity<Self>,
+        window: &Window,
     ) -> Stateful<Div> {
         let name = item
             .path
@@ -569,9 +586,11 @@ impl Notch {
         let selected = self.shelf.selected.contains(&id);
         let file_icon = item.icon.as_ref();
         let icon = if let Some(image) = file_icon.and_then(|icon| icon.image.clone()) {
-            div()
-                .size(px(36.0))
-                .child(img(image).size_full().object_fit(ObjectFit::Contain))
+            div().size(px(36.0)).child(
+                img(self.list_images.visible(image))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            )
         } else if file_icon.is_some_and(|icon| icon.folder) {
             div()
                 .relative()
@@ -652,7 +671,7 @@ impl Notch {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |notch, event: &MouseDownEvent, _, cx| {
+                        window.listener_for(entity, move |notch, event: &MouseDownEvent, _, cx| {
                             if can_drag {
                                 notch
                                     .shelf
@@ -678,7 +697,7 @@ impl Notch {
                     .hover(|button| button.bg(rgb(0x414149)).text_color(rgb(0xffffff)))
                     .child("×")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_press(cx.listener(move |notch, _, _, cx| {
+                    .on_press(window.listener_for(entity, move |notch, _, _, cx| {
                         if !notch.shelf.dragging {
                             notch.shelf.items.retain(|item| item.id != id);
                             notch.shelf.selected.remove(&id);

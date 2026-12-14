@@ -3,7 +3,7 @@ mod calc;
 mod sampler;
 mod sys;
 pub use calc::AppRow;
-pub use sampler::{Sampler, SystemSample};
+pub use sampler::{Sampler, SystemSample, run_worker};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum SortBy {

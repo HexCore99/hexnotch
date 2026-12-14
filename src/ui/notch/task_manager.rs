@@ -1,19 +1,17 @@
 use super::{Mode, Notch, PAGE_ARROW_WIDTH, Page, render_icon_pixels};
 use crate::ui::button::PressFeedback;
-use crate::windows::{
-    app_icons::read_file_icon,
-    task_manager::{self, AppRow, Sampler, SortBy, SystemSample},
-};
+use crate::windows::task_manager::{self, AppRow, Sampler, SortBy, SystemSample};
 use gpui::{prelude::*, *};
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 const COLORS: [u32; 5] = [0x42e4e2, 0xb391ff, 0x55e590, 0xffb740, 0x53abff];
 const POINTS: usize = 60;
+const ROW_HEIGHT: f32 = 23.;
 
 #[derive(Default)]
 pub(super) struct TaskManager {
     live: Option<(Sampler, Task<()>)>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     sample: SystemSample,
     history: [Vec<f32>; 5],
     sort: SortBy,
@@ -45,14 +43,14 @@ impl TaskManager {
 }
 
 impl Notch {
-    pub(super) fn sync_task_manager(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_task_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let visible =
             self.mode == Mode::Expanded(Some(Page::TaskManager)) && self.calendar.is_none();
         let state = &mut self.task_manager;
         if !self.appearance.read(cx).page_visible(Page::TaskManager) {
             if state.live.is_some() || !state.history[0].is_empty() || !state.icons.is_empty() {
                 for image in state.icons.drain().filter_map(|(_, image)| image) {
-                    cx.drop_image(image, None);
+                    cx.drop_image(image, Some(window));
                 }
                 *state = Default::default();
             }
@@ -63,6 +61,9 @@ impl Notch {
         }
         if !visible {
             state.live = None;
+            for image in state.icons.drain().filter_map(|(_, image)| image) {
+                cx.drop_image(image, Some(window));
+            }
             state.sample.apps = Vec::new();
             state.confirm = None;
             state.message = None;
@@ -75,13 +76,14 @@ impl Notch {
         let sampler = Sampler::start(tx, state.sort);
         let watch = cx.spawn(async move |this, cx| {
             while let Ok(sample) = rx.recv().await {
-                let Ok(paths) = this.update(cx, |notch, cx| {
+                let Ok(request) = this.update(cx, |notch, cx| {
                     let state = &mut notch.task_manager;
                     state.update(sample);
                     cx.notify();
                     // Keep icon decoding bounded even with hundreds of process rows.
-                    let start =
-                        ((-f32::from(state.scroll.offset().y) / 23.) as usize).saturating_sub(4);
+                    let start = ((-f32::from(state.scroll.0.borrow().base_handle.offset().y)
+                        / ROW_HEIGHT) as usize)
+                        .saturating_sub(4);
                     let visible = state.sample.apps.iter().skip(start).take(32);
                     let paths = visible
                         .clone()
@@ -100,21 +102,26 @@ impl Notch {
                             false
                         });
                     }
-                    paths
+                    if paths.is_empty() {
+                        return None;
+                    }
+                    state.live.as_ref().map(|(sampler, _)| sampler.icons(paths))
                 }) else {
                     break;
                 };
-                if paths.is_empty() {
+                let Some(request) = request else {
                     continue;
-                }
+                };
+                let Ok(pixels) = request.recv().await else {
+                    break;
+                };
                 let icons = cx
                     .background_executor()
                     .spawn(async move {
-                        paths
+                        pixels
                             .into_iter()
-                            .map(|path| {
-                                let image = read_file_icon(Path::new(&path))
-                                    .and_then(|p| render_icon_pixels(&p));
+                            .map(|(path, icon)| {
+                                let image = icon.as_ref().and_then(render_icon_pixels);
                                 (path, image)
                             })
                             .collect::<Vec<_>>()
@@ -219,7 +226,12 @@ impl Notch {
                         .child(label)
                         .on_press(cx.listener(move |n, _, _, cx| {
                             let state = &mut n.task_manager;
-                            state.scroll.set_offset(point(px(0.), px(0.)));
+                            state
+                                .scroll
+                                .0
+                                .borrow()
+                                .base_handle
+                                .set_offset(point(px(0.), px(0.)));
                             state.sort = sort;
                             state.message = None;
                             if let Some((sampler, _)) = &state.live {
@@ -267,88 +279,88 @@ impl Notch {
                         cx.notify();
                     })),
             );
-        let body = div()
-            .id("process-rows")
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .when(!ready, |d| d.justify_center())
-            .when(!ready, |d| {
-                d.text_center()
-                    .text_color(rgb(muted))
-                    .text_size(px(12.))
-                    .child("Reading system activity…")
-            })
-            .children(s.apps.iter().map(|row| {
-                let icon = row
-                    .exe_path
-                    .as_ref()
-                    .and_then(|p| state.icons.get(p))
-                    .cloned()
-                    .flatten();
-                let selected = row.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(23.))
-                    .flex_none()
-                    .gap(px(6.))
-                    .text_size(px(11.))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .when_some(icon.clone(), |d, image| d.child(img(image).size_full()))
-                            .when(icon.is_none(), |d| d.text_color(rgb(muted)).child("▦")),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(12.))
-                            .child(row.display.clone()),
-                    )
-                    .child(
-                        div()
-                            .w(px(47.))
-                            .text_right()
-                            .child(format!("{:.1}%", row.cpu)),
-                    )
-                    .child(
-                        div()
-                            .w(px(75.))
-                            .text_right()
-                            .text_color(rgb(muted))
-                            .child(format!("{:.1} MB", row.mem as f64 / 1048576.)),
-                    )
-                    .child(
-                        div()
-                            .w(px(34.))
-                            .text_center()
-                            .text_color(rgb(muted))
-                            .when(row.admin, |d| d.text_size(px(10.)).child("admin"))
-                            .when(!row.protected && !row.admin, |d| {
-                                d.child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "close-{}",
-                                            row.procs[0].pid
-                                        )))
-                                        .rounded_md()
-                                        .bg(rgba(0xffffff14))
-                                        .cursor_pointer()
-                                        .hover(|d| d.bg(rgb(0x853e49)).text_color(rgb(0xffffff)))
-                                        .child("×")
-                                        .on_press(cx.listener(move |n, _, _, cx| {
-                                            n.task_manager.confirm = Some(selected.clone());
-                                            n.task_manager.message = None;
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
-                    )
-            }));
+        let notch = cx.entity();
+        let body = uniform_list("process-rows", s.apps.len(), move |range, window, cx| {
+            let state = &notch.read(cx).task_manager;
+            state.sample.apps[range]
+                .iter()
+                .map(|row| {
+                    let icon = row
+                        .exe_path
+                        .as_ref()
+                        .and_then(|p| state.icons.get(p))
+                        .cloned()
+                        .flatten();
+                    let selected = row.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .h(px(ROW_HEIGHT))
+                        .flex_none()
+                        .gap(px(6.))
+                        .text_size(px(11.))
+                        .child(
+                            div()
+                                .size(px(16.))
+                                .when_some(icon.clone(), |d, image| d.child(img(image).size_full()))
+                                .when(icon.is_none(), |d| d.text_color(rgb(muted)).child("▦")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(row.display.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(47.))
+                                .text_right()
+                                .child(format!("{:.1}%", row.cpu)),
+                        )
+                        .child(
+                            div()
+                                .w(px(75.))
+                                .text_right()
+                                .text_color(rgb(muted))
+                                .child(format!("{:.1} MB", row.mem as f64 / 1048576.)),
+                        )
+                        .child(
+                            div()
+                                .w(px(34.))
+                                .text_center()
+                                .text_color(rgb(muted))
+                                .when(row.admin, |d| d.text_size(px(10.)).child("admin"))
+                                .when(!row.protected && !row.admin, |d| {
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "close-{}",
+                                                row.procs[0].pid
+                                            )))
+                                            .rounded_md()
+                                            .bg(rgba(0xffffff14))
+                                            .cursor_pointer()
+                                            .hover(|d| {
+                                                d.bg(rgb(0x853e49)).text_color(rgb(0xffffff))
+                                            })
+                                            .child("×")
+                                            .on_press(window.listener_for(
+                                                &notch,
+                                                move |n, _, _, cx| {
+                                                    n.task_manager.confirm = Some(selected.clone());
+                                                    n.task_manager.message = None;
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                }),
+                        )
+                })
+                .collect()
+        });
         let panel = div()
             .flex_none()
             .w(px(width - 2. * PAGE_ARROW_WIDTH))
@@ -401,13 +413,24 @@ impl Notch {
                     )),
             );
         }
-        panel
-            .child(header)
-            .child(crate::ui::scrollbar::with_scrollbar(
-                "process-bar",
-                body,
-                &state.scroll,
-            ))
+        let panel = panel.child(header);
+        if !ready {
+            return panel.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .text_color(rgb(muted))
+                    .text_size(px(12.))
+                    .child("Reading system activity…"),
+            );
+        }
+        panel.child(crate::ui::scrollbar::with_scrollbar(
+            "process-bar",
+            body,
+            &state.scroll,
+        ))
     }
 }
 

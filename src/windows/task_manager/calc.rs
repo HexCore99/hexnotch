@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::SortBy;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProcId {
     pub pid: u32,
     pub create_time: u64,
@@ -20,7 +20,7 @@ pub struct ProcRaw {
     pub private_ws: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AppRow {
     /// Lowercase image name for sorting.
     pub key: String,

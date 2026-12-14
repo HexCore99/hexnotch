@@ -1,17 +1,21 @@
 # TODO
 
 - [] Add GIF and Emoji Picker
-- [] Add Default Settings
+- [] Bug in sound-control in the music section
 
+<!--- [] Next buttons are not clickable in the Music Page-->
+
+- [] When new songs starts, duration disappears and progressbar uses fallback animation.I have to pause and play to see the actual progressbar animation.
+-
 - [] ADD notification Grouping
 - [] add functionality for hide WHEN FullScreen
 - [] add blinking icon at the left when no pomodoro icon is there
-- [] Some files didn’t shown up to the search bar
 - [] Add telemetery option. keep it optional
 - [] Pages Height slider width can be increased
 
 # Pending for Verification
 
+- [] Add Default Settings
 - [] Add a Re-Scan Button in the search settings section
 - [] hovering out and then hovering in should not close the notification section
 - [] if i click the notification from the windows notification manager, it directly take me to the app and open that particular notification section. for example if i click a notification of "Spark Deskstop" , it directly opens that mail's inbox. but when i click from the notch. it just opens the "Spark Desktop" app

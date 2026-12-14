@@ -421,7 +421,7 @@ pub(super) struct Clipboard {
     storage_error: bool,
     category: Category,
     pub(super) search: Entity<TextInput>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     clear_until: Option<Instant>,
     status: Option<&'static str>,
     status_timer: Option<Task<()>>,
@@ -444,7 +444,13 @@ impl Clipboard {
     ) -> Self {
         let search = cx.new(|cx| TextInput::new("clipboard-search", "Search history", cx));
         cx.subscribe(&search, |notch, _, _: &TextChanged, cx| {
-            notch.clipboard.scroll.set_offset(point(px(0.), px(0.)));
+            notch
+                .clipboard
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.), px(0.)));
             cx.notify();
         })
         .detach();
@@ -532,7 +538,7 @@ impl Clipboard {
             storage_error: options.persistent && history_path.is_none(),
             category: Category::All,
             search,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             clear_until: None,
             status: None,
             status_timer: None,
@@ -819,7 +825,12 @@ impl Notch {
             }
             self.clipboard.history.entries.retain(|entry| entry.pinned);
             self.clipboard.save_history(cx);
-            self.clipboard.scroll.set_offset(point(px(0.), px(0.)));
+            self.clipboard
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.), px(0.)));
             self.clipboard_message("Unpinned items cleared", cx);
         } else {
             self.clipboard_message("Click Clear again to remove unpinned items", cx);
@@ -932,8 +943,55 @@ impl Notch {
             .history
             .entries
             .iter()
-            .filter(|entry| entry.data.matches(clipboard.category, &query))
+            .enumerate()
+            .filter_map(|(i, entry)| entry.data.matches(clipboard.category, &query).then_some(i))
             .collect();
+        let list = if entries.is_empty() {
+            div().flex_1().flex().child(
+                div()
+                    .m_auto()
+                    .text_size(px(12.))
+                    .text_color(rgb(self.appearance.read(cx).background.muted()))
+                    .child(if clipboard.loading {
+                        "Loading clipboard history…"
+                    } else if clipboard.watch.is_none() {
+                        "Clipboard history unavailable"
+                    } else if clipboard.history.entries.is_empty() && clipboard.paused {
+                        "Clipboard capture paused"
+                    } else if clipboard.history.entries.is_empty() {
+                        "Copied items will appear here"
+                    } else {
+                        "No matching items"
+                    }),
+            )
+        } else {
+            let width =
+                (body_width - crate::ui::scrollbar::GUTTER - GRID_GAP * (GRID_COLUMNS - 1) as f32)
+                    / GRID_COLUMNS as f32;
+            let notch = cx.entity();
+            let rows = uniform_list(
+                "clipboard-list",
+                entries.len().div_ceil(GRID_COLUMNS),
+                move |range, window, cx| {
+                    let view = notch.read(cx);
+                    let history = &view.clipboard.history;
+                    range
+                        .map(|row| {
+                            let tiles = entries.iter().skip(row * GRID_COLUMNS).take(GRID_COLUMNS);
+                            div()
+                                .w_full()
+                                .h(px(78. + GRID_GAP))
+                                .flex()
+                                .gap(px(GRID_GAP))
+                                .children(tiles.map(|&i| {
+                                    view.clipboard_row(&history.entries[i], width, &notch, window)
+                                }))
+                        })
+                        .collect()
+                },
+            );
+            crate::ui::scrollbar::with_scrollbar("clipboard-bar", rows, &clipboard.scroll)
+        };
         let filters =
             div()
                 .flex()
@@ -943,7 +1001,13 @@ impl Notch {
                     button(label, clipboard.category == category).on_press(cx.listener(
                         move |notch, _, _, cx| {
                             notch.clipboard.category = category;
-                            notch.clipboard.scroll.set_offset(point(px(0.), px(0.)));
+                            notch
+                                .clipboard
+                                .scroll
+                                .0
+                                .borrow()
+                                .base_handle
+                                .set_offset(point(px(0.), px(0.)));
                             cx.notify();
                         },
                     ))
@@ -1018,50 +1082,16 @@ impl Notch {
                     )
                 },
             )
-            .child(crate::ui::scrollbar::with_scrollbar(
-                "clipboard-bar",
-                div()
-                    .id("clipboard-list")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(GRID_GAP))
-                    .when(entries.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .m_auto()
-                                .text_size(px(12.))
-                                .text_color(rgb(self.appearance.read(cx).background.muted()))
-                                .child(if clipboard.loading {
-                                    "Loading clipboard history…"
-                                } else if clipboard.watch.is_none() {
-                                    "Clipboard history unavailable"
-                                } else if clipboard.history.entries.is_empty() && clipboard.paused {
-                                    "Clipboard capture paused"
-                                } else if clipboard.history.entries.is_empty() {
-                                    "Copied items will appear here"
-                                } else {
-                                    "No matching items"
-                                }),
-                        )
-                    })
-                    .children(entries.chunks(GRID_COLUMNS).map(|tiles| {
-                        let width = (body_width
-                            - crate::ui::scrollbar::GUTTER
-                            - GRID_GAP * (GRID_COLUMNS - 1) as f32)
-                            / GRID_COLUMNS as f32;
-                        div().flex().flex_none().gap(px(GRID_GAP)).children(
-                            tiles
-                                .iter()
-                                .map(|entry| self.clipboard_row(entry, width, cx)),
-                        )
-                    })),
-                &clipboard.scroll,
-            ))
+            .child(list)
     }
 
-    fn clipboard_row(&self, entry: &Entry, body_width: f32, cx: &Context<Self>) -> Stateful<Div> {
+    fn clipboard_row(
+        &self,
+        entry: &Entry,
+        body_width: f32,
+        entity: &Entity<Self>,
+        window: &Window,
+    ) -> Stateful<Div> {
         let id = entry.id;
         let kind = entry.data.category.kind();
         let text_card = entry.data.category == Category::Text;
@@ -1088,7 +1118,7 @@ impl Notch {
             .id(("clipboard-row", id))
             .relative()
             .w(px(body_width))
-            .when(text_card, |row| row.h(px(78.)))
+            .h(px(78.))
             .flex_none()
             .flex()
             .items_start()
@@ -1109,7 +1139,7 @@ impl Notch {
                     .when(entry.thumbnail.is_none(), |d| d.p(px(5.)))
                     .h_full()
                     .cursor_pointer()
-                    .on_press(cx.listener(move |notch, _, window, cx| {
+                    .on_press(window.listener_for(entity, move |notch, _, window, cx| {
                         notch.restore_clipboard(id, window, cx)
                     }))
                     .when(entry.thumbnail.is_none(), |d| {
@@ -1132,7 +1162,11 @@ impl Notch {
                     })
                     .when_some(entry.thumbnail.clone(), |row, thumbnail| {
                         row.h(px(76.))
-                            .child(img(thumbnail).size_full().object_fit(ObjectFit::Cover))
+                            .child(
+                                img(self.list_images.visible(thumbnail))
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover),
+                            )
                             .child(
                                 div()
                                     .absolute()
@@ -1168,7 +1202,7 @@ impl Notch {
                     .gap(px(3.))
                     .child(
                         button(if entry.pinned { "Unpin" } else { "Pin" }, entry.pinned).on_press(
-                            cx.listener(move |notch, _, _, cx| {
+                            window.listener_for(entity, move |notch, _, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(entry) = notch
                                     .clipboard
@@ -1184,8 +1218,9 @@ impl Notch {
                             }),
                         ),
                     )
-                    .child(
-                        button("×", false).on_press(cx.listener(move |notch, _, _, cx| {
+                    .child(button("×", false).on_press(window.listener_for(
+                        entity,
+                        move |notch, _, _, cx| {
                             cx.stop_propagation();
                             notch
                                 .clipboard
@@ -1194,8 +1229,8 @@ impl Notch {
                                 .retain(|entry| entry.id != id);
                             notch.clipboard.save_history(cx);
                             cx.notify();
-                        })),
-                    ),
+                        },
+                    ))),
             )
     }
 }

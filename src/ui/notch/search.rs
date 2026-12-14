@@ -101,7 +101,7 @@ pub(super) struct Search {
     hits: Vec<Hit>,
     selected: usize,
     navigated: bool,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     busy: bool,
     message: Option<&'static str>,
 }
@@ -136,7 +136,7 @@ impl Search {
             hits: vec![],
             selected: 0,
             navigated: false,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             busy: false,
             message: None,
         }
@@ -285,7 +285,11 @@ impl Notch {
         s.generation += 1;
         s.hits.clear();
         s.recent_count = 0;
-        s.scroll.set_offset(point(px(0.), px(0.)));
+        s.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.), px(0.)));
         s.selected = 0;
         s.navigated = false;
         s.busy = false;
@@ -572,7 +576,8 @@ impl Notch {
         .unwrap_or(pos);
         s.navigated = true;
         s.selected = cells[next].unwrap();
-        s.scroll.scroll_to_item(next / columns);
+        s.scroll
+            .scroll_to_item(next / columns, ScrollStrategy::Nearest);
         cx.stop_propagation();
         cx.notify();
     }
@@ -648,153 +653,180 @@ impl Notch {
         } else {
             "No matches"
         };
-        let rows =
+        let notch = cx.entity();
+        let cells = s.view.cells(columns, s.recent_count, s.hits.len());
+        let rows = if !grid && cells.is_empty() {
             div()
-                .id("search-results")
                 .flex_1()
-                .min_h_0()
-                .when(!grid && s.hits.is_empty(), |d| {
-                    d.flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(muted))
-                        .text_size(px(13.))
-                        .child(empty)
-                });
-        let item = |(i, hit): (usize, &Hit)| {
-            let icon = s.icons.get(&hit.path).cloned().flatten();
-            let (symbol, kind, color) = match hit.kind {
-                Kind::Folder => ("search-folder.svg", "Folder", 0xf2c15a),
-                Kind::File => ("search-file.svg", "File", 0x8ebffb),
-                _ => ("display-fill.svg", "App", 0x70e7d1),
-            };
-            let target = hit.clone();
-            let context = target.clone();
-            div()
-                .id(("result", i))
                 .flex()
-                .when(grid, |tile| {
-                    tile.w(px(tile_width))
-                        .h(px(61.))
-                        .flex_none()
-                        .flex_col()
-                        .justify_center()
-                        .gap(px(4.))
-                        .px(px(4.))
-                        .bg(rgba(0xffffff0c))
-                })
-                .when(!grid, |row| row.h(px(43.)).px(px(8.)).gap(px(10.)))
                 .items_center()
-                .rounded_md()
-                .cursor_pointer()
-                .when(
-                    s.selected == i && (!grid || s.navigated || s.menu.is_some()),
-                    |d| d.bg(rgba(0x75dadc27)),
-                )
-                .hover(|d| d.bg(rgba(0xffffff20)))
-                .child(
-                    div()
-                        .size(px(if grid { 28. } else { 23. }))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(icon.is_none(), |d| {
-                            d.child(
-                                svg()
-                                    .path(symbol)
-                                    .size(px(if grid { 25. } else { 20. }))
-                                    .text_color(rgb(color)),
-                            )
-                        })
-                        .when_some(icon, |d, image| d.child(img(image).size_full())),
-                )
-                .when(grid, |tile| {
-                    tile.child(
-                        div()
-                            .w_full()
-                            .text_center()
-                            .truncate()
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .child(hit.name.clone()),
-                    )
-                })
-                .when(!grid, |row| {
-                    row.child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(div().truncate().text_size(px(13.)).child(hit.name.clone()))
-                            .when(hit.kind != Kind::App, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(rgb(muted))
-                                        .truncate()
-                                        .child(parent_label(&hit.path)),
-                                )
-                            }),
-                    )
-                    .child(div().text_size(px(10.)).text_color(rgb(muted)).child(kind))
-                    .when(
-                        self.appearance
-                            .read(cx)
-                            .search_favorites
-                            .contains(&hit.path),
-                        |row| {
-                            row.child(
-                                svg()
-                                    .path("menu-pin.svg")
-                                    .size(px(13.))
-                                    .text_color(rgb(theme.accent())),
-                            )
-                        },
-                    )
-                })
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |n, event: &MouseDownEvent, window, cx| {
-                        let x = f32::from(event.position.x)
-                            - (f32::from(window.viewport_size().width) - body) * 0.5;
-                        let left = if x + 211. <= body { x } else { x - 211. };
-                        n.search.menu =
-                            Some((context.clone(), left.clamp(0., (body - 211.).max(0.))));
-                        n.search.selected = i;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-                .on_press(cx.listener(move |n, _, window, cx| {
-                    n.search_action(&target, Action::Open, window, cx)
-                }))
-        };
-        let rows = if grid {
-            let cells = s.view.cells(columns, s.recent_count, s.hits.len());
-            rows.flex()
-                .flex_col()
-                .gap(px(TILE_GAP))
-                .children(cells.chunks(columns).map(|row| {
-                    div().flex().flex_none().gap(px(TILE_GAP)).children(
-                        row.iter().enumerate().flat_map(|(col, index)| {
-                            let divider = (split && col == columns / 2).then(|| {
-                                div()
-                                    .w(px(1.))
-                                    .flex_none()
-                                    .my(px(3.))
-                                    .bg(rgba(0x9999aa55))
-                                    .into_any_element()
-                            });
-                            let tile = match *index {
-                                Some(i) => item((i, &s.hits[i])).into_any_element(),
-                                None => div().w(px(tile_width)).flex_none().into_any_element(),
-                            };
-                            divider.into_iter().chain([tile])
-                        }),
-                    )
-                }))
+                .justify_center()
+                .text_color(rgb(muted))
+                .text_size(px(13.))
+                .child(empty)
         } else {
-            rows.children(s.hits.iter().enumerate().map(item))
+            let rows = uniform_list(
+                "search-results",
+                cells.len().div_ceil(columns),
+                move |range, window, cx| {
+                    let view = notch.read(cx);
+                    let s = &view.search;
+                    let item = |(i, hit): (usize, &Hit)| {
+                        let icon = s.icons.get(&hit.path).cloned().flatten();
+                        let (symbol, kind, color) = match hit.kind {
+                            Kind::Folder => ("search-folder.svg", "Folder", 0xf2c15a),
+                            Kind::File => ("search-file.svg", "File", 0x8ebffb),
+                            _ => ("display-fill.svg", "App", 0x70e7d1),
+                        };
+                        let target = hit.clone();
+                        let context = target.clone();
+                        div()
+                            .id(("result", i))
+                            .flex()
+                            .when(grid, |tile| {
+                                tile.w(px(tile_width))
+                                    .h(px(61.))
+                                    .flex_none()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(4.))
+                                    .px(px(4.))
+                                    .bg(rgba(0xffffff0c))
+                            })
+                            .when(!grid, |row| row.w_full().h(px(43.)).px(px(8.)).gap(px(10.)))
+                            .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .when(
+                                s.selected == i && (!grid || s.navigated || s.menu.is_some()),
+                                |d| d.bg(rgba(0x75dadc27)),
+                            )
+                            .hover(|d| d.bg(rgba(0xffffff20)))
+                            .child(
+                                div()
+                                    .size(px(if grid { 28. } else { 23. }))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(icon.is_none(), |d| {
+                                        d.child(
+                                            svg()
+                                                .path(symbol)
+                                                .size(px(if grid { 25. } else { 20. }))
+                                                .text_color(rgb(color)),
+                                        )
+                                    })
+                                    .when_some(icon, |d, image| {
+                                        d.child(img(view.list_images.visible(image)).size_full())
+                                    }),
+                            )
+                            .when(grid, |tile| {
+                                tile.child(
+                                    div()
+                                        .w_full()
+                                        .text_center()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .line_height(px(14.))
+                                        .child(hit.name.clone()),
+                                )
+                            })
+                            .when(!grid, |row| {
+                                row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(13.))
+                                                .child(hit.name.clone()),
+                                        )
+                                        .when(hit.kind != Kind::App, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .text_color(rgb(muted))
+                                                    .truncate()
+                                                    .child(parent_label(&hit.path)),
+                                            )
+                                        }),
+                                )
+                                .child(div().text_size(px(10.)).text_color(rgb(muted)).child(kind))
+                                .when(
+                                    view.appearance
+                                        .read(cx)
+                                        .search_favorites
+                                        .contains(&hit.path),
+                                    |row| {
+                                        row.child(
+                                            svg()
+                                                .path("menu-pin.svg")
+                                                .size(px(13.))
+                                                .text_color(rgb(theme.accent())),
+                                        )
+                                    },
+                                )
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                window.listener_for(
+                                    &notch,
+                                    move |n, event: &MouseDownEvent, window, cx| {
+                                        let x = f32::from(event.position.x)
+                                            - (f32::from(window.viewport_size().width) - body)
+                                                * 0.5;
+                                        let left = if x + 211. <= body { x } else { x - 211. };
+                                        n.search.menu = Some((
+                                            context.clone(),
+                                            left.clamp(0., (body - 211.).max(0.)),
+                                        ));
+                                        n.search.selected = i;
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    },
+                                ),
+                            )
+                            .on_press(window.listener_for(&notch, move |n, _, window, cx| {
+                                n.search_action(&target, Action::Open, window, cx)
+                            }))
+                    };
+
+                    range
+                        .map(|row| {
+                            if !grid {
+                                return item((row, &s.hits[row])).into_any_element();
+                            }
+                            let tiles = cells.iter().skip(row * columns).take(columns);
+                            div()
+                                .flex()
+                                .w_full()
+                                .h(px(61. + TILE_GAP))
+                                .gap(px(TILE_GAP))
+                                .children(tiles.enumerate().flat_map(|(col, index)| {
+                                    let divider = (split && col == columns / 2).then(|| {
+                                        div()
+                                            .w(px(1.))
+                                            .flex_none()
+                                            .my(px(3.))
+                                            .bg(rgba(0x9999aa55))
+                                            .into_any_element()
+                                    });
+                                    let tile = match *index {
+                                        Some(i) => item((i, &s.hits[i])).into_any_element(),
+                                        None => {
+                                            div().w(px(tile_width)).flex_none().into_any_element()
+                                        }
+                                    };
+                                    divider.into_iter().chain([tile])
+                                }))
+                                .into_any_element()
+                        })
+                        .collect()
+                },
+            );
+            with_scrollbar("search-bar", rows, &s.scroll)
         };
         div()
             .w(px(body))
@@ -860,7 +892,7 @@ impl Notch {
             .when_some(s.message, |d, msg| {
                 d.child(div().text_color(rgb(muted)).text_size(px(10.)).child(msg))
             })
-            .child(with_scrollbar("search-bar", rows, &s.scroll))
+            .child(rows)
             .when_some(s.menu.as_ref(), |d, (hit, left)| {
                 d.child(self.result_menu(hit, *left, height, cx))
             })

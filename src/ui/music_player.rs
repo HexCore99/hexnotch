@@ -267,6 +267,9 @@ impl MusicPlayer {
                         .background_executor()
                         .spawn(async move {
                             let format = artwork_format(&content_type, &bytes)?;
+                            if matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
+                                return cover_thumbnail(&bytes);
+                            }
                             Image::from_bytes(format, bytes)
                                 .to_image_data(svg_renderer)
                                 .ok()
@@ -727,6 +730,25 @@ impl Render for MusicPlayer {
     }
 }
 
+// Keep a three-times DPI cover for the 82px tile instead of retaining the
+// original album image. Crop to match the tile's ObjectFit::Cover.
+fn cover_thumbnail(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let cover = image::load_from_memory(bytes).ok()?;
+    let side = cover.width().min(cover.height());
+    let square = cover.crop_imm(
+        (cover.width() - side) / 2,
+        (cover.height() - side) / 2,
+        side,
+        side,
+    );
+    let pixels = if side > 246 {
+        square.thumbnail(246, 246)
+    } else {
+        square
+    };
+    Some(super::notifications::render_image(pixels.into_rgba8()))
+}
+
 fn artwork_format(content_type: &str, bytes: &[u8]) -> Option<ImageFormat> {
     // Some media apps provide a generic content type for their artwork.
     match bytes {
@@ -760,6 +782,16 @@ mod tests {
     use super::{format_time, fraction};
     use crate::ui::notch::PAGE_BODY_WIDTH;
     use gpui::px;
+
+    #[test]
+    fn static_cover_is_cropped_and_bounded() {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(640, 480)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let cover = super::cover_thumbnail(bytes.get_ref()).unwrap();
+        assert_eq!(cover.as_bytes(0).unwrap().len(), 246 * 246 * 4);
+    }
 
     #[test]
     fn slider_accounts_for_window_offset_and_clamps_drag() {

@@ -27,7 +27,7 @@ enum Period {
 
 #[derive(Default)]
 pub(super) struct ScreenTime {
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     history: History,
     commands: Option<Sender<Command>>,
     enabled: bool,
@@ -127,7 +127,12 @@ impl Notch {
     }
 
     fn choose_period(&mut self, period: Period, cx: &mut Context<Self>) {
-        self.screen_time.scroll.set_offset(point(px(0.), px(0.)));
+        self.screen_time
+            .scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.), px(0.)));
         self.screen_time.period = period;
         self.screen_time.clear_until = None;
         cx.notify();
@@ -306,37 +311,74 @@ impl Notch {
                     ),
             )
             .child(chart);
-        let list = div()
-            .id(SharedString::from(format!("usage-{first}-{last}")))
-            .flex_1()
-            .min_w(px(0.))
-            .when(state.error, |d| {
-                d.text_size(px(12.)).child("Couldn’t save screen time")
-            })
-            .when(apps.is_empty() && !state.error, |d| {
-                d.flex()
-                    .flex_col()
-                    .justify_center()
-                    .items_center()
-                    .gap(px(5.))
-                    .child(div().text_size(px(14.)).child("No screen time yet"))
-                    .child(div().text_size(px(11.)).text_color(rgb(muted)).child(
-                        if first == today {
-                            "Use an app for a few seconds"
-                        } else {
-                            "No activity recorded"
-                        },
-                    ))
-            })
-            .children(apps.into_iter().map(|(path, usage)| {
-                app_row(
-                    muted,
-                    path,
-                    usage,
-                    longest,
-                    state.icons.get(path).cloned().flatten(),
-                )
-            }));
+        let list = if apps.is_empty() {
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .when(state.error, |d| {
+                    d.text_size(px(12.)).child("Couldn’t save screen time")
+                })
+                .when(!state.error, |d| {
+                    d.flex()
+                        .flex_col()
+                        .justify_center()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(div().text_size(px(14.)).child("No screen time yet"))
+                        .child(div().text_size(px(11.)).text_color(rgb(muted)).child(
+                            if first == today {
+                                "Use an app for a few seconds"
+                            } else {
+                                "No activity recorded"
+                            },
+                        ))
+                })
+        } else {
+            let notch = cx.entity();
+            let rows = apps
+                .into_iter()
+                .map(|(path, usage)| {
+                    (
+                        path.to_owned(),
+                        usage,
+                        state.icons.get(path).cloned().flatten(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let list = uniform_list(
+                SharedString::from(format!("usage-{first}-{last}")),
+                rows.len(),
+                move |range, _, cx| {
+                    let images = &notch.read(cx).list_images;
+                    rows[range]
+                        .iter()
+                        .map(|(path, usage, icon)| {
+                            app_row(
+                                muted,
+                                path,
+                                *usage,
+                                longest,
+                                icon.clone().map(|image| images.visible(image)),
+                            )
+                            .w_full()
+                        })
+                        .collect()
+                },
+            );
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .when(state.error, |d| {
+                    d.child(div().text_size(px(12.)).child("Couldn’t save screen time"))
+                })
+                .child(crate::ui::scrollbar::with_scrollbar(
+                    "usage-bar",
+                    list,
+                    &state.scroll,
+                ))
+        };
         div()
             .w(px(width - 2. * PAGE_ARROW_WIDTH))
             .h(px(height))
@@ -345,11 +387,7 @@ impl Notch {
             .py(px(9.))
             .gap(px(16.))
             .child(summary)
-            .child(crate::ui::scrollbar::with_scrollbar(
-                "usage-bar",
-                list,
-                &state.scroll,
-            ))
+            .child(list)
     }
 }
 

@@ -10,8 +10,13 @@ fn thumb(height: f32, max: f32, offset: f32) -> (f32, f32) {
 
 // Use the same ScrollHandle as wheel and keyboard navigation. Measure in
 // paint so changing filters or resizing the notch updates the thumb immediately.
-pub(super) fn with_scrollbar(id: &'static str, list: Stateful<Div>, scroll: &ScrollHandle) -> Div {
-    let handle = scroll.clone();
+pub(super) fn with_scrollbar(
+    id: &'static str,
+    list: UniformList,
+    scroll: &UniformListScrollHandle,
+) -> Div {
+    let list = list.min_w_0().flex_1().h_full().track_scroll(scroll);
+    let handle = scroll.0.borrow().base_handle.clone();
     let bar = canvas(
         |_, window, cx| window.use_state(cx, |_, _| Cell::<Option<f32>>::new(None)),
         move |bounds, drag, window, cx| {
@@ -86,7 +91,7 @@ pub(super) fn with_scrollbar(id: &'static str, list: Stateful<Div>, scroll: &Scr
         .flex()
         .flex_1()
         .min_h_0()
-        .child(list.min_w_0().overflow_y_scroll().track_scroll(scroll))
+        .child(list)
         .child(div().id(id).w(px(GUTTER)).flex_none().h_full().child(bar))
 }
 

@@ -10,7 +10,9 @@ mod task_manager;
 
 use crate::ui::button::PressFeedback;
 use std::{
-    collections::HashSet,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -198,6 +200,7 @@ pub struct Notch {
     search: search::Search,
     scan_issues: Entity<crate::windows::search::ScanIssues>,
     task_manager: task_manager::TaskManager,
+    list_images: ListImages,
     volume_feedback: VolumeFeedback,
     volume_keys: Option<VolumeKeyWatch>,
     notifications: Notifications,
@@ -206,6 +209,37 @@ pub struct Notch {
     last_update_notice: Option<Version>,
     update_banner_until: Option<Instant>,
     settings_window: Option<WindowHandle<SettingsView>>,
+}
+
+// GPUI keeps uploaded textures independently of the source images. Release
+// them when a page disappears, or after an item leaves the rendered range.
+// Keep the original previews available for the next visit.
+#[derive(Default)]
+struct ListImages {
+    page: Option<Page>,
+    images: RefCell<HashMap<usize, (Arc<RenderImage>, bool)>>,
+}
+
+impl ListImages {
+    fn visible(&self, image: Arc<RenderImage>) -> Arc<RenderImage> {
+        self.images
+            .borrow_mut()
+            .insert(image.id.0, (image.clone(), true));
+        image
+    }
+
+    fn begin_frame(&mut self, page: Option<Page>, window: &mut Window) {
+        let changed = self.page != page;
+        self.page = page;
+        self.images.get_mut().retain(|_, (image, seen)| {
+            if changed || !*seen {
+                let _ = window.drop_image(image.clone());
+                return false;
+            }
+            *seen = false;
+            true
+        });
+    }
 }
 
 impl Notch {
@@ -281,7 +315,7 @@ impl Notch {
             if !appearance.read(cx).popups.notifications && matches!(this.mode, Mode::Preview(_)) {
                 this.set_mode(this.hover_mode(), cx);
             }
-            this.sync_task_manager(cx);
+            this.sync_task_manager(window, cx);
             this.sync_search(cx);
             this.sync_shortcut_retry(cx);
             this.sync_music(cx);
@@ -611,6 +645,7 @@ impl Notch {
             search: search::Search::new(cx),
             scan_issues: cx.new(|_| Default::default()),
             task_manager: task_manager::TaskManager::default(),
+            list_images: ListImages::default(),
             volume_feedback: VolumeFeedback::default(),
             volume_keys: VolumeKeyWatch::start()
                 .inspect_err(|error| eprintln!("Failed to watch volume keys: {error}"))
@@ -1771,7 +1806,7 @@ impl Notch {
             self.update_idle_start(cx);
         }
 
-        self.sync_task_manager(cx);
+        self.sync_task_manager(window, cx);
         self.sync_search(cx);
         let page_transition = self.page_switch.and_then(|(started, previous)| {
             page_transition_frame(now.saturating_duration_since(started))
@@ -1798,8 +1833,8 @@ impl Notch {
         };
         let calendar_open = self.calendar.is_some();
         let screen_height = f32::from(screen.height);
-        let calendar_height = (layout.open_height as f32 - CHROME_HEIGHT)
-            .min((screen_height - reserved).max(0.));
+        let calendar_height =
+            (layout.open_height as f32 - CHROME_HEIGHT).min((screen_height - reserved).max(0.));
         let page_height = |page| {
             (settings.page_height(page) as f32 - CHROME_HEIGHT)
                 .min((screen_height - reserved).max(0.))
@@ -2032,6 +2067,8 @@ impl Notch {
         };
         let content_opacity = player_opacity * page_opacity;
         let page_body_visible = shown_calendar.is_none() && content_opacity > 0.0;
+        self.list_images
+            .begin_frame(visible_page.filter(|_| page_body_visible), window);
         // Route keys to Search regardless of how the page was opened.
         if self.mode == Mode::Expanded(Some(Page::Search))
             && self.calendar.is_none()

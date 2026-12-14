@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><title>Studio preview</title><body style="background:#e8edf2">
+<audio id="player" loop src="tide.wav"></audio>
+<script>
+let index=0;
+const p=document.querySelector('audio'), session=navigator.mediaSession;
+function track(i){
+ index=i;
+ session.metadata=new MediaMetadata({title:i?'After Rain':'Moonlit Tide',artist:'Studio Sessions',album:'Field Notes',artwork:[{src:i?'rain.png':'moon.png',sizes:'512x512',type:'image/png'}]});
+ p.currentTime=0;p.play();
+}
+session.setActionHandler('previoustrack',()=>track(1-index));
+session.setActionHandler('nexttrack',()=>track(1-index));
+session.setActionHandler('play',()=>p.play());
+session.setActionHandler('pause',()=>p.pause());
+session.setActionHandler('seekto',e=>p.currentTime=e.seekTime);
+p.ontimeupdate=()=>{if(p.duration)session.setPositionState({duration:p.duration,position:p.currentTime,playbackRate:1})};
+track(0);
+setTimeout(()=>window.close(),90000);
+</script>
