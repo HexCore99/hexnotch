@@ -3,7 +3,6 @@
 - [] ADD notification Grouping
 - [] clicking over word should select the whole word and can be perform deletion,copy,cut in the Search's input section.
 - remove 285px
-- [] task manager dont open.
 - [] i have set ALT + RIGHT arrow to change the page, every time i have to re press ALT+RIGHT ARROW to change page, if i kept pressed ALT it dont work
 - [] shortcut key should be toggleable
 - [] add functionality for hide WHEN FullScreen
@@ -14,6 +13,7 @@
 
 # Pending for Verification
 
+- [] task manager dont open.
 - [] fixes: some files/folder dont show up in search
 - [] Memory compression process
 

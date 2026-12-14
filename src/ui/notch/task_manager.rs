@@ -246,11 +246,25 @@ impl Notch {
                             .size(px(13.))
                             .text_color(rgb(muted)),
                     )
-                    .on_press(cx.listener(|n, _, _, cx| {
-                        if task_manager::open_task_manager().is_err() {
-                            n.task_manager.message = Some("Couldn’t open Task Manager");
-                            cx.notify();
-                        }
+                    .on_press(cx.listener(|n, _, window, cx| {
+                        n.task_manager.message =
+                            task_manager::open_task_manager(window).err().map(|error| {
+                                eprintln!("Could not open Task Manager: {error}");
+                                use ::windows::Win32::Foundation::{
+                                    ERROR_ACCESS_DENIED, ERROR_ACCESS_DISABLED_BY_POLICY,
+                                    ERROR_CANCELLED,
+                                };
+                                if error.code() == ERROR_CANCELLED.to_hresult() {
+                                    "Launch canceled"
+                                } else if error.code() == ERROR_ACCESS_DENIED.to_hresult()
+                                    || error.code() == ERROR_ACCESS_DISABLED_BY_POLICY.to_hresult()
+                                {
+                                    "Task Manager blocked by Windows"
+                                } else {
+                                    "Couldn’t open Task Manager"
+                                }
+                            });
+                        cx.notify();
                     })),
             );
         let body = div()

@@ -25,12 +25,52 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-pub fn open_task_manager() -> std::io::Result<()> {
-    let root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| std::io::Error::other("Missing SystemRoot"))?;
-    std::process::Command::new(std::path::PathBuf::from(root).join("System32/taskmgr.exe"))
-        .spawn()?;
-    Ok(())
+pub fn open_task_manager(window: &gpui::Window) -> windows::core::Result<()> {
+    launch_task_manager(super::window::window_hwnd(window).ok().unwrap_or_default())
+}
+
+fn launch_task_manager(owner: HWND) -> windows::core::Result<()> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows::{
+        Win32::{
+            System::SystemInformation::GetSystemDirectoryW,
+            UI::{
+                Shell::{
+                    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+                },
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            },
+        },
+        core::{Error, HSTRING, PCWSTR, w},
+    };
+    let mut path = [0u16; 512];
+    let len = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
+    if len == 0 {
+        return Err(Error::from_win32());
+    }
+    if len >= path.len() {
+        return Err(windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.into());
+    }
+    let directory = PathBuf::from(OsString::from_wide(&path[..len]));
+    let path = HSTRING::from(directory.join("Taskmgr.exe").as_path());
+    // Let the Windows shell handle Task Manager's launch requirements,
+    // including any elevation prompt, with the notch as its owner.
+    let mut launch = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        hwnd: owner,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(path.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut launch) }
+}
+
+#[test]
+#[ignore = "opens Windows Task Manager on the interactive desktop"]
+fn launch_windows_task_manager() {
+    launch_task_manager(HWND::default()).unwrap();
 }
 
 fn filetime(f: FILETIME) -> u64 {
