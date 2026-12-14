@@ -22,7 +22,7 @@ use ::windows::Win32::{
         Input::KeyboardAndMouse::{VK_VOLUME_DOWN, VK_VOLUME_UP},
         WindowsAndMessaging::{
             CallNextHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, SetWindowsHookExW,
-            UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+            UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
         },
     },
 };
@@ -99,8 +99,15 @@ pub struct VolumeKeyWatch(HHOOK);
 impl VolumeKeyWatch {
     pub fn start() -> ::windows::core::Result<Self> {
         let module = unsafe { GetModuleHandleW(None) }?;
-        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_volume_key), Some(module.into()), 0) }
-            .map(Self)
+        unsafe {
+            SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(on_keyboard_event),
+                Some(module.into()),
+                0,
+            )
+        }
+        .map(Self)
     }
 
     pub fn take_presses(&self) -> VolumeKeyPresses {
@@ -119,7 +126,11 @@ impl Drop for VolumeKeyWatch {
     }
 }
 
-unsafe extern "system" fn on_volume_key(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
+unsafe extern "system" fn on_keyboard_event(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && matches!(message.0 as u32, WM_KEYUP | WM_SYSKEYUP) {
+        let key = unsafe { &*(data.0 as *const KBDLLHOOKSTRUCT) };
+        super::hotkeys::note_modifier_release(key.vkCode);
+    }
     if code == HC_ACTION as i32 && matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
         let key = unsafe { &*(data.0 as *const KBDLLHOOKSTRUCT) };
         let flag = match key.vkCode {

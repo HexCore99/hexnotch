@@ -3,7 +3,6 @@
 - [] ADD notification Grouping
 - [] clicking over word should select the whole word and can be perform deletion,copy,cut in the Search's input section.
 - remove 285px
-- [] i have set ALT + RIGHT arrow to change the page, every time i have to re press ALT+RIGHT ARROW to change page, if i kept pressed ALT and then press again in the RIGHT ARROW it dont work
 - [] add functionality for hide WHEN FullScreen
 - [] add blinking icon at the left when no pomodoro icon is there
 - [] Some files didn’t shown up to the search bar
