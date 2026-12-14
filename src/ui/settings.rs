@@ -91,6 +91,7 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn open(
+        notch: WeakEntity<super::notch::Notch>,
         appearance: Entity<AppearanceSettings>,
         updates: Entity<Updates>,
         hotkeys: std::rc::Rc<crate::windows::hotkeys::Hotkeys>,
@@ -109,7 +110,7 @@ impl SettingsView {
             WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, dimensions, cx)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("wi-notch Settings".into()),
+                    title: Some("Winoch".into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),
@@ -137,7 +138,7 @@ impl SettingsView {
                     notifications_page: cx.new(|_| NotificationsPage::new(appearance.clone())),
                     clipboard_page: cx.new(|_| clipboard::ClipboardPage::new(appearance.clone())),
                     prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
-                    search_page: cx.new(|_| search::SearchPage::new(appearance.clone())),
+                    search_page: cx.new(|_| search::SearchPage::new(appearance.clone(), notch)),
                     pomodoro_page: cx.new(|cx| PomodoroPage::new(appearance, cx)),
                     update_page: cx.new(|cx| UpdatePage::new(updates, cx)),
                 })

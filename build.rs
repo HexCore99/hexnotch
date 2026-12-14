@@ -1,6 +1,17 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=assets/icons/wi-notch.ico");
+        winresource::WindowsResource::new()
+            .set_icon("assets/icons/wi-notch.ico")
+            .set("FileDescription", "Winoch")
+            .set("ProductName", "Winoch")
+            .set("OriginalFilename", "wi-notch.exe")
+            .compile_for("wi-notch")
+            .expect("Could not embed Windows app icon and version information");
+    }
+
     const PORTABLE_RELEASE: &str = "WI_NOTCH_PORTABLE_RELEASE";
     println!("cargo:rerun-if-env-changed={PORTABLE_RELEASE}");
     println!("cargo:rustc-check-cfg=cfg(wi_notch_portable_release)");

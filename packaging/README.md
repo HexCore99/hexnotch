@@ -1,6 +1,6 @@
 # Test Windows notifications in wi-notch
 
-Use an x64 Windows PC with Developer Mode enabled for the first registration. From the repository root, run `cargo run --locked`. Cargo builds the app, updates the executable in `%LOCALAPPDATA%\wi-notch\development-package`, and launches it with the same Windows identity as **wi-notch (Development)** in Start. The registered folder survives `cargo clean`.
+Use an x64 Windows PC with Developer Mode enabled for the first registration. From the repository root, run `cargo run --locked`. Cargo builds the app, updates the executable in `%LOCALAPPDATA%\wi-notch\development-package`, and launches it with the same Windows identity as **Winoch** in Start. The registered folder survives `cargo clean`.
 
 Click the bell, choose **Enable Windows notifications** if prompted, and allow access. Windows remembers the permission for later runs. Move the pointer away from the notch and trigger a toast in a Windows app to test it. Check **Settings → Privacy & security → Notifications** to change permission later.
 

@@ -2,7 +2,7 @@ pub mod app_icons;
 pub mod audio;
 pub mod popups;
 pub mod wallpaper;
-mod browser_toast;
+mod toast_activation;
 pub mod clipboard;
 pub mod display;
 pub mod file_drag;

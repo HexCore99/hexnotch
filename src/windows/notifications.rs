@@ -22,7 +22,7 @@ use ::windows::{
 };
 
 use super::{
-    browser_toast, notification_history, streams::read_image_stream, window::focus_app_window,
+    notification_history, streams::read_image_stream, toast_activation, window::focus_app_window,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,12 +67,9 @@ pub async fn open_notification(
 
     let browser_id = browser_start_app_id(&app_id);
     let key = toast.key;
-    if (browser_id.is_some() || browser_toast::is_edge(&app_id))
-        && let Ok(listener) = Listener::connect()
+    if let Ok(listener) = Listener::connect()
         && listener.access() == Access::Allowed
-        && executor
-            .spawn(async move { browser_toast::activate(&toast).is_some() })
-            .await
+        && toast_activation::activate(toast, executor).await
     {
         // Forwarding the click directly skips Notification Center's dismissal.
         if let Err(error) = listener.dismiss(key) {

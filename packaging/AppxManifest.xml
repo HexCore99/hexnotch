@@ -6,9 +6,9 @@
     xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
     xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
     IgnorableNamespaces="uap uap3 desktop rescap">
-  <Identity Name="HexCore99.WiNotch.Dev" Publisher="CN=wi-notch Development" Version="0.1.0.4" ProcessorArchitecture="x64" />
+  <Identity Name="HexCore99.WiNotch.Dev" Publisher="CN=wi-notch Development" Version="0.1.0.5" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>wi-notch (Development)</DisplayName>
+    <DisplayName>Winoch</DisplayName>
     <PublisherDisplayName>wi-notch</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -20,11 +20,11 @@
   </Resources>
   <Applications>
     <Application Id="WiNotch" Executable="wi-notch.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="wi-notch (Development)" Description="A Windows desktop notch"
+      <uap:VisualElements DisplayName="Winoch" Description="A Windows desktop notch"
           Square150x150Logo="Assets\Logo150.png" Square44x44Logo="Assets\Logo44.png" BackgroundColor="transparent" />
       <Extensions>
         <desktop:Extension Category="windows.startupTask" Executable="wi-notch.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="WiNotchStartup" Enabled="true" DisplayName="wi-notch (Development)" />
+          <desktop:StartupTask TaskId="WiNotchStartup" Enabled="true" DisplayName="Winoch" />
         </desktop:Extension>
       </Extensions>
     </Application>

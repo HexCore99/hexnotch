@@ -78,7 +78,7 @@ Preview incoming notifications, open their source apps, and dismiss individual n
 
 Open the bell, select **Enable Windows notifications** if prompted, and approve the Windows permission request. You can manage access in **Windows Settings → Privacy & security → Notifications**.
 
-wi-notch keeps notification text in memory. For supported browsers, it reads Windows notification history to open individual notifications.
+wi-notch keeps notification text in memory. When you click an alert, wi-notch looks up its original action in Windows notification history. Desktop apps, packaged Windows apps, and browsers can open a specific message or page through their registered notification handler or a deep link. Windows may ask for confirmation before opening a custom link. If the action or handler is unavailable, wi-notch opens the source app.
 
 In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, brightness, Bluetooth connection and notification popups independently. Brightness depends on Windows reporting the change. Turning off notification popups keeps notification history and sound preferences intact.
 
@@ -144,7 +144,7 @@ cargo build --release --locked
 .\target\release\wi-notch.exe
 ```
 
-For development with Windows notification access, enable Windows Developer Mode, close any running instance, and run `cargo run --locked`. Cargo registers and opens **wi-notch (Development)**. [Development packaging guide](packaging/README.md)
+For development with Windows notification access, enable Windows Developer Mode, close any running instance, and run `cargo run --locked`. Cargo registers and opens **Winoch**. [Development packaging guide](packaging/README.md)
 
 If Windows reports a missing `VCRUNTIME140.dll`, install the x64 Microsoft Visual C++ Redistributable. [Microsoft runtime downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist#latest-supported-redistributable-version)
 

@@ -10,6 +10,22 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+const FILTERS: [(&str, Kind); 4] = [
+    ("All", Kind::All),
+    ("Apps", Kind::App),
+    ("Files", Kind::File),
+    ("Folders", Kind::Folder),
+];
+
+fn next_filter(current: Kind, reverse: bool) -> Kind {
+    let index = FILTERS
+        .iter()
+        .position(|&(_, kind)| kind == current)
+        .unwrap();
+    let step = if reverse { FILTERS.len() - 1 } else { 1 };
+    FILTERS[(index + step) % FILTERS.len()].1
+}
+
 const TILE_GAP: f32 = 6.;
 fn favorite_columns(body_width: f32) -> usize {
     ((body_width + TILE_GAP) / 70.).floor().max(1.) as usize
@@ -73,12 +89,13 @@ fn remember_app(paths: &mut Vec<PathBuf>, path: PathBuf) {
 pub(super) struct Search {
     view: View,
     recent_count: usize,
-    pub(super) focus_pending: bool,
     pub(super) input: Entity<TextInput>,
     kind: Kind,
     menu: Option<(Hit, f32)>,
     locations: Vec<PathBuf>,
     generation: u64,
+    scan_id: u64,
+    rescan: Option<async_channel::Sender<bool>>,
     live: Option<(crossbeam_channel::Sender<Request>, Task<()>)>,
     icons: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     hits: Vec<Hit>,
@@ -106,13 +123,14 @@ impl Search {
         .detach();
         Self {
             input,
-            focus_pending: false,
             view: View::Both,
             recent_count: 0,
             kind: Kind::All,
             menu: None,
             locations: vec![],
             generation: 0,
+            scan_id: 0,
+            rescan: None,
             live: None,
             icons: HashMap::new(),
             hits: vec![],
@@ -126,6 +144,19 @@ impl Search {
 }
 
 impl Notch {
+    pub(in crate::ui) fn rescan_search(
+        &mut self,
+        done: async_channel::Sender<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_search(cx);
+        if self.search.live.is_some() && !self.search.locations.is_empty() {
+            self.search.scan_id += 1;
+            self.search.rescan = Some(done);
+            self.run_search(cx);
+        }
+    }
+
     pub(super) fn sync_search(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.search;
         if self.mode != super::Mode::Expanded(Some(Page::Search)) || self.calendar.is_some() {
@@ -145,6 +176,7 @@ impl Notch {
         if state.live.is_some() && state.locations == *roots {
             return;
         }
+        state.rescan = None;
         state.locations = roots.clone();
         if state.live.is_none() {
             let (send, requests) = crossbeam_channel::unbounded();
@@ -164,6 +196,11 @@ impl Notch {
                             return;
                         }
                         let s = &mut n.search;
+                        if let Some(skipped) = result.scan_finished
+                            && let Some(done) = s.rescan.take()
+                        {
+                            let _ = done.try_send(skipped);
+                        }
                         let previous = s.hits.get(s.selected).filter(|_| s.navigated);
                         s.selected = previous
                             .and_then(|old| result.hits.iter().position(|r| r == old))
@@ -250,6 +287,7 @@ impl Notch {
         s.busy = false;
         s.message = None;
         let request = Request {
+            scan_id: s.scan_id,
             id: s.generation,
             query: if s.view == View::Results {
                 s.input.read(cx).value().trim().to_lowercase()
@@ -269,7 +307,9 @@ impl Notch {
                 vec![]
             },
         };
-        let _ = send.try_send(request);
+        if send.try_send(request).is_err() {
+            s.rescan = None;
+        }
         cx.notify();
     }
 
@@ -572,35 +612,27 @@ impl Notch {
             .items_center()
             .gap(px(4.))
             .text_size(px(11.))
-            .children(
-                [
-                    ("All", Kind::All),
-                    ("Apps", Kind::App),
-                    ("Files", Kind::File),
-                    ("Folders", Kind::Folder),
-                ]
-                .map(|(label, kind)| {
-                    div()
-                        .id(label)
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .text_color(rgb(muted))
-                        .when(s.kind == kind, |d| {
-                            d.bg(rgb(0x143c40)).text_color(rgb(0x69e5df))
-                        })
-                        .hover(|d| d.bg(rgba(0xffffff24)))
-                        .child(label)
-                        .on_press(cx.listener(move |n, _, _, cx| {
-                            if n.search.kind == kind {
-                                return;
-                            }
-                            n.search.kind = kind;
-                            n.run_search(cx);
-                        }))
-                }),
-            )
+            .children(FILTERS.map(|(label, kind)| {
+                div()
+                    .id(label)
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_color(rgb(muted))
+                    .when(s.kind == kind, |d| {
+                        d.bg(rgb(0x143c40)).text_color(rgb(0x69e5df))
+                    })
+                    .hover(|d| d.bg(rgba(0xffffff24)))
+                    .child(label)
+                    .on_press(cx.listener(move |n, _, _, cx| {
+                        if n.search.kind == kind {
+                            return;
+                        }
+                        n.search.kind = kind;
+                        n.run_search(cx);
+                    }))
+            }))
             .child(div().flex_1())
             .child(tab("Recent", "clock.svg", View::Recent))
             .child(div().text_color(rgb(muted)).child("|"))
@@ -770,6 +802,20 @@ impl Notch {
             .py(px(8.))
             .relative()
             .capture_key_down(cx.listener(move |n, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "tab"
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                    && n.mode == super::Mode::Expanded(Some(Page::Search))
+                    && n.calendar.is_none()
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    n.search.kind = next_filter(n.search.kind, key.modifiers.shift);
+                    n.run_search(cx);
+                    return;
+                }
                 if grid
                     && matches!(event.keystroke.key.as_str(), "left" | "right")
                     && n.search.menu.is_none()
@@ -819,7 +865,17 @@ impl Notch {
 
 #[cfg(test)]
 mod tests {
-    use super::{PathBuf, View, remember_app};
+    use super::{Kind, PathBuf, View, next_filter, remember_app};
+
+    #[test]
+    fn tab_cycles_search_filters_in_both_directions() {
+        let mut current = Kind::All;
+        for next in [Kind::App, Kind::File, Kind::Folder, Kind::All] {
+            assert_eq!(next_filter(current, false), next);
+            assert_eq!(next_filter(next, true), current);
+            current = next;
+        }
+    }
     #[test]
     fn split_grid_keeps_empty_cells_and_keyboard_order() {
         assert_eq!(

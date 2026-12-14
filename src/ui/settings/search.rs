@@ -2,27 +2,59 @@ use super::{
     AppearanceSettings, CONTROL_BACKGROUND, CONTROL_HOVER, MUTED_TEXT, save_error, setting_group,
     setting_row, setting_switch, update_settings,
 };
-use crate::ui::button::PressFeedback;
+use crate::appearance::NotchPage;
+use crate::ui::{button::PressFeedback, notch::Notch};
 use crate::windows::search::{defaults, drives};
 use gpui::{prelude::*, *};
 use std::path::PathBuf;
 
 pub(super) struct SearchPage {
     settings: Entity<AppearanceSettings>,
+    notch: WeakEntity<Notch>,
+    scan: Option<Task<()>>,
+    status: Option<&'static str>,
     save_failed: bool,
     picker_failed: bool,
 }
 
 impl SearchPage {
-    pub(super) fn new(settings: Entity<AppearanceSettings>) -> Self {
+    pub(super) fn new(settings: Entity<AppearanceSettings>, notch: WeakEntity<Notch>) -> Self {
         Self {
             settings,
+            notch,
+            scan: None,
+            status: None,
             save_failed: false,
             picker_failed: false,
         }
     }
 
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        if self.scan.is_some() {
+            return;
+        }
+        let (done, result) = async_channel::bounded(1);
+        let _ = self
+            .notch
+            .update(cx, |notch, cx| notch.rescan_search(done, cx));
+        self.status = None;
+        self.scan = Some(cx.spawn(async move |this, cx| {
+            let message = match result.recv().await {
+                Ok(false) => "Re-scan complete.",
+                Ok(true) => "Re-scan finished. Some locations or items were unavailable.",
+                Err(_) => "Re-scan stopped. Please try again.",
+            };
+            let _ = this.update(cx, |page, cx| {
+                page.scan = None;
+                page.status = Some(message);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn change(&mut self, change: impl FnOnce(&mut Vec<PathBuf>), cx: &mut Context<Self>) {
+        self.status = None;
         self.save_failed =
             update_settings(&self.settings, |s| change(&mut s.search_locations), cx).is_err();
         self.picker_failed = false;
@@ -76,6 +108,14 @@ fn button(label: &'static str) -> Stateful<Div> {
 impl Render for SearchPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let roots = &self.settings.read(cx).search_locations;
+        let enabled = self.settings.read(cx).page_visible(NotchPage::Search);
+        let rescan = if self.scan.is_some() {
+            button("Re-scanning…").cursor_default()
+        } else if roots.is_empty() || !enabled {
+            button("Re-scan").cursor_default().opacity(0.45)
+        } else {
+            button("Re-scan").on_press(cx.listener(|page, _, _, cx| page.rescan(cx)))
+        };
         let drives = drives();
         let locations = roots
             .iter()
@@ -122,8 +162,11 @@ impl Render for SearchPage {
                 .child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Choose folders or entire drives. Search includes files and subfolders inside them. Installed apps are always searchable."))
                 .child(div().flex().gap(px(6.)).items_center()
                     .child(button("Add folders").on_press(cx.listener(|p,_,_,cx|p.pick(cx))))
+                    .child(rescan)
                     .child(div().flex_1())
                     .child(button("Restore defaults").on_press(cx.listener(|p,_,_,cx|p.change(|v|*v=defaults(),cx)))))
+                .when_some(self.status, |d, text| d.child(div().text_size(px(12.)).child(text)))
+                .when(!enabled, |d| d.child("Enable the Search page to re-scan locations."))
                 .when(self.save_failed,|d|d.child(save_error()))
                 .when(self.picker_failed,|d|d.child("Couldn’t open the picker."))
                 .when(roots.is_empty(),|d|d.child("Only apps are searchable."))

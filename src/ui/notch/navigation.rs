@@ -56,7 +56,7 @@ impl Notch {
 
     pub(super) fn switch_page(&mut self, direction: PageDirection, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Expanded(_) | Mode::Notifications) {
-            self.set_mode(Mode::Expanded(self.page), cx);
+            self.set_mode(self.hover_mode(), cx);
         }
         let current = self.active_destination();
         let next = neighbor(self.appearance.read(cx), current, direction);
@@ -64,9 +64,9 @@ impl Notch {
             if self.page_switch.is_some() {
                 return;
             }
-            self.page = Some(page);
+            self.selection.select_page(page);
             self.page_switch = Some((std::time::Instant::now(), previous));
-            self.set_mode(Mode::Expanded(self.page), cx);
+            self.set_mode(Mode::Expanded(Some(page)), cx);
         } else {
             self.select_destination(next, cx);
         }
@@ -132,7 +132,7 @@ impl Notch {
         self.page_switch = None;
         match dest {
             Destination::Page(page) => {
-                self.page = Some(page);
+                self.selection.select_page(page);
                 if self.mode == Mode::Expanded(Some(page)) && self.calendar.is_some() {
                     self.toggle_calendar(cx);
                 } else {

@@ -141,7 +141,7 @@ impl Notch {
                 if self.shelf.incoming.is_none() {
                     self.shelf.incoming = Some(ClosingPanel {
                         mode: self.mode,
-                        calendar: self.calendar,
+                        calendar: self.calendar.or(self.selection.suspended_calendar),
                     });
                     self.page_switch = None;
                     self.set_mode(Mode::Expanded(Some(Page::FileShelf)), cx);
@@ -243,18 +243,18 @@ impl Notch {
     pub(super) fn finish_shelf_intake(&mut self, accepted: bool, cx: &mut Context<Self>) {
         let previous = self.shelf.incoming.take();
         if accepted {
-            self.page = Some(Page::FileShelf);
+            self.selection.select_page(Page::FileShelf);
             self.set_mode(self.hover_mode(), cx);
         } else if let Some(previous) = previous {
-            let mode = match previous.mode {
-                Mode::Expanded(_) => self.hover_mode(),
-                Mode::Preview(_) => self.hover_mode(),
-                mode => mode,
-            };
+            // A cancelled drag only borrowed the shelf. Restore the panel even
+            // when the pointer left the notch before the drag ended.
+            let mode = self.hover_mode();
             self.set_mode(mode, cx);
-            if matches!(mode, Mode::Expanded(_)) {
+            if matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
                 self.closing_panel = None;
                 self.calendar = previous.calendar;
+            } else {
+                self.selection.suspended_calendar = previous.calendar;
             }
         } else {
             return;

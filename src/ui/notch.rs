@@ -69,6 +69,48 @@ enum Mode {
     Preview(ToastKey),
 }
 
+// Keep the selected panel independent of the temporary compact and preview modes.
+#[derive(Default)]
+struct PanelSelection {
+    page: Option<Page>,
+    notifications: bool,
+    suspended_calendar: Option<Calendar>,
+}
+
+impl PanelSelection {
+    fn select_page(&mut self, page: Page) {
+        self.page = Some(page);
+        self.notifications = false;
+        self.suspended_calendar = None;
+    }
+
+    fn transition_calendar(
+        &mut self,
+        from: Mode,
+        to: Mode,
+        calendar: Option<Calendar>,
+    ) -> Option<Calendar> {
+        let expanded = |mode| matches!(mode, Mode::Expanded(_) | Mode::Notifications);
+        match (expanded(from), expanded(to)) {
+            (true, false) => {
+                self.suspended_calendar = calendar;
+                None
+            }
+            (false, true) => self.suspended_calendar.take(),
+            _ => None,
+        }
+    }
+
+    fn hover_mode(&self, hovered: bool, always_minimal: bool) -> Mode {
+        match (hovered, self.notifications, always_minimal) {
+            (true, true, _) => Mode::Notifications,
+            (true, false, _) => Mode::Expanded(self.page),
+            (false, _, true) => Mode::Collapsed,
+            (false, _, false) => Mode::Compact,
+        }
+    }
+}
+
 fn shortcut_page(key: Shortcut) -> Option<Page> {
     match key {
         Shortcut::Search => Some(Page::Search),
@@ -121,7 +163,7 @@ pub struct Notch {
     always_minimal: bool,
     idle_since: Option<Instant>,
     mode: Mode,
-    page: Option<Page>,
+    selection: PanelSelection,
     target_size: (f32, f32),
     animation: Option<SizeAnimation>,
     closing_panel: Option<ClosingPanel>,
@@ -206,6 +248,7 @@ impl Notch {
                 this.reactive_wave = ReactiveWave::default();
             }
             let page = this
+                .selection
                 .page
                 .filter(|page| settings.page_visible(*page))
                 .or_else(|| settings.visible_pages().next());
@@ -215,8 +258,8 @@ impl Notch {
             {
                 this.page_switch = None;
             }
-            if this.page != page {
-                this.page = page;
+            if this.selection.page != page {
+                this.selection.page = page;
                 this.page_switch = None;
                 if matches!(this.mode, Mode::Expanded(_)) {
                     this.set_mode(Mode::Expanded(page), cx);
@@ -529,7 +572,10 @@ impl Notch {
             always_minimal,
             idle_since: None,
             mode,
-            page,
+            selection: PanelSelection {
+                page,
+                ..Default::default()
+            },
             target_size: (width, height),
             animation: None,
             closing_panel: None,
@@ -639,7 +685,7 @@ impl Notch {
             if !self.appearance.read(cx).page_visible(page) {
                 return;
             }
-            self.page = Some(page);
+            self.selection.select_page(page);
         }
         self.update_banner_until = None;
         self.clipboard.dismissed = false;
@@ -654,8 +700,8 @@ impl Notch {
             Shortcut::Previous => self.switch_page(PageDirection::Left, cx),
             _ => {
                 self.calendar = None;
-                self.set_mode(Mode::Expanded(self.page), cx);
-                if key == Shortcut::Calendar {
+                self.set_mode(self.hover_mode(), cx);
+                if key == Shortcut::Calendar && self.calendar.is_none() {
                     self.toggle_calendar(cx);
                 }
             }
@@ -665,7 +711,6 @@ impl Notch {
             self.hotkeys.remember_focus();
             window.activate_window();
         }
-        self.search.focus_pending = key == Shortcut::Search;
         match key {
             Shortcut::Search => self
                 .search
@@ -720,13 +765,7 @@ impl Notch {
     }
 
     fn hover_mode(&self) -> Mode {
-        if self.hovered {
-            Mode::Expanded(self.page)
-        } else if self.always_minimal {
-            Mode::Collapsed
-        } else {
-            Mode::Compact
-        }
+        self.selection.hover_mode(self.hovered, self.always_minimal)
     }
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
@@ -762,21 +801,23 @@ impl Notch {
             }
             _ => None,
         };
-        if mode != Mode::Expanded(Some(Page::Search)) {
-            self.search.focus_pending = false;
+        self.calendar = self
+            .selection
+            .transition_calendar(self.mode, mode, self.calendar);
+        if mode == Mode::Notifications && self.calendar.is_none() {
+            self.notifications.mark_read();
         }
         self.mode = mode;
         if !matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
             self.keyboard_open = false;
             self.hotkeys.restore_focus();
         }
-        if mode == Mode::Expanded(Some(Page::Clipboard)) {
+        if mode == Mode::Expanded(Some(Page::Clipboard)) && self.calendar.is_none() {
             self.clipboard_opened(cx);
         }
         if mode != Mode::Compact {
             self.reactive_wave = ReactiveWave::default();
         }
-        self.calendar = None;
         self.sync_prayer_refresh(cx);
         if mode != Mode::Expanded(Some(Page::Pomodoro)) {
             self.close_pomodoro_menu(cx);
@@ -970,6 +1011,7 @@ impl Notch {
     }
 
     fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
+        self.selection.notifications = self.mode != Mode::Notifications;
         if self.mode == Mode::Notifications {
             self.set_mode(self.hover_mode(), cx);
         } else {
@@ -1440,6 +1482,7 @@ impl Notch {
         }
 
         self.settings_window = match SettingsView::open(
+            cx.weak_entity(),
             self.appearance.clone(),
             self.updates.clone(),
             self.hotkeys.clone(),
@@ -1517,7 +1560,77 @@ impl Render for Notch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, Page, Shortcut, shortcut_page};
+    use super::{Calendar, Mode, Page, PanelSelection, Shortcut, shortcut_page};
+
+    #[test]
+    fn every_page_and_its_calendar_survive_repeated_hover_cycles() {
+        for minimal in [false, true] {
+            let mut selection = PanelSelection::default();
+            for page in Page::DEFAULT_ORDER {
+                selection.select_page(page);
+                let expected = Mode::Expanded(Some(page));
+                for with_calendar in [false, true] {
+                    let mut calendar = with_calendar.then(Calendar::default);
+                    for _ in 0..3 {
+                        let open = selection.hover_mode(true, minimal);
+                        assert!(open == expected, "{page:?}");
+                        let closed = selection.hover_mode(false, minimal);
+                        assert!(matches!(closed, Mode::Compact | Mode::Collapsed));
+                        assert!(selection.transition_calendar(open, closed, calendar).is_none());
+                        let reopened = selection.hover_mode(true, minimal);
+                        assert!(reopened == expected, "{page:?}");
+                        calendar = selection.transition_calendar(closed, reopened, None);
+                        assert_eq!(calendar.is_some(), with_calendar, "{page:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn calendar_over_notifications_survives_collapse_until_dismissed() {
+        for minimal in [false, true] {
+            let mut selection = PanelSelection {
+                notifications: true,
+                ..Default::default()
+            };
+            let open = selection.hover_mode(true, minimal);
+            let closed = selection.hover_mode(false, minimal);
+            let calendar = Some(Calendar::default());
+            assert!(selection.transition_calendar(open, closed, calendar).is_none());
+            assert!(selection.transition_calendar(closed, open, None).is_some());
+
+            // Closing Calendar explicitly reveals Notifications on the next hover.
+            selection.transition_calendar(open, closed, None);
+            assert!(selection.transition_calendar(closed, open, None).is_none());
+            assert!(open == Mode::Notifications);
+
+            selection.transition_calendar(open, closed, calendar);
+            selection.select_page(Page::Search);
+            let search = selection.hover_mode(true, minimal);
+            assert!(selection.transition_calendar(closed, search, None).is_none());
+        }
+    }
+
+    #[test]
+    fn notifications_survive_hover_collapse_until_another_page_is_selected() {
+        let mut selection = PanelSelection {
+            page: Some(Page::Music),
+            notifications: true,
+            ..Default::default()
+        };
+        for minimal in [false, true] {
+            let resting = if minimal {
+                Mode::Collapsed
+            } else {
+                Mode::Compact
+            };
+            assert!(selection.hover_mode(false, minimal) == resting);
+            assert!(selection.hover_mode(true, minimal) == Mode::Notifications);
+        }
+        selection.select_page(Page::Search);
+        assert!(selection.hover_mode(true, false) == Mode::Expanded(Some(Page::Search)));
+    }
 
     #[test]
     fn direct_shortcuts_close_their_view_and_switch_from_other_views() {
@@ -1909,10 +2022,15 @@ impl Notch {
         };
         let content_opacity = player_opacity * page_opacity;
         let page_body_visible = shown_calendar.is_none() && content_opacity > 0.0;
-        // The shortcut can arrive before the input is mounted during expansion.
-        if self.search.focus_pending && visible_page == Some(Page::Search) && page_body_visible {
-            self.search.focus_pending = false;
-            self.search.input.update(cx, |input, cx| input.focus_field(window, cx));
+        // Route keys to Search regardless of how the page was opened.
+        if self.mode == Mode::Expanded(Some(Page::Search))
+            && self.calendar.is_none()
+            && visible_page == Some(Page::Search)
+            && page_body_visible
+        {
+            self.search
+                .input
+                .update(cx, |input, cx| input.focus_field(window, cx));
         }
 
         let radius = px((layout.closed_corners as f32 * (1. - expansion)

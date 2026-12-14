@@ -39,7 +39,7 @@ pub fn drives() -> Vec<PathBuf> {
         .collect()
 }
 
-fn shell_string(ptr: PWSTR) -> Option<String> {
+pub(super) fn shell_string(ptr: PWSTR) -> Option<String> {
     unsafe {
         let text = ptr.to_string().ok();
         CoTaskMemFree(Some(ptr.0.cast()));
@@ -54,7 +54,7 @@ pub fn defaults() -> Vec<PathBuf> {
         .collect()
 }
 
-fn known_folder(id: GUID) -> Option<PathBuf> {
+pub(super) fn known_folder(id: GUID) -> Option<PathBuf> {
     let path = unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DONT_VERIFY, None) }.ok()?;
     shell_string(path).map(PathBuf::from)
 }
@@ -208,6 +208,8 @@ fn internet_shortcut_icon(path: &Path) -> Option<(String, (PathBuf, i32))> {
 }
 
 pub struct Request {
+    // Keep this on every query so coalescing keystrokes cannot lose a re-scan.
+    pub scan_id: u64,
     pub id: u64,
     pub query: String,
     pub kind: Kind,
@@ -217,6 +219,7 @@ pub struct Request {
 }
 
 pub struct Results {
+    pub scan_finished: Option<bool>, // Some(skipped) once the full index is ready
     pub recent_count: usize,
     pub id: u64,
     pub hits: Vec<Hit>,
@@ -347,6 +350,7 @@ impl Request {
                 Ok(true) => {}
                 Err(_) => {
                     return Some(Results {
+                        scan_finished: (!index.building).then_some(index.skipped),
                         recent_count: 0,
                         id: self.id,
                         hits: best.into_values().collect(),
@@ -358,6 +362,7 @@ impl Request {
         }
         if !self.query.is_empty() {
             return Some(Results {
+                scan_finished: (!index.building).then_some(index.skipped),
                 recent_count: 0,
                 id: self.id,
                 hits: best.into_values().collect(),
@@ -395,6 +400,7 @@ impl Request {
             }
         }
         Some(Results {
+            scan_finished: (!index.building).then_some(index.skipped),
             recent_count,
             id: self.id,
             hits,
@@ -639,7 +645,10 @@ pub fn worker(
         };
         match input {
             Input::Query(req) => {
-                if current.as_ref().is_none_or(|old| old.roots != req.roots) {
+                if current
+                    .as_ref()
+                    .is_none_or(|old| old.scan_id != req.scan_id || old.roots != req.roots)
+                {
                     // Dropping the receivers and shutdown handle retires the old scan
                     // and prevents late results from a removed location getting in.
                     index = Index::default();
@@ -662,7 +671,7 @@ pub fn worker(
             }
             Input::Refresh => {}
             Input::Change(update) => {
-                let ready = matches!(update, Some(Update::Ready));
+                let ready = matches!(update, Some(Update::Ready) | None);
                 if let Some(update) = update {
                     index.apply(update);
                     if !index.building && updates.is_empty() && requests.is_empty() {
@@ -670,13 +679,16 @@ pub fn worker(
                     }
                 } else {
                     updates = crossbeam_channel::never();
+                    index.skipped |= index.building;
                     index.building = false;
                 }
-                if current.as_ref().is_none_or(|r| {
-                    r.query.is_empty()
-                        && r.favorites.is_empty()
-                        && !r.recent.iter().any(|path| path.is_absolute())
-                }) {
+                if !ready
+                    && current.as_ref().is_none_or(|r| {
+                        r.query.is_empty()
+                            && r.favorites.is_empty()
+                            && !r.recent.iter().any(|path| path.is_absolute())
+                    })
+                {
                     continue;
                 }
                 dirty = true;
@@ -739,6 +751,7 @@ mod tests {
         }
         index.apply(Update::Ready);
         let mut request = Request {
+            scan_id: 0,
             id: 1,
             query: "aplaguetale".into(),
             kind: Kind::App,
@@ -773,6 +786,45 @@ mod tests {
     }
 
     #[test]
+    fn manual_rescan_rebuilds_unchanged_roots_even_with_an_empty_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (send, results) = async_channel::unbounded();
+        let worker = std::thread::spawn(move || worker(rx, send));
+        for scan_id in 0..=1 {
+            tx.send(Request {
+                scan_id,
+                id: scan_id,
+                roots: vec![dir.path().to_owned()],
+                query: String::new(),
+                kind: Kind::App,
+                recent: vec![],
+                favorites: vec![],
+            })
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut started = false;
+            loop {
+                assert!(Instant::now() < deadline);
+                if let Ok(result) = results.try_recv() {
+                    if result.id != scan_id {
+                        continue;
+                    }
+                    if result.scan_finished.is_some() {
+                        assert!(started, "expected a fresh scan for unchanged locations");
+                        break;
+                    }
+                    started = true;
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        drop(tx);
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn changing_locations_discards_previous_hits() {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -784,6 +836,7 @@ mod tests {
             let file = root.join("needle.txt");
             fs::write(&file, "").unwrap();
             tx.send(Request {
+                scan_id: 0,
                 id,
                 query: "needle".into(),
                 kind: Kind::File,
@@ -825,6 +878,7 @@ mod tests {
         }
         for query in ["sample-1912-98.pdf", "912-", "s"] {
             let req = Request {
+                scan_id: 0,
                 id: 1,
                 query: query.into(),
                 kind: Kind::File,
@@ -848,6 +902,7 @@ mod tests {
             kind: Kind::App,
         });
         let mut request = Request {
+            scan_id: 0,
             id: 1,
             kind: Kind::All,
             query: String::new(),
@@ -887,6 +942,7 @@ mod tests {
             path: "shell:AppsFolder\\Reports".into(),
         }];
         let mut request = Request {
+            scan_id: 0,
             id: 3,
             query: "report".into(),
             kind: Kind::All,
