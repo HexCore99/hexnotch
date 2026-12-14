@@ -165,7 +165,13 @@ impl Notch {
                             .and_then(|old| result.hits.iter().position(|r| r == old))
                             .unwrap_or(0);
                         s.busy = result.busy;
-                        s.message = result.skipped.then_some("Some items unavailable");
+                        s.message = if result.busy && !result.hits.is_empty() {
+                            Some("Indexing… More results may appear")
+                        } else if !result.busy && result.skipped {
+                            Some("Some items unavailable")
+                        } else {
+                            None
+                        };
                         if s.menu
                             .as_ref()
                             .is_some_and(|(hit, _)| !result.hits.contains(hit))
@@ -597,7 +603,7 @@ impl Notch {
             .child(tab("Favorites", "search-star.svg", View::Favorites));
         let empty = if s.busy {
             "Indexing…"
-        } else if s.locations.is_empty() && s.kind != Kind::App {
+        } else if s.locations.is_empty() && matches!(s.kind, Kind::File | Kind::Folder) {
             "Add search locations in Settings"
         } else {
             "No matches"

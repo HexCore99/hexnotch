@@ -4,6 +4,14 @@
 - [] Spotify music dont catch
 - [] App update issue
 - [] clicking over word should select the whole word and can be perform deletion,copy,cut in the Search's input section.
+- remove 285px
+- [] task manager dont open.
+- [] i have set ALT + RIGHT arrow to change the page, every time i have to re press ALT+RIGHT ARROW to change page, if i kept pressed ALT it dont work
+- [] shortcut key should be toggleable
+- [] add functionality for hide WHEN FullScreen
+- [] add blinking icon at the left when no pomodoro icon is there
+- [] Some files didn’t shown up to the search bar
+- [] if i click the notification from the windows notification manager, it directly take me to the app and open that particular notification section. for example if i click a notification of "Spark Deskstop" , it directly opens that mail's inbox. but when i click from the notch. it just opens the "Spark Desktop" app
 
 # Done
 

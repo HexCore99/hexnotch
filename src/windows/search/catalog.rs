@@ -74,7 +74,8 @@ struct Location {
 
 fn key(path: &Path) -> u64 {
     let mut hash = DefaultHasher::new();
-    path.as_os_str().hash(&mut hash);
+    // Hash path components so equivalent Windows separators share a directory.
+    path.hash(&mut hash);
     hash.finish()
 }
 

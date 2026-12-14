@@ -23,14 +23,14 @@ Click or right-click the wi-notch icon in the Windows system tray to open **Sett
 
 ### Search
 
-Find installed **Apps**, **Files**, or **Folders** by name. **All** combines all three. Click a match to open it, or navigate with the arrow keys and press **Enter**.
+Find **Apps**, **Files**, or **Folders** by name. **Apps** includes installed apps and standalone .exe files in your search locations. Executables also appear under **Files** for file operations. **All** combines all three. Click a match to open it, or navigate with the arrow keys and press **Enter**.
 
 - **Recent** shows up to 12 apps launched through wi-notch, newest first. **Favorites** holds pinned apps, files, and folders. Both groups appear side by side when the search field is empty.
 - Type to see up to 60 ranked results. Toggle either group to revisit it without losing your query. Clear the field to restore both groups. **Ctrl+Backspace** removes the previous word. **Esc** closes a context menu or clears the query.
 - Right-click a result to pin it, copy its path, or inspect its properties. You can also run an app as administrator, create a desktop shortcut, choose how to open a file, or open a folder in a terminal.
 - Choose **Locations** or **Settings → Search** to add folders or whole drives. The defaults are Desktop, Documents, and Downloads. Removing a location leaves the files untouched.
 
-Search indexes names and watches selected locations for changes. You can search during indexing, though results may be incomplete on large drives. Switching pages keeps the index ready. Disabling Search releases it, and enabling Search builds it again.
+Search indexes names and watches selected locations for changes. You can search during indexing, though results may be incomplete on large drives. The scanner rotates between locations and skips links and junctions to avoid loops. If a game library points to another drive, add its target folder in **Settings → Search**. Switching pages keeps the index ready. Disabling Search releases it, and enabling Search builds it again.
 
 ### Clipboard
 

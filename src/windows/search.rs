@@ -286,11 +286,27 @@ impl Index {
 }
 
 impl Request {
+    // Store executable names once as files. All and Apps expose launch actions,
+    // while Files still offers file operations on the same path.
+    fn result_kind(&self, kind: Kind, name: &str) -> Kind {
+        if kind == Kind::File
+            && self.kind != Kind::File
+            && name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        {
+            Kind::App
+        } else {
+            kind
+        }
+    }
+
     fn search(&self, apps: &[Hit], index: &Index, cancelled: impl Fn() -> bool) -> Option<Results> {
-        let files = !self.query.is_empty() && self.kind != Kind::App;
+        let files = !self.query.is_empty();
         let terms = self.query.split_whitespace().collect::<Vec<_>>();
         let mut best = BTreeMap::new();
         let mut include = |kind: Kind, lower: &str, source: Source| {
+            let kind = self.result_kind(kind, lower);
             if self.kind != Kind::All && self.kind != kind {
                 return;
             }
@@ -349,25 +365,30 @@ impl Request {
                 skipped: files && index.skipped,
             });
         }
-        // Resolve recent launches only against installed apps. A pinned app can
-        // appear on both sides; the split is measured after stale entries are skipped.
+        // Resolve disk launches against the current index so removed locations
+        // and deleted games disappear from both parts of the grid.
+        let resolve = |path: &PathBuf| {
+            let mut hit = apps
+                .iter()
+                .chain(&index.roots)
+                .find(|h| &h.path == path)
+                .cloned()
+                .or_else(|| index.dirs.favorite(path))?;
+            hit.kind = self.result_kind(hit.kind, &hit.name);
+            Some(hit)
+        };
         let mut hits = Vec::new();
         if matches!(self.kind, Kind::All | Kind::App) {
             hits.extend(
                 self.recent
                     .iter()
-                    .filter_map(|path| apps.iter().find(|app| &app.path == path).cloned()),
+                    .filter_map(resolve)
+                    .filter(|hit| hit.kind == Kind::App),
             );
         }
         let recent_count = hits.len();
         for path in &self.favorites {
-            let found = apps
-                .iter()
-                .chain(&index.roots)
-                .find(|h| &h.path == path)
-                .cloned()
-                .or_else(|| index.dirs.favorite(path));
-            if let Some(hit) = found
+            if let Some(hit) = resolve(path)
                 && (self.kind == Kind::All || self.kind == hit.kind)
             {
                 hits.push(hit);
@@ -385,16 +406,49 @@ impl Request {
 
 type Updates = crossbeam_channel::Sender<Update>;
 
-fn scan(
-    roots: &[PathBuf],
-    changes: &Updates,
-    mut pending: VecDeque<PathBuf>,
-    recursive: bool,
-) -> bool {
-    // Explicit roots are unique and skipped below other roots. Descend depth
-    // first without retaining a second full set of visited paths.
-    while let Some(dir) = pending.pop_front() {
+// Cloud-backed and compressed directories can be reparse points without
+// redirecting the path. Skip only name surrogates (links and junctions),
+// which can form cycles or lead outside the selected locations.
+fn descend(path: &Path, metadata: &fs::Metadata) -> bool {
+    if !metadata.is_dir() {
+        return false;
+    }
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+        return true;
+    }
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    let mut data = WIN32_FIND_DATAW::default();
+    unsafe {
+        let Ok(handle) = FindFirstFileW(&HSTRING::from(path), &mut data) else {
+            return false;
+        };
+        let _ = FindClose(handle);
+    }
+    data.dwReserved0 & NAME_SURROGATE == 0
+}
+
+fn scan(roots: &[PathBuf], changes: &Updates, pending: VecDeque<PathBuf>, recursive: bool) -> bool {
+    // Visit each selected location, then rotate between top-level branches.
+    // A large Windows or Steam tree cannot monopolize the initial scan.
+    // Inside each branch keep a depth-first stack to limit memory use.
+    let mut branches: VecDeque<Vec<PathBuf>> = VecDeque::new();
+    let mut first = pending.into_iter();
+    loop {
+        let (dir, mut branch) = if let Some(root) = first.next() {
+            (root, None)
+        } else if let Some(mut stack) = branches.pop_front() {
+            let dir = stack.pop().unwrap();
+            (dir, Some(stack))
+        } else {
+            break;
+        };
         let Ok(entries) = fs::read_dir(&dir) else {
+            if let Some(stack) = branch
+                && !stack.is_empty()
+            {
+                branches.push_back(stack);
+            }
             if changes.send(Update::Removed(dir)).is_err() || changes.send(Update::Skipped).is_err()
             {
                 return false;
@@ -414,16 +468,23 @@ fn scan(
             };
             if recursive && m.is_dir() {
                 let child = entry.path();
-                if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-                    && !roots.contains(&child)
-                {
-                    pending.push_front(child);
+                if !roots.contains(&child) && descend(&child, &m) {
+                    if let Some(stack) = branch.as_mut() {
+                        stack.push(child);
+                    } else {
+                        branches.push_back(vec![child]);
+                    }
                 }
             }
             items.add(
                 entry.file_name(),
                 if m.is_dir() { Kind::Folder } else { Kind::File },
             );
+        }
+        if let Some(stack) = branch
+            && !stack.is_empty()
+        {
+            branches.push_back(stack);
         }
         if changes.send(Update::Directory(dir, items)).is_err()
             || (skipped && changes.send(Update::Skipped).is_err())
@@ -525,9 +586,7 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
                 if let Some(parent) = path.parent() {
                     parents.insert(parent.to_owned());
                 }
-                if fs::symlink_metadata(&path).is_ok_and(|m| {
-                    m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
-                }) {
+                if fs::symlink_metadata(&path).is_ok_and(|m| descend(&path, &m)) {
                     added.push_back(path);
                 } else if changes.send(Update::Removed(path)).is_err() {
                     return;
@@ -614,7 +673,9 @@ pub fn worker(
                     index.building = false;
                 }
                 if current.as_ref().is_none_or(|r| {
-                    (r.query.is_empty() && r.favorites.is_empty()) || r.kind == Kind::App
+                    r.query.is_empty()
+                        && r.favorites.is_empty()
+                        && !r.recent.iter().any(|path| path.is_absolute())
                 }) {
                     continue;
                 }
@@ -656,6 +717,57 @@ mod tests {
         assert_eq!(
             icons["steam://rungameid/123"],
             (games.join("game.exe"), -23)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn drive_scan_finds_standalone_games_and_preserves_file_actions() -> std::io::Result<()> {
+        let drive = tempfile::tempdir()?;
+        let game = drive.path().join("Games/A Plague Tale Requiem");
+        fs::create_dir_all(&game)?;
+        let exe = game.join("APlagueTaleRequiem_x64.EXE");
+        fs::write(&exe, [])?;
+        fs::write(game.join("APlagueTaleRequiem_x64.exe.bak"), [])?;
+        fs::create_dir(game.join("APlagueTale.exe"))?;
+        let roots = vec![drive.path().to_owned()];
+        let (tx, rx) = crossbeam_channel::unbounded();
+        assert!(scan(&roots, &tx, roots.clone().into(), true));
+        let mut index = Index::default();
+        for change in rx.try_iter() {
+            index.apply(change);
+        }
+        index.apply(Update::Ready);
+        let mut request = Request {
+            id: 1,
+            query: "aplaguetale".into(),
+            kind: Kind::App,
+            roots,
+            recent: vec![exe.clone()],
+            favorites: vec![exe.clone()],
+        };
+        for (kind, count, exe_kind) in [
+            (Kind::App, 1, Kind::App),
+            (Kind::File, 2, Kind::File),
+            (Kind::All, 3, Kind::App),
+        ] {
+            request.kind = kind;
+            let hits = request.search(&[], &index, || false).unwrap().hits;
+            assert_eq!(hits.len(), count);
+            assert!(hits.iter().any(|h| h.path == exe && h.kind == exe_kind));
+        }
+        request.kind = Kind::App;
+        request.query.clear();
+        let grid = request.search(&[], &index, || false).unwrap();
+        assert_eq!(grid.recent_count, 1);
+        assert_eq!(grid.hits.len(), 2);
+        index.apply(Update::Removed(game));
+        assert!(
+            request
+                .search(&[], &index, || false)
+                .unwrap()
+                .hits
+                .is_empty()
         );
         Ok(())
     }
