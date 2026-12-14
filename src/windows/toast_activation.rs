@@ -1,6 +1,14 @@
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
 use super::{
     notification_history::{EDGE_STABLE_PACKAGE, find_payload, open_history},
-    notifications::{Toast, browser_start_app_id},
+    notifications::{Listener, OpenOutcome, Toast, browser_start_app_id, open_app},
     search::{known_folder, shell_string},
 };
 use ::windows::{
@@ -22,7 +30,7 @@ use ::windows::{
             FOLDERID_CommonPrograms, FOLDERID_Programs, IShellItem2, SHCreateItemFromParsingName,
         },
     },
-    core::{GUID, HSTRING, PCWSTR, w},
+    core::{Error, GUID, HSTRING, Result, w},
 };
 
 // Edge Stable declares this activator for its notification helper.
@@ -33,20 +41,100 @@ pub(super) fn is_edge(app_id: &str) -> bool {
 }
 
 enum Activation {
-    Delivered,
+    Finished(OpenOutcome),
     Protocol {
         link: String,
         target: Option<String>,
+        original: (String, Vec<u8>),
     },
+    AppOnly,
 }
 
-pub(super) async fn activate(toast: Toast, executor: &gpui::BackgroundExecutor) -> bool {
-    match executor.spawn(async move { dispatch(&toast) }).await {
-        Some(Activation::Delivered) => true,
-        Some(Activation::Protocol { link, target }) => launch_protocol(&link, target.as_deref())
-            .await
-            .unwrap_or(false),
-        None => false,
+pub(super) async fn activate(
+    toast: Toast,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<OpenOutcome> {
+    let clicked = toast.clone();
+    let action = resolve_with_timeout(executor, move |claimed| dispatch(&clicked, claimed)).await?;
+    match action {
+        Activation::Finished(outcome) => return Ok(outcome),
+        Activation::Protocol {
+            link,
+            target,
+            original,
+        } => {
+            match launch_protocol(&link, target.as_deref()).await {
+                Some(true) => {
+                    executor
+                        .spawn(async move {
+                            let _ = in_apartment(|| {
+                                dismiss_after_delivery(&toast, &original);
+                                Ok(())
+                            });
+                        })
+                        .await;
+                    return Ok(OpenOutcome::ProtocolAccepted);
+                }
+                // A declined confirmation must not trigger a second launch.
+                Some(false) => return Ok(OpenOutcome::Cancelled),
+                None => {}
+            }
+        }
+        Activation::AppOnly => {}
+    }
+    let app_id = toast.app_id.clone();
+    if executor
+        .spawn(async move { in_apartment(|| current_listener()?.current(&toast)) })
+        .await?
+    {
+        open_app(app_id).await
+    } else {
+        Ok(OpenOutcome::Stale)
+    }
+}
+
+// A registered local server can take over 30 seconds to return class-not-available.
+// Only one side may claim the click. Once Activate starts, never race it with
+// a second launch. The worker releases any late COM object in its own apartment.
+async fn resolve_with_timeout(
+    executor: &gpui::BackgroundExecutor,
+    resolve: impl FnOnce(&AtomicBool) -> Result<Activation> + Send + 'static,
+) -> Result<Activation> {
+    let claimed = Arc::new(AtomicBool::new(false));
+    let worker = claimed.clone();
+    let task = executor.spawn(async move { in_apartment(|| resolve(&worker)) });
+    futures_lite::future::race(task, async {
+        executor.timer(Duration::from_secs(3)).await;
+        if claimed.swap(true, Ordering::AcqRel) {
+            std::future::pending().await
+        } else {
+            Ok(Activation::AppOnly)
+        }
+    })
+    .await
+}
+
+fn in_apartment<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    let result = work();
+    unsafe { CoUninitialize() };
+    result
+}
+
+fn current_listener() -> Result<Listener> {
+    Listener::connect().map_err(|_| Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED))
+}
+
+fn dismiss_after_delivery(toast: &Toast, original: &(String, Vec<u8>)) {
+    if let Ok(listener) = current_listener()
+        && matches!(listener.current(toast), Ok(true))
+        && open_history()
+            .and_then(|db| find_payload(&db, toast))
+            .as_ref()
+            == Some(original)
+        && let Err(error) = listener.dismiss(toast.key)
+    {
+        eprintln!("Couldn't dismiss the activated notification: {error}");
     }
 }
 
@@ -99,27 +187,90 @@ fn protocol_link<'a>(root: roxmltree::Node<'a, '_>) -> Option<&'a str> {
     Some(link)
 }
 
-fn dispatch(toast: &Toast) -> Option<Activation> {
-    let (app_id, payload) = find_payload(&open_history()?, toast)?;
-    let xml = std::str::from_utf8(&payload).ok()?;
+enum BodyAction {
+    Protocol {
+        link: String,
+        target: Option<String>,
+    },
+    Callback {
+        app_id: String,
+        args: String,
+    },
+}
+
+fn body_action(app_id: String, payload: &[u8]) -> Option<BodyAction> {
+    let decoded;
+    let xml = if let Some(bytes) = payload.strip_prefix(&[0xff, 0xfe]) {
+        let (units, remainder) = bytes.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return None;
+        }
+        decoded = char::decode_utf16(units.iter().copied().map(u16::from_le_bytes))
+            .collect::<std::result::Result<String, _>>()
+            .ok()?;
+        decoded.as_str()
+    } else {
+        std::str::from_utf8(payload).ok()?
+    }
+    .trim_end_matches('\0');
     let document = roxmltree::Document::parse(xml).ok()?;
-    if let Some(link) = protocol_link(document.root_element()) {
-        let target = document
-            .root_element()
+    let root = document.root_element();
+    if let Some(link) = protocol_link(root) {
+        let target = root
             .attribute("protocolActivationTargetApplicationPfn")
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        return Some(Activation::Protocol {
+        return Some(BodyAction::Protocol {
             link: link.to_owned(),
             target,
         });
     }
-    let args = launch_arguments(document.root_element(), &app_id)?;
+    let args = launch_arguments(root, &app_id)?.to_owned();
+    Some(BodyAction::Callback { app_id, args })
+}
 
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
-    let result = send_to_app(&app_id, args);
-    unsafe { CoUninitialize() };
-    result.map(|_| Activation::Delivered)
+fn dispatch(toast: &Toast, claimed: &AtomicBool) -> Result<Activation> {
+    let listener = current_listener()?;
+    if !listener.current(toast)? {
+        return Ok(Activation::Finished(OpenOutcome::Stale));
+    }
+    let Some(original) = open_history().and_then(|db| find_payload(&db, toast)) else {
+        return Ok(Activation::AppOnly);
+    };
+    let (app_id, args) = match body_action(original.0.clone(), &original.1) {
+        Some(BodyAction::Protocol { link, target }) => {
+            return Ok(Activation::Protocol {
+                link,
+                target,
+                original,
+            });
+        }
+        Some(BodyAction::Callback { app_id, args }) => (app_id, args),
+        None => return Ok(Activation::AppOnly),
+    };
+    let Some(activator) = app_activator(&app_id, claimed) else {
+        return Ok(Activation::AppOnly);
+    };
+    // Resolving a shortcut or starting a COM server can take time.
+    // A replacement can even have identical visual content.
+    if !listener.current(toast)?
+        || open_history()
+            .and_then(|db| find_payload(&db, toast))
+            .as_ref()
+            != Some(&original)
+        || claimed.swap(true, Ordering::AcqRel)
+    {
+        return Ok(Activation::Finished(OpenOutcome::Stale));
+    }
+    let delivered = unsafe {
+        let _ = CoAllowSetForegroundWindow(&activator, None);
+        activator.Activate(&HSTRING::from(app_id), &HSTRING::from(args), &[])
+    };
+    if delivered.is_err() {
+        return Ok(Activation::AppOnly);
+    }
+    dismiss_after_delivery(toast, &original);
+    Ok(Activation::Finished(OpenOutcome::CallbackAccepted))
 }
 
 fn launch_arguments<'a>(root: roxmltree::Node<'a, '_>, app_id: &str) -> Option<&'a str> {
@@ -143,24 +294,33 @@ fn launch_arguments<'a>(root: roxmltree::Node<'a, '_>, app_id: &str) -> Option<&
     None
 }
 
-fn send_to_app(app_id: &str, args: &str) -> Option<()> {
-    let activator = app_activator(app_id)?;
-    unsafe {
-        let _ = CoAllowSetForegroundWindow(&activator, None);
-        activator.Activate(&HSTRING::from(app_id), &HSTRING::from(args), &[])
-    }
-    .ok()
-}
-
-fn app_activator(app_id: &str) -> Option<INotificationActivationCallback> {
-    let clsid = if is_edge(app_id) {
-        EDGE_STABLE_ACTIVATOR
-    } else {
-        registered_activator(app_id)
-            .or_else(|| package_activator(app_id))
-            .or_else(|| shortcut_activator(app_id))?
+fn app_activator(app_id: &str, claimed: &AtomicBool) -> Option<INotificationActivationCallback> {
+    // A stale registration need not hide a working shortcut or manifest.
+    let create = |clsid: GUID| {
+        // Repeated clicks must not pile up blocked workers for one server.
+        static CONNECTING: Mutex<Vec<GUID>> = Mutex::new(Vec::new());
+        {
+            let mut active = CONNECTING.lock().ok()?;
+            if claimed.load(Ordering::Acquire) || active.contains(&clsid) {
+                return None;
+            }
+            active.push(clsid);
+        }
+        let result = unsafe {
+            CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER | CLSCTX_NO_CODE_DOWNLOAD)
+        };
+        CONNECTING.lock().ok()?.retain(|id| *id != clsid);
+        result.ok()
     };
-    unsafe { CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER | CLSCTX_NO_CODE_DOWNLOAD) }.ok()
+    package_activator(app_id)
+        .and_then(create)
+        .or_else(|| registered_activator(app_id).and_then(create))
+        .or_else(|| {
+            is_edge(app_id)
+                .then_some(EDGE_STABLE_ACTIVATOR)
+                .and_then(create)
+        })
+        .or_else(|| shortcut_activator(app_id).and_then(create))
 }
 
 // Packaged apps can declare different callbacks for each application in
@@ -170,7 +330,7 @@ fn package_activator(app_id: &str) -> Option<GUID> {
     let info =
         windows::ApplicationModel::AppInfo::GetFromAppUserModelId(&HSTRING::from(app_id)).ok()?;
     let package = info.Package().ok()?;
-    if package.Id().ok()?.FamilyName().ok()?.to_string() != family {
+    if package.Id().ok()?.FamilyName().ok()? != family {
         return None;
     }
     let path = std::path::PathBuf::from(package.InstalledPath().ok()?.to_os_string())
@@ -189,17 +349,44 @@ fn manifest_activator(manifest: &str, application: &str) -> Option<GUID> {
             && node.parent().and_then(|p| p.attribute("Category"))
                 == Some("windows.toastNotificationActivation")
     })?;
-    let guid = tag
-        .attribute("ToastActivatorCLSID")?
-        .trim_matches(['{', '}']);
+    parse_clsid(tag.attribute("ToastActivatorCLSID")?)
+}
+
+pub(super) fn parse_clsid(value: &str) -> Option<GUID> {
+    let guid = value
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(value);
+    if guid.len() != 36 || guid.contains('\0') {
+        return None;
+    }
     let id = unsafe { CLSIDFromString(&HSTRING::from(format!("{{{guid}}}"))) }.ok()?;
     (id != GUID::zeroed()).then_some(id)
 }
 
 // Some desktop apps (including Spark Desktop) declare their toast callback
 // only on the Start menu shortcut. Match the actual app ID, never the title.
+fn shell_activator(item: &IShellItem2, app_id: &str) -> Option<GUID> {
+    let id = shell_string(unsafe { item.GetString(&PKEY_AppUserModel_ID) }.ok()?)?;
+    if id != app_id {
+        return None;
+    }
+    let clsid = unsafe { item.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID) }.ok()?;
+    (clsid != GUID::zeroed()).then_some(clsid)
+}
+
 fn shortcut_activator(app_id: &str) -> Option<GUID> {
     use std::os::windows::fs::MetadataExt;
+    // The virtual AppsFolder can expose the property even without a
+    // physical .lnk in either Programs tree. Require the exact declared ID.
+    if super::notifications::valid_start_entry(app_id) {
+        let path = HSTRING::from(format!(r"shell:AppsFolder\{app_id}"));
+        if let Ok(item) = unsafe { SHCreateItemFromParsingName(&path, None) }
+            && let Some(id) = shell_activator(&item, app_id)
+        {
+            return Some(id);
+        }
+    }
     if app_id.contains('!') {
         return None;
     }
@@ -227,18 +414,12 @@ fn shortcut_activator(app_id: &str) -> Option<GUID> {
             {
                 continue;
             }
-            let Ok(item): Result<IShellItem2, _> =
+            let Ok(item): Result<IShellItem2> =
                 (unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_path()), None) })
             else {
                 continue;
             };
-            let id = unsafe { item.GetString(&PKEY_AppUserModel_ID) }
-                .ok()
-                .and_then(shell_string);
-            if id.as_deref() == Some(app_id)
-                && let Ok(clsid) = unsafe { item.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID) }
-                && clsid != GUID::zeroed()
-            {
+            if let Some(clsid) = shell_activator(&item, app_id) {
                 return Some(clsid);
             }
         }
@@ -266,12 +447,62 @@ fn registered_activator(app_id: &str) -> Option<GUID> {
         )
         .ok()
         .ok()?;
-        CLSIDFromString(PCWSTR(value.as_ptr())).ok()
+        let end = value.iter().position(|&c| c == 0)?;
+        parse_clsid(&String::from_utf16(&value[..end]).ok()?)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires the Windows GPUI executor and a simulated slow server"]
+    fn late_handler_cannot_activate_after_fallback() {
+        use super::*;
+        let app = gpui_platform::headless();
+        let executor = app.background_executor();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let result =
+            futures_lite::future::block_on(resolve_with_timeout(&executor, move |claimed| {
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                tx.send(claimed.swap(true, Ordering::AcqRel)).unwrap();
+                Ok(Activation::Finished(OpenOutcome::CallbackAccepted))
+            }))
+            .unwrap();
+        assert!(matches!(result, Activation::AppOnly));
+        release.send(()).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+    }
+
+    #[test]
+    fn original_protocol_target_and_opaque_launch_survive_decoding() {
+        let xml = r#"<toast activationType="protocol" protocolActivationTargetApplicationPfn="App_123" launch="sample:open?a=1&amp;b=2"><actions><action arguments="delete"/></actions></toast>"#;
+        assert!(matches!(super::body_action("app".into(), xml.as_bytes()),
+            Some(super::BodyAction::Protocol { link, target:Some(target) }) if link == "sample:open?a=1&b=2" && target=="App_123"));
+        let xml = r#"<toast launch="opaque|📨|a&amp;b"/>"#;
+        let mut bytes = [0xfeff]
+            .into_iter()
+            .chain(xml.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        assert!(matches!(super::body_action("app".into(), &bytes),
+            Some(super::BodyAction::Callback {app_id,args}) if app_id=="app" && args=="opaque|📨|a&b"));
+        bytes.pop();
+        assert!(super::body_action("app".into(), &bytes).is_none());
+    }
+
+    #[test]
+    fn callback_guids_accept_both_registry_formats_and_reject_invalid_values() {
+        let guid = "12345678-abcd-1234-abcd-0123456789ab";
+        assert!(super::parse_clsid(guid).is_some());
+        assert_eq!(
+            super::parse_clsid(guid),
+            super::parse_clsid(&format!("{{{guid}}}"))
+        );
+        for invalid in ["00000000-0000-0000-0000-000000000000", "Other.App", "{bad}"] {
+            assert!(super::parse_clsid(invalid).is_none());
+        }
+    }
     use super::{EDGE_STABLE_PACKAGE, find_payload, is_edge, launch_arguments};
     use crate::windows::notifications::{Toast, ToastKey};
     use rusqlite::{Connection, params};
@@ -429,6 +660,14 @@ mod tests {
         toast.key.created -= 1;
         assert_eq!(find_payload(&db, &toast), None);
         toast.key.created += 1;
+        db.execute("UPDATE Notification SET Payload = '<toast/>'", [])
+            .unwrap();
+        assert_eq!(find_payload(&db, &toast).unwrap().1, b"<toast/>");
+        db.execute("INSERT INTO Notification SELECT * FROM Notification", [])
+            .unwrap();
+        assert_eq!(find_payload(&db, &toast), None);
+        db.execute("DELETE FROM Notification WHERE rowid=2", [])
+            .unwrap();
         toast.app_id = "OtherBrowser".into();
         assert_eq!(find_payload(&db, &toast), None);
     }

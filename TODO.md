@@ -1,7 +1,6 @@
 # TODO
 
 - [] Add GIF and Emoji Picker
-- [] Bug in sound-control in the music section
 - [] Items should be dragged from the clipboard
 
 <!--- [] Next buttons are not clickable in the Music Page-->
@@ -10,7 +9,6 @@
 -
 - [] ADD notification Grouping
 - [] add functionality for hide WHEN FullScreen
-- [] add blinking icon at the left when no pomodoro icon is there
 - [] Add telemetery option. keep it optional
 - [] Pages Height slider width can be increased
 
@@ -27,6 +25,8 @@
 
 # Done
 
+- [] add blinking icon at the left when no pomodoro icon is there
+- [] Bug in sound-control in the music section
 - [] clicking over word should select the whole word and can be perform deletion,copy,cut in the Search's input section.
 - [x] Memory compression process
 - [x] i have set ALT + RIGHT arrow to change the page, every time i have to re press ALT+RIGHT ARROW to change page, if i kept pressed ALT and then press again in the RIGHT ARROW it dont work

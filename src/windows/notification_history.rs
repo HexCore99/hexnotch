@@ -19,17 +19,25 @@ pub(super) fn find_payload(db: &Connection, toast: &Toast) -> Option<(String, Ve
     let edge_family = (toast.app_id == "MSEdge"
         || toast.app_id.strip_prefix(EDGE_STABLE_PACKAGE) == Some("App"))
     .then_some(EDGE_STABLE_PACKAGE);
-    db.query_row(
-        "SELECT h.PrimaryId, n.Payload
+    let mut statement = db
+        .prepare(
+            "SELECT h.PrimaryId, CAST(n.Payload AS BLOB)
          FROM Notification n
          JOIN NotificationHandler h ON h.RecordId = n.HandlerId
          WHERE n.Id = ?1 AND n.ArrivalTime = ?2
            AND (h.PrimaryId = ?3 OR substr(h.PrimaryId, 1, length(?4)) = ?4)
-           AND n.Type = 'toast' AND length(n.Payload) <= 131072",
-        params![toast.key.id, toast.key.created, toast.app_id, edge_family],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .ok()
+           AND n.Type = 'toast' AND length(n.Payload) <= 131072 LIMIT 2",
+        )
+        .ok()?;
+    let mut rows = statement
+        .query_map(
+            params![toast.key.id, toast.key.created, toast.app_id, edge_family],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    let result = rows.next()?.ok()?;
+    // Never pick the first of multiple possible handler identities.
+    rows.next().is_none().then_some(result)
 }
 
 pub(super) fn read_artwork(db: &Connection, toast: &Toast) -> Option<Vec<u8>> {

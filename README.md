@@ -78,7 +78,9 @@ Preview incoming notifications, open their source apps, and dismiss individual n
 
 Open the bell, select **Enable Windows notifications** if prompted, and approve the Windows permission request. You can manage access in **Windows Settings → Privacy & security → Notifications**.
 
-wi-notch keeps notification text in memory. When you click an alert, wi-notch looks up its original action in Windows notification history. Desktop apps, packaged Windows apps, and browsers can open a specific message or page through their registered notification handler or a deep link. Windows may ask for confirmation before opening a custom link. If the action or handler is unavailable, wi-notch opens the source app.
+wi-notch keeps notification text in memory. Click a popup or a notification in the list to try its original action. wi-notch checks that the alert is still current, then looks up its original link or launch arguments in local Windows notification history. This read-only lookup depends on an undocumented Windows storage format. Windows may ask for confirmation before opening a custom link.
+
+The receiving app decides which message or page opens. If the action is unavailable or its handler takes more than three seconds to connect, wi-notch tries to focus or open the source app and leaves the notification in Windows Notification Center. Click it there to try Windows’ own activation path. Removed or expired notifications are ignored.
 
 In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, brightness, Bluetooth connection and notification popups independently. Brightness depends on Windows reporting the change. Turning off notification popups keeps notification history and sound preferences intact. The built-in notification sound is “Long Pop” by [Mixkit](https://mixkit.co/license/).
 

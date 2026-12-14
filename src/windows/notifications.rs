@@ -11,10 +11,10 @@ use ::windows::{
         NotificationKinds, UserNotification,
     },
     Win32::{
-        Foundation::{E_ACCESSDENIED, E_INVALIDARG, ERROR_FILE_NOT_FOUND},
+        Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG, ERROR_FILE_NOT_FOUND},
         System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
         UI::{
-            Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW},
+            Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
@@ -56,34 +56,56 @@ pub struct Snapshot {
 
 pub struct Listener(UserNotificationListener);
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenOutcome {
+    CallbackAccepted,
+    ProtocolAccepted,
+    AppOnly,
+    Stale,
+    Cancelled,
+}
+
 pub async fn open_notification(
     toast: Toast,
     executor: &gpui::BackgroundExecutor,
-) -> ::windows::core::Result<()> {
-    let app_id = toast.app_id.clone();
-    if app_id.is_empty() || app_id.contains('\0') {
+) -> ::windows::core::Result<OpenOutcome> {
+    if toast.app_id.is_empty() || toast.app_id.contains('\0') {
         return Err(Error::new(E_INVALIDARG, "Invalid app ID"));
     }
+    toast_activation::activate(toast, executor).await
+}
 
-    let browser_id = browser_start_app_id(&app_id);
-    let key = toast.key;
-    if let Ok(listener) = Listener::connect()
-        && listener.access() == Access::Allowed
-        && toast_activation::activate(toast, executor).await
-    {
-        // Forwarding the click directly skips Notification Center's dismissal.
-        if let Err(error) = listener.dismiss(key) {
-            eprintln!("Opened the notification but couldn't dismiss it: {error}");
-        }
+// Shell extensions may block or need an STA. The thread exits immediately
+// after dispatch, so ShellExecute must finish its handoff before returning.
+pub(super) async fn open_app(app_id: String) -> ::windows::core::Result<OpenOutcome> {
+    use ::windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("notification-app".into())
+        .spawn(move || {
+            let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+                .ok()
+                .and_then(|_| {
+                    let result = focus_or_launch(&app_id);
+                    unsafe { CoUninitialize() };
+                    result
+                });
+            let _ = tx.try_send(result);
+        })
+        .map_err(|_| Error::from_hresult(E_FAIL))?;
+    rx.recv().await.map_err(|_| Error::from_hresult(E_FAIL))??;
+    Ok(OpenOutcome::AppOnly)
+}
+
+fn focus_or_launch(app_id: &str) -> ::windows::core::Result<()> {
+    let browser_id = browser_start_app_id(app_id);
+    if focus_app_window(browser_id.unwrap_or(app_id))? {
         return Ok(());
     }
-    if let Some(start_id) = browser_id
-        && focus_app_window(start_id)?
-    {
-        return Ok(());
+    if !valid_start_entry(app_id) {
+        return Err(Error::new(E_INVALIDARG, "Invalid AppsFolder entry"));
     }
-
-    match open_start_app(&app_id) {
+    match open_start_app(app_id) {
         Err(error) if error.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => {
             if let Some(start_id) = browser_id {
                 open_start_app(start_id)
@@ -106,6 +128,22 @@ pub(super) fn browser_start_app_id(app_id: &str) -> Option<&str> {
     .then_some(install_hash)
 }
 
+// Windows can generate a desktop AUMID from a known folder and relative path.
+pub(super) fn valid_start_entry(id: &str) -> bool {
+    if id.is_empty() || id.contains(['/', ':', '\0']) || id.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((folder, path)) = id.split_once('\\') else {
+        return !matches!(id, "." | "..");
+    };
+    folder.starts_with('{')
+        && folder.ends_with('}')
+        && toast_activation::parse_clsid(folder).is_some()
+        && path
+            .split('\\')
+            .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']))
+}
+
 fn open_start_app(app_id: &str) -> ::windows::core::Result<()> {
     let target: Vec<u16> = format!("shell:AppsFolder\\{app_id}")
         .encode_utf16()
@@ -113,7 +151,7 @@ fn open_start_app(app_id: &str) -> ::windows::core::Result<()> {
         .collect();
     let mut launch = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
         lpVerb: w!("open"),
         lpFile: PCWSTR(target.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
@@ -136,6 +174,31 @@ impl Listener {
             Ok(AccessStatus::Unspecified) => Access::Unspecified,
             _ => Access::Unavailable,
         }
+    }
+
+    // GetNotification can return a null object for a removed ID. Never
+    // fall back to launching an app if the clicked snapshot is no longer live.
+    pub(super) fn current(&self, toast: &Toast) -> ::windows::core::Result<bool> {
+        if self.access() != Access::Allowed {
+            return Err(Error::from_hresult(E_ACCESSDENIED));
+        }
+        let Ok(item) = self.0.GetNotification(toast.key.id) else {
+            return Ok(false);
+        };
+        let expiry = item
+            .Notification()?
+            .ExpirationTime()
+            .and_then(|t| t.Value())
+            .ok();
+        if let Some(expiry) = expiry {
+            let now =
+                unsafe { ::windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+            let ticks = (i64::from(now.dwHighDateTime) << 32) | i64::from(now.dwLowDateTime);
+            if expiry.UniversalTime <= ticks {
+                return Ok(false);
+            }
+        }
+        Ok(read_toast(&item, &mut HashMap::new()).as_ref() == Some(toast))
     }
 
     pub fn dismiss(&self, key: ToastKey) -> ::windows::core::Result<()> {
@@ -304,6 +367,25 @@ pub fn read_artwork(toasts: &[Toast]) -> Option<impl Iterator<Item = (ToastKey, 
 #[cfg(test)]
 mod tests {
     use super::browser_start_app_id;
+
+    #[test]
+    fn apps_folder_accepts_desktop_ids_without_accepting_arbitrary_paths() {
+        assert!(super::valid_start_entry(
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+        ));
+        assert!(super::valid_start_entry("Example_123!App"));
+        for id in [
+            "",
+            "..",
+            "bad\0id",
+            r"dir\other",
+            r"C:\app.exe",
+            "https://site",
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\..\other",
+        ] {
+            assert!(!super::valid_start_entry(id));
+        }
+    }
 
     #[test]
     fn only_recognized_browser_toast_ids_map_to_start_entries() {

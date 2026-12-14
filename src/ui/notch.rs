@@ -43,7 +43,8 @@ use crate::windows::file_drag::{self, DropState};
 use crate::windows::hotkeys::{Action as Shortcut, Hotkeys};
 use crate::windows::media::SessionManager;
 use crate::windows::notifications::{
-    Access, Listener, Snapshot, Toast, ToastKey, open_notification, read_artwork, read_icon,
+    Access, Listener, OpenOutcome, Snapshot, Toast, ToastKey, open_notification, read_artwork,
+    read_icon,
 };
 use crate::windows::tray::{Command as TrayCommand, Tray};
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -1144,8 +1145,21 @@ impl Notch {
             return;
         }
         let Some(toast) = self.notifications.find(key).cloned() else {
+            if self.mode == Mode::Preview(key) {
+                self.finish_preview(cx);
+            }
             return;
         };
+        if self.mode == Mode::Preview(key) && self.preview_toast.as_ref() != Some(&toast) {
+            self.finish_preview(cx);
+            return;
+        }
+        if toast.app_id.is_empty() {
+            if self.mode == Mode::Preview(key) {
+                self.toggle_notifications(cx);
+            }
+            return;
+        }
         self.opening_notification = true;
         cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
@@ -1153,8 +1167,27 @@ impl Notch {
             let _ = this.update(cx, |this, cx| {
                 this.opening_notification = false;
                 match result {
-                    Ok(()) if this.mode == Mode::Notifications => this.set_mode(Mode::Compact, cx),
-                    Ok(()) => {}
+                    Ok(OpenOutcome::Cancelled) => {}
+                    Ok(OpenOutcome::Stale) => {
+                        if this.mode == Mode::Preview(key) {
+                            this.finish_preview(cx);
+                        }
+                        this.notifications.action_error =
+                            Some((key, "This notification is no longer available."));
+                        cx.notify();
+                    }
+                    Ok(outcome) => {
+                        if outcome == OpenOutcome::AppOnly {
+                            eprintln!(
+                                "Opened only the source app. Notification action unavailable."
+                            );
+                        }
+                        if this.mode == Mode::Preview(key) {
+                            this.finish_preview(cx);
+                        } else if this.mode == Mode::Notifications {
+                            this.set_mode(Mode::Compact, cx);
+                        }
+                    }
                     Err(error) => {
                         eprintln!("Failed to open the notification's source app: {error}");
                         this.notifications.action_error =
@@ -2199,7 +2232,14 @@ impl Notch {
                                 view.update(cx, |notch, cx| notch.dismiss_notification(key, cx));
                         }),
                     )
-                    .on_press(cx.listener(|this, _, _, cx| this.toggle_notifications(cx))),
+                    .on_press(cx.listener({
+                        let key = toast.key;
+                        move |this, _, _, cx| {
+                            if this.mode == Mode::Preview(key) {
+                                this.open_notification_app(key, cx);
+                            }
+                        }
+                    })),
             );
         }
 
