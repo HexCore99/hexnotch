@@ -374,6 +374,7 @@ pub struct AppearanceSettings {
     pub top_gap: u32,
     pub monitor: Option<String>,
     pub open_on_startup: bool,
+    pub run_as_administrator: bool,
     pub auto_minimal: bool,
     pub always_minimal: bool,
     pub sync_visualizer: bool,
@@ -409,6 +410,7 @@ impl Default for AppearanceSettings {
             page_heights: Default::default(),
             monitor: None,
             open_on_startup: true,
+            run_as_administrator: false,
             auto_minimal: false,
             always_minimal: false,
             sync_visualizer: false,
@@ -647,6 +649,7 @@ mod tests {
             page_heights: Default::default(),
             monitor: None,
             open_on_startup: true,
+            run_as_administrator: false,
             auto_minimal: false,
             always_minimal: false,
             sync_visualizer: false,
@@ -697,6 +700,7 @@ mod tests {
         assert_eq!(settings.background, Background::Charcoal);
         assert_eq!(settings.corners, Corners::Square);
         assert!(settings.open_on_startup);
+        assert!(!settings.run_as_administrator);
         assert_eq!(settings.animation, AnimationSettings::default());
         for sound in [
             AlertSound::Notification,
@@ -902,6 +906,7 @@ mod tests {
             page_heights: Default::default(),
             monitor: Some("DISPLAY2".into()),
             open_on_startup: false,
+            run_as_administrator: true,
             auto_minimal: true,
             always_minimal: true,
             sync_visualizer: true,

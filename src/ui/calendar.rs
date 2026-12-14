@@ -4,12 +4,41 @@ use gpui::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use super::{
-    notch::{Notch, PAGE_BODY_WIDTH},
-    settings::text_input::TextInput,
-};
+use super::{notch::Notch, settings::text_input::TextInput};
 
-pub(super) const PANEL_HEIGHT: f32 = 220.;
+const COLUMN_GAP: f32 = 12.;
+const PADDING: f32 = 4.;
+
+struct CalendarLayout {
+    agenda: f32,
+    title: f32,
+    weekdays: f32,
+    footer: f32,
+    row: f32,
+    day: f32,
+}
+
+impl CalendarLayout {
+    fn new(body: Size<f32>) -> Self {
+        let available = (body.width - 2. * COLUMN_GAP - 1.).max(0.);
+        let agenda = (available * 0.44).round();
+        let height = (body.height - 2. * PADDING).max(0.);
+        let scale = (height / 212.).min(1.);
+        let title = (28. * scale).round();
+        let weekdays = (20. * scale).round();
+        let footer = (18. * scale).round();
+        let row = ((height - title - weekdays - footer) / 6.).max(0.);
+        let day = row.min((available - agenda) / 7.).min(32.).floor();
+        Self {
+            agenda,
+            title,
+            weekdays,
+            footer,
+            row,
+            day,
+        }
+    }
+}
 const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 const ACCENT: u32 = 0x67e2d4;
 
@@ -101,7 +130,14 @@ impl Agenda {
         }
     }
 
-    fn panel(&self, date: NaiveDate, today: NaiveDate, muted: u32, cx: &Context<Notch>) -> Div {
+    fn panel(
+        &self,
+        date: NaiveDate,
+        today: NaiveDate,
+        muted: u32,
+        width: f32,
+        cx: &Context<Notch>,
+    ) -> Div {
         let items = self.tasks.get(&date).map_or(&[][..], Vec::as_slice);
         let count = items.iter().filter(|t| !t.done).count();
         let status = self.error.map(str::to_owned).unwrap_or_else(|| {
@@ -227,7 +263,7 @@ impl Agenda {
                     )
             }));
         div()
-            .w(px(180.))
+            .w(px(width))
             .flex_none()
             .flex()
             .flex_col()
@@ -295,51 +331,73 @@ impl Calendar {
         today: NaiveDate,
         agenda: &Agenda,
         theme: crate::appearance::Background,
+        body: Size<f32>,
         cx: &Context<Notch>,
     ) -> Div {
+        let layout = CalendarLayout::new(body);
         let muted = theme.muted();
         let selected = self.selected.unwrap_or(today);
         let month = self.month(today);
         let (previous, next) = adjacent_months(month);
         let days = month_grid(month);
-        let grid =
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .h(px(28.))
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .text_size(px(13.))
-                        .child(month_arrow("previous-month", "‹", previous, today, cx))
-                        .child(month.format("%B %Y").to_string())
-                        .child(month_arrow("next-month", "›", next, today, cx)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .h(px(22.))
-                        .text_size(px(10.))
-                        .text_color(rgb(muted))
-                        .children(WEEKDAYS.map(|day| cell().child(day))),
-                )
-                .children(days.as_chunks::<7>().0.iter().map(|week| {
-                    div().flex().h(px(24.)).children(week.iter().map(|&day| {
+        let grid = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(layout.title))
+                    .flex_none()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .text_size(px(13.))
+                    .child(month_arrow(
+                        "previous-month",
+                        "‹",
+                        previous,
+                        today,
+                        layout.title,
+                        cx,
+                    ))
+                    .child(month.format("%B %Y").to_string())
+                    .child(month_arrow(
+                        "next-month",
+                        "›",
+                        next,
+                        today,
+                        layout.title,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .h(px(layout.weekdays))
+                    .flex_none()
+                    .items_center()
+                    .text_size(px(10.))
+                    .text_color(rgb(muted))
+                    .children(WEEKDAYS.map(|day| cell().child(day))),
+            )
+            .children(days.as_chunks::<7>().0.iter().map(|week| {
+                div()
+                    .flex()
+                    .h(px(layout.row))
+                    .flex_none()
+                    .children(week.iter().map(|&day| {
                         cell().when_some(day, |cell, date| {
                             let marked = agenda.tasks.contains_key(&date);
                             cell.child(
                                 div()
                                     .id(("day", date.day()))
                                     .relative()
-                                    .size(px(24.))
+                                    .size(px(layout.day))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .rounded_full()
-                                    .text_size(px(12.))
+                                    .text_size(px(if layout.day < 20. { 10. } else { 12. }))
                                     .cursor_pointer()
                                     .when(date == today, |d| {
                                         d.text_color(rgb(ACCENT))
@@ -355,8 +413,8 @@ impl Calendar {
                                         d.child(
                                             div()
                                                 .absolute()
-                                                .bottom(px(1.))
-                                                .size(px(3.))
+                                                .bottom(px(0.))
+                                                .size(px(if layout.day < 20. { 2. } else { 3. }))
                                                 .rounded_full()
                                                 .bg(rgb(if date == selected {
                                                     0x002522
@@ -371,35 +429,37 @@ impl Calendar {
                             )
                         })
                     }))
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(px(10.))
-                        .text_color(rgb(muted))
-                        .child(format!("Week {}", selected.iso_week().week()))
-                        .child(
-                            div()
-                                .id("today")
-                                .cursor_pointer()
-                                .text_color(rgb(ACCENT))
-                                .child("Today")
-                                .on_press(cx.listener(move |n, _, _, cx| {
-                                    Self::select(n, today, today, cx)
-                                })),
-                        ),
-                );
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(10.))
+                    .text_color(rgb(muted))
+                    .h(px(layout.footer))
+                    .flex_none()
+                    .child(format!("Week {}", selected.iso_week().week()))
+                    .child(
+                        div()
+                            .id("today")
+                            .cursor_pointer()
+                            .text_color(rgb(ACCENT))
+                            .child("Today")
+                            .on_press(
+                                cx.listener(move |n, _, _, cx| Self::select(n, today, today, cx)),
+                            ),
+                    ),
+            );
         div()
-            .w(px(PAGE_BODY_WIDTH))
-            .h(px(PANEL_HEIGHT))
+            .w(px(body.width))
+            .h(px(body.height))
             .flex_none()
             .flex()
-            .py(px(4.))
-            .gap(px(12.))
-            .child(agenda.panel(selected, today, muted, cx))
-            .child(div().w(px(1.)).bg(rgba(0xffffff20)))
+            .py(px(PADDING))
+            .gap(px(COLUMN_GAP))
+            .child(agenda.panel(selected, today, muted, layout.agenda, cx))
+            .child(div().w(px(1.)).flex_none().bg(rgba(0xffffff20)))
             .child(grid)
     }
 }
@@ -418,16 +478,18 @@ fn month_arrow(
     icon: &'static str,
     month: Option<NaiveDate>,
     today: NaiveDate,
+    height: f32,
     cx: &Context<Notch>,
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(30.0))
+        .w(px(30.))
+        .h(px(height))
         .flex()
         .items_center()
         .justify_center()
         .rounded_md()
-        .text_size(px(26.0))
+        .text_size(px(height.min(26.)))
         .child(icon)
         .when(month.is_none(), |arrow| arrow.opacity(0.4))
         .when_some(month, |arrow, month| {
@@ -470,6 +532,26 @@ mod tests {
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    #[test]
+    fn calendar_fits_six_weeks_at_all_open_sizes() {
+        use crate::notch_geometry::{CHROME_HEIGHT, MAX_OPEN_HEIGHT, MAX_OPEN_WIDTH};
+        for width in [480, 620, MAX_OPEN_WIDTH] {
+            for height in 211..=MAX_OPEN_HEIGHT {
+                let body = gpui::size(width as f32 - 48., height as f32 - CHROME_HEIGHT);
+                let layout = super::CalendarLayout::new(body);
+                let grid = body.width - layout.agenda - 2. * super::COLUMN_GAP - 1.;
+                assert!(layout.agenda >= 175. && grid >= 7. * layout.day);
+                assert!(layout.day >= 15. && layout.day <= layout.row);
+                let used = layout.title
+                    + layout.weekdays
+                    + layout.footer
+                    + 6. * layout.row
+                    + 2. * super::PADDING;
+                assert!((used - body.height).abs() < 0.01);
+            }
+        }
     }
 
     #[test]

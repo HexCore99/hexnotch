@@ -1,8 +1,9 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    fs,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    fs, io,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use windows::{
@@ -218,13 +219,16 @@ pub struct Request {
     pub favorites: Vec<PathBuf>,
 }
 
+// The OS can report a directory enumeration failure without naming the entry.
+pub type ScanIssues = Arc<BTreeSet<(PathBuf, String)>>;
+
 pub struct Results {
-    pub scan_finished: Option<bool>, // Some(skipped) once the full index is ready
+    pub scan_finished: bool,
     pub recent_count: usize,
     pub id: u64,
     pub hits: Vec<Hit>,
     pub busy: bool,
-    pub skipped: bool,
+    pub issues: ScanIssues,
 }
 
 pub const LIMIT: usize = 60;
@@ -249,15 +253,60 @@ impl Directory {
 struct Index {
     dirs: Catalog,
     roots: Vec<Hit>,
-    skipped: bool,
+    issues: ScanIssues,
     building: bool,
+}
+
+// Match complete paths relative to the volume, never arbitrary user folder names.
+fn windows_protected(path: &Path) -> bool {
+    use std::path::Component;
+    let mut parts = path.components();
+    if !matches!(parts.next(), Some(Component::Prefix(_)))
+        || parts.next() != Some(Component::RootDir)
+    {
+        return false;
+    }
+    let relative = parts
+        .as_path()
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    let first = relative.split('\\').next().unwrap_or_default();
+    matches!(
+        first,
+        "system volume information"
+            | "$recycle.bin"
+            | "recovery"
+            | "config.msi"
+            | "$windows.~bt"
+            | "$windows.~ws"
+            | "documents and settings"
+    ) || matches!(
+        relative.as_str(),
+        "pagefile.sys" | "swapfile.sys" | "hiberfil.sys" | "dumpstack.log.tmp"
+    ) || [
+        r"program files\windowsapps",
+        r"program files\modifiablewindowsapps",
+        r"programdata\microsoft\windows defender",
+        r"programdata\microsoft\crypto\rsa\machinekeys",
+        r"windows\system32\config",
+        r"windows\system32\sru",
+        r"windows\system32\logfiles\wmi",
+        r"windows\system32\winevt\logs",
+        r"windows\serviceprofiles",
+        r"windows\security",
+        r"windows\system32\tasks",
+        r"windows\winsxs\temp",
+    ]
+    .iter()
+    .any(|prefix| Path::new(&relative).starts_with(prefix))
 }
 
 enum Update {
     Directory(PathBuf, Directory),
     Root(Hit),
     Removed(PathBuf),
-    Skipped,
+    Skipped(PathBuf, &'static str, io::Error),
     Ready,
     Reset,
 }
@@ -266,14 +315,22 @@ impl Index {
     fn apply(&mut self, update: Update) {
         match update {
             Update::Directory(dir, items) => {
-                self.skipped |= self.dirs.insert(dir, items).is_err();
+                if let Err(error) = self.dirs.insert(dir, items) {
+                    eprintln!("Could not index folder: {error}");
+                }
             }
             Update::Removed(path) => {
-                self.skipped |= self.dirs.remove(path.clone()).is_err();
+                if let Err(error) = self.dirs.remove(path.clone()) {
+                    eprintln!("Could not update index: {error}");
+                }
                 self.roots.retain(|root| root.path != path);
             }
             Update::Root(hit) => self.roots.push(hit),
-            Update::Skipped => self.skipped = true,
+            Update::Skipped(path, action, error) => {
+                if error.kind() == io::ErrorKind::PermissionDenied && !windows_protected(&path) {
+                    Arc::make_mut(&mut self.issues).insert((path, format!("{action}: {error}")));
+                }
+            }
             Update::Ready => {
                 self.dirs.finish_scan();
                 self.building = false;
@@ -348,26 +405,27 @@ impl Request {
             match index.dirs.search(terms[0], cancelled, &mut include) {
                 Ok(false) => return None,
                 Ok(true) => {}
-                Err(_) => {
+                Err(error) => {
+                    eprintln!("Could not read index: {error}");
                     return Some(Results {
-                        scan_finished: (!index.building).then_some(index.skipped),
+                        scan_finished: !index.building,
                         recent_count: 0,
                         id: self.id,
                         hits: best.into_values().collect(),
                         busy: false,
-                        skipped: true,
+                        issues: index.issues.clone(),
                     });
                 }
             }
         }
         if !self.query.is_empty() {
             return Some(Results {
-                scan_finished: (!index.building).then_some(index.skipped),
+                scan_finished: !index.building,
                 recent_count: 0,
                 id: self.id,
                 hits: best.into_values().collect(),
                 busy: files && index.building,
-                skipped: files && index.skipped,
+                issues: index.issues.clone(),
             });
         }
         // Resolve disk launches against the current index so removed locations
@@ -400,12 +458,12 @@ impl Request {
             }
         }
         Some(Results {
-            scan_finished: (!index.building).then_some(index.skipped),
+            scan_finished: !index.building,
             recent_count,
             id: self.id,
             hits,
             busy: false,
-            skipped: false,
+            issues: index.issues.clone(),
         })
     }
 }
@@ -415,7 +473,7 @@ type Updates = crossbeam_channel::Sender<Update>;
 // Cloud-backed and compressed directories can be reparse points without
 // redirecting the path. Skip only name surrogates (links and junctions),
 // which can form cycles or lead outside the selected locations.
-fn descend(path: &Path, metadata: &fs::Metadata) -> bool {
+fn descend(path: &Path, metadata: &fs::Metadata, changes: &Updates) -> bool {
     if !metadata.is_dir() {
         return false;
     }
@@ -426,8 +484,16 @@ fn descend(path: &Path, metadata: &fs::Metadata) -> bool {
     const NAME_SURROGATE: u32 = 0x2000_0000;
     let mut data = WIN32_FIND_DATAW::default();
     unsafe {
-        let Ok(handle) = FindFirstFileW(&HSTRING::from(path), &mut data) else {
-            return false;
+        let handle = match FindFirstFileW(&HSTRING::from(path), &mut data) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = changes.send(Update::Skipped(
+                    path.to_owned(),
+                    "Could not inspect folder",
+                    io::Error::from_raw_os_error(error.code().0 & 0xffff),
+                ));
+                return false;
+            }
         };
         let _ = FindClose(handle);
     }
@@ -449,32 +515,61 @@ fn scan(roots: &[PathBuf], changes: &Updates, pending: VecDeque<PathBuf>, recurs
         } else {
             break;
         };
-        let Ok(entries) = fs::read_dir(&dir) else {
-            if let Some(stack) = branch
-                && !stack.is_empty()
-            {
-                branches.push_back(stack);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if let Some(stack) = branch
+                    && !stack.is_empty()
+                {
+                    branches.push_back(stack);
+                }
+                if changes.send(Update::Removed(dir.clone())).is_err()
+                    || changes
+                        .send(Update::Skipped(dir, "Could not read folder", error))
+                        .is_err()
+                {
+                    return false;
+                }
+                continue;
             }
-            if changes.send(Update::Removed(dir)).is_err() || changes.send(Update::Skipped).is_err()
-            {
-                return false;
-            }
-            continue;
         };
         let mut items = Directory::default();
-        let mut skipped = false;
         for entry in entries {
-            let Ok(entry) = entry else {
-                skipped = true;
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    if changes
+                        .send(Update::Skipped(
+                            dir.clone(),
+                            "Could not list an entry in this folder",
+                            error,
+                        ))
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    continue;
+                }
             };
-            let Ok(m) = entry.metadata() else {
-                skipped = true;
-                continue;
+            let m = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    if changes
+                        .send(Update::Skipped(
+                            entry.path(),
+                            "Could not read item details",
+                            error,
+                        ))
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    continue;
+                }
             };
             if recursive && m.is_dir() {
                 let child = entry.path();
-                if !roots.contains(&child) && descend(&child, &m) {
+                if !roots.contains(&child) && descend(&child, &m, changes) {
                     if let Some(stack) = branch.as_mut() {
                         stack.push(child);
                     } else {
@@ -492,9 +587,7 @@ fn scan(roots: &[PathBuf], changes: &Updates, pending: VecDeque<PathBuf>, recurs
         {
             branches.push_back(stack);
         }
-        if changes.send(Update::Directory(dir, items)).is_err()
-            || (skipped && changes.send(Update::Skipped).is_err())
-        {
+        if changes.send(Update::Directory(dir, items)).is_err() {
             return false;
         }
     }
@@ -526,22 +619,27 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
         if send.try_send(event).is_err() {
             missed.store(true, Ordering::Release);
         }
-    })
-    .ok();
+    });
     let mut selected = Vec::new();
     for root in roots {
         if selected.contains(&root) {
             continue;
         }
-        if !root.is_absolute() || !root.is_dir() {
-            let _ = changes.send(Update::Skipped);
+        if !root.is_absolute() {
             continue;
         }
-        if watcher
-            .as_mut()
-            .is_none_or(|w| w.watch(&root, RecursiveMode::Recursive).is_err())
+        match fs::metadata(&root) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                let _ = changes.send(Update::Skipped(root, "Could not open location", error));
+                continue;
+            }
+        }
+        if let Ok(w) = &mut watcher
+            && let Err(error) = w.watch(&root, RecursiveMode::Recursive)
         {
-            let _ = changes.send(Update::Skipped);
+            eprintln!("Live updates unavailable: {error}");
         }
         selected.push(root);
     }
@@ -568,9 +666,12 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
             std::thread::sleep(Duration::from_millis(75));
             let mut paths = HashSet::new();
             for event in std::iter::once(first).chain(events.try_iter().take(8192)) {
-                let Ok(event) = event else {
-                    let _ = changes.send(Update::Skipped);
-                    continue;
+                let event = match event {
+                    Ok(event) => event,
+                    Err(error) => {
+                        eprintln!("Live update failed: {error}");
+                        continue;
+                    }
                 };
                 if overflow.swap(false, Ordering::AcqRel)
                     || event.need_rescan()
@@ -592,7 +693,7 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
                 if let Some(parent) = path.parent() {
                     parents.insert(parent.to_owned());
                 }
-                if fs::symlink_metadata(&path).is_ok_and(|m| descend(&path, &m)) {
+                if fs::symlink_metadata(&path).is_ok_and(|m| descend(&path, &m, &changes)) {
                     added.push_back(path);
                 } else if changes.send(Update::Removed(path)).is_err() {
                     return;
@@ -612,7 +713,8 @@ pub fn worker(
     results: async_channel::Sender<Results>,
 ) {
     let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    let apps = applications();
+    let apps =
+        applications().inspect_err(|error| eprintln!("Could not list installed apps: {error}"));
     if initialized {
         unsafe { CoUninitialize() };
     }
@@ -660,11 +762,13 @@ pub fn worker(
                         let (shutdown, stop) = crossbeam_channel::bounded(0);
                         _stop = Some(shutdown);
                         updates = rx;
-                        index.building = std::thread::Builder::new()
+                        let started = std::thread::Builder::new()
                             .name("notch-index".into())
-                            .spawn(move || maintain(roots, tx, stop))
-                            .is_ok();
-                        index.skipped = !index.building;
+                            .spawn(move || maintain(roots, tx, stop));
+                        index.building = started.is_ok();
+                        if let Err(error) = started {
+                            eprintln!("Could not start scan: {error}");
+                        }
                     }
                 }
                 current = Some(req);
@@ -672,17 +776,23 @@ pub fn worker(
             Input::Refresh => {}
             Input::Change(update) => {
                 let ready = matches!(update, Some(Update::Ready) | None);
+                let before = index.issues.len();
                 if let Some(update) = update {
                     index.apply(update);
                     if !index.building && updates.is_empty() && requests.is_empty() {
-                        index.skipped |= index.dirs.compact_if_needed().is_err();
+                        if let Err(error) = index.dirs.compact_if_needed() {
+                            eprintln!("Could not compact index: {error}");
+                        }
                     }
                 } else {
                     updates = crossbeam_channel::never();
-                    index.skipped |= index.building;
+                    if index.building {
+                        eprintln!("Scan stopped unexpectedly");
+                    }
                     index.building = false;
                 }
                 if !ready
+                    && before == index.issues.len()
                     && current.as_ref().is_none_or(|r| {
                         r.query.is_empty()
                             && r.favorites.is_empty()
@@ -701,10 +811,9 @@ pub fn worker(
         let Some(req) = &current else {
             continue;
         };
-        if let Some(mut result) = req.search(apps.as_deref().unwrap_or_default(), &index, || {
+        if let Some(result) = req.search(apps.as_deref().unwrap_or_default(), &index, || {
             !requests.is_empty()
         }) {
-            result.skipped |= apps.is_err() && matches!(req.kind, Kind::App | Kind::All);
             if results.try_send(result).is_err() {
                 return;
             }
@@ -786,6 +895,83 @@ mod tests {
     }
 
     #[test]
+    fn only_permission_denials_outside_protected_locations_are_listed() {
+        let mut index = Index::default();
+        for path in [
+            r"C:\System Volume Information\tracking.log",
+            r"D:\$RECYCLE.BIN\private",
+            r"C:\Program Files\WindowsApps\app",
+            r"C:\Windows\System32\CONFIG\SAM",
+            r"C:\pagefile.sys",
+            r"D:\Projects\Recovery\file.txt",
+            r"D:\Projects\private",
+        ] {
+            index.apply(Update::Skipped(
+                path.into(),
+                "Read",
+                io::Error::from_raw_os_error(5),
+            ));
+        }
+        index.apply(Update::Skipped(
+            r"D:\Missing".into(),
+            "Read",
+            io::Error::from_raw_os_error(2),
+        ));
+        assert_eq!(index.issues.len(), 2);
+        assert!(
+            index
+                .issues
+                .iter()
+                .all(|(path, _)| path.starts_with(r"D:\Projects"))
+        );
+        index.apply(Update::Reset);
+        assert!(index.issues.is_empty());
+    }
+
+    #[test]
+    fn unavailable_and_invalid_locations_are_not_permission_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let file = dir.path().join("file.txt");
+        fs::write(&file, "").unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (send, results) = async_channel::unbounded();
+        let worker = std::thread::spawn(move || worker(rx, send));
+        for id in 0..=1 {
+            if id == 1 {
+                fs::create_dir(&missing).unwrap();
+                fs::remove_file(&file).unwrap();
+                fs::create_dir(&file).unwrap();
+            }
+            tx.send(Request {
+                scan_id: id,
+                id,
+                roots: vec![missing.clone(), file.clone()],
+                query: String::new(),
+                kind: Kind::All,
+                recent: vec![],
+                favorites: vec![],
+            })
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                assert!(Instant::now() < deadline);
+                let Ok(result) = results.try_recv() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                if result.id != id || !result.scan_finished {
+                    continue;
+                }
+                assert!(result.issues.is_empty());
+                break;
+            }
+        }
+        drop(tx);
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn manual_rescan_rebuilds_unchanged_roots_even_with_an_empty_query() {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -810,7 +996,7 @@ mod tests {
                     if result.id != scan_id {
                         continue;
                     }
-                    if result.scan_finished.is_some() {
+                    if result.scan_finished {
                         assert!(started, "expected a fresh scan for unchanged locations");
                         break;
                     }

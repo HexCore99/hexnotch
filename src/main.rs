@@ -14,9 +14,21 @@ use ui::notch::Notch;
 use windows::display::{cursor_monitor, monitors, placement_monitor};
 
 fn main() {
+    windows::startup::wait_for_restart();
+    let mut settings = AppearanceSettings::load();
+    // The updater must confirm this exact process before its rollback deadline.
+    if settings.run_as_administrator
+        && !windows::startup::is_administrator()
+        && !std::env::args_os().any(|arg| arg == "--administrator-requested")
+        && std::env::var_os("WI_NOTCH_UPDATE_STARTUP_MARKER").is_none()
+    {
+        match windows::startup::request_administrator() {
+            Ok(()) => return,
+            Err(error) => eprintln!("Continuing without administrator access: {error}"),
+        }
+    }
     let app = gpui_platform::application().with_assets(icons::Icons);
-    app.run(|cx: &mut App| {
-        let mut settings = AppearanceSettings::load();
+    app.run(move |cx: &mut App| {
         let width = settings.layout.closed_width as f32;
         let height = settings.layout.closed_height as f32;
         cx.background_executor()

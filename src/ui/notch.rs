@@ -196,6 +196,7 @@ pub struct Notch {
     clipboard: Clipboard,
     screen_time: screen_time::ScreenTime,
     search: search::Search,
+    scan_issues: Entity<crate::windows::search::ScanIssues>,
     task_manager: task_manager::TaskManager,
     volume_feedback: VolumeFeedback,
     volume_keys: Option<VolumeKeyWatch>,
@@ -608,6 +609,7 @@ impl Notch {
             clipboard,
             screen_time: screen_time::ScreenTime::default(),
             search: search::Search::new(cx),
+            scan_issues: cx.new(|_| Default::default()),
             task_manager: task_manager::TaskManager::default(),
             volume_feedback: VolumeFeedback::default(),
             volume_keys: VolumeKeyWatch::start()
@@ -1483,6 +1485,7 @@ impl Notch {
 
         self.settings_window = match SettingsView::open(
             cx.weak_entity(),
+            self.scan_issues.clone(),
             self.appearance.clone(),
             self.updates.clone(),
             self.hotkeys.clone(),
@@ -1795,6 +1798,8 @@ impl Notch {
         };
         let calendar_open = self.calendar.is_some();
         let screen_height = f32::from(screen.height);
+        let calendar_height = (layout.open_height as f32 - CHROME_HEIGHT)
+            .min((screen_height - reserved).max(0.));
         let page_height = |page| {
             (settings.page_height(page) as f32 - CHROME_HEIGHT)
                 .min((screen_height - reserved).max(0.))
@@ -1825,7 +1830,7 @@ impl Notch {
                     && matches!(self.mode, Mode::Compact | Mode::Collapsed)
             });
         let target = if calendar_open {
-            (page_width, CHROME_HEIGHT + calendar::PANEL_HEIGHT)
+            (page_width, CHROME_HEIGHT + calendar_height)
         } else if standalone_reminder.is_some() || update_banner.is_some() {
             (PREVIEW_WIDTH, PREVIEW_HEIGHT)
         } else if volume_hud.is_some() {
@@ -1844,7 +1849,8 @@ impl Notch {
                 Mode::Preview(_) => (PREVIEW_WIDTH, PREVIEW_HEIGHT),
             }
         };
-        let extra_height = if (calendar_open || self.mode == Mode::Notifications)
+        let extra_height = if !calendar_open
+            && self.mode == Mode::Notifications
             && standalone_reminder.is_none()
             && update_banner.is_none()
         {
@@ -1896,7 +1902,9 @@ impl Notch {
         }
         .filter(|page| settings.page_visible(*page));
         // The outgoing page keeps its own geometry until its fade finishes.
-        let top_inset = if shown_calendar.is_some() || shown_mode == Mode::Notifications {
+        let top_inset = if shown_calendar.is_some() {
+            0.
+        } else if shown_mode == Mode::Notifications {
             extra_height * 0.5
         } else {
             match visible_page {
@@ -1964,7 +1972,9 @@ impl Notch {
             .min((screen_height - reserved - toolbar_height).max(0.0));
         // The prompt keeps the notch wide while the panel beneath it shrinks.
         let panel_expansion = if pomodoro_prompt && shown_mode != Mode::Expanded(None) {
-            let panel_height = if shown_mode == Mode::Notifications {
+            let panel_height = if shown_calendar.is_some() {
+                calendar_height
+            } else if shown_mode == Mode::Notifications {
                 toolbar_height + list_height
             } else if visible_page == Some(Page::FileShelf) {
                 shelf_height
@@ -2268,7 +2278,13 @@ impl Notch {
             .when_some(shown_calendar, |notch, calendar| {
                 notch.child(
                     calendar
-                        .panel(today, &self.agenda, theme, cx)
+                        .panel(
+                            today,
+                            &self.agenda,
+                            theme,
+                            size(page_width - 2. * PAGE_ARROW_WIDTH, calendar_height),
+                            cx,
+                        )
                         .opacity(player_opacity),
                 )
             })

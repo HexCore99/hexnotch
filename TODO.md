@@ -1,4 +1,5 @@
 # TODO
+- [] Add GIF and Emoji Picker
 
 - [] ADD notification Grouping
 - [] add functionality for hide WHEN FullScreen

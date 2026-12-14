@@ -95,7 +95,7 @@ pub(super) struct Search {
     locations: Vec<PathBuf>,
     generation: u64,
     scan_id: u64,
-    rescan: Option<async_channel::Sender<bool>>,
+    rescan: Option<async_channel::Sender<()>>,
     live: Option<(crossbeam_channel::Sender<Request>, Task<()>)>,
     icons: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     hits: Vec<Hit>,
@@ -146,11 +146,12 @@ impl Search {
 impl Notch {
     pub(in crate::ui) fn rescan_search(
         &mut self,
-        done: async_channel::Sender<bool>,
+        done: async_channel::Sender<()>,
         cx: &mut Context<Self>,
     ) {
         self.sync_search(cx);
         if self.search.live.is_some() && !self.search.locations.is_empty() {
+            self.scan_issues.write(cx, Default::default());
             self.search.scan_id += 1;
             self.search.rescan = Some(done);
             self.run_search(cx);
@@ -168,6 +169,7 @@ impl Notch {
                 for image in state.icons.drain().filter_map(|(_, image)| image) {
                     cx.drop_image(image, None);
                 }
+                self.scan_issues.write(cx, Default::default());
                 *state = Search::new(cx);
             }
             return;
@@ -178,6 +180,7 @@ impl Notch {
         }
         state.rescan = None;
         state.locations = roots.clone();
+        self.scan_issues.write(cx, Default::default());
         if state.live.is_none() {
             let (send, requests) = crossbeam_channel::unbounded();
             let (results, receive) = async_channel::unbounded::<Results>();
@@ -195,11 +198,14 @@ impl Notch {
                         if result.id != n.search.generation {
                             return;
                         }
+                        if !Arc::ptr_eq(n.scan_issues.read(cx), &result.issues) {
+                            n.scan_issues.write(cx, result.issues);
+                        }
                         let s = &mut n.search;
-                        if let Some(skipped) = result.scan_finished
+                        if result.scan_finished
                             && let Some(done) = s.rescan.take()
                         {
-                            let _ = done.try_send(skipped);
+                            let _ = done.try_send(());
                         }
                         let previous = s.hits.get(s.selected).filter(|_| s.navigated);
                         s.selected = previous
@@ -208,8 +214,6 @@ impl Notch {
                         s.busy = result.busy;
                         s.message = if result.busy && !result.hits.is_empty() {
                             Some("Indexing… More results may appear")
-                        } else if !result.busy && result.skipped {
-                            Some("Some items unavailable")
                         } else {
                             None
                         };

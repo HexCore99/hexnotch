@@ -92,6 +92,7 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn open(
         notch: WeakEntity<super::notch::Notch>,
+        scan_issues: Entity<crate::windows::search::ScanIssues>,
         appearance: Entity<AppearanceSettings>,
         updates: Entity<Updates>,
         hotkeys: std::rc::Rc<crate::windows::hotkeys::Hotkeys>,
@@ -138,7 +139,9 @@ impl SettingsView {
                     notifications_page: cx.new(|_| NotificationsPage::new(appearance.clone())),
                     clipboard_page: cx.new(|_| clipboard::ClipboardPage::new(appearance.clone())),
                     prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
-                    search_page: cx.new(|_| search::SearchPage::new(appearance.clone(), notch)),
+                    search_page: cx.new(|cx| {
+                        search::SearchPage::new(appearance.clone(), notch, scan_issues, cx)
+                    }),
                     pomodoro_page: cx.new(|cx| PomodoroPage::new(appearance, cx)),
                     update_page: cx.new(|cx| UpdatePage::new(updates, cx)),
                 })

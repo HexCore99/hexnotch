@@ -12,6 +12,96 @@ use windows::{
 
 const STARTUP_TASK_ID: &str = "WiNotchStartup";
 
+pub fn is_administrator() -> bool {
+    unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
+}
+
+pub fn request_administrator() -> io::Result<()> {
+    launch_elevated("--administrator-requested")
+}
+
+fn launch_elevated(arguments: &str) -> io::Result<()> {
+    use windows::Win32::UI::{
+        Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+        WindowsAndMessaging::SW_SHOWNORMAL,
+    };
+    let executable = HSTRING::from(env::current_exe()?.as_path());
+    let arguments = HSTRING::from(arguments);
+    let mut launch = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: windows::core::PCWSTR(executable.as_ptr()),
+        lpParameters: windows::core::PCWSTR(arguments.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut launch) }.map_err(io::Error::other)
+}
+
+pub fn restart(administrator: bool) -> io::Result<()> {
+    let arguments = format!("--restart-after={}", std::process::id());
+    if administrator {
+        return launch_elevated(&format!("--administrator-requested {arguments}"));
+    }
+    // A direct child would inherit elevation. Ask the desktop shell to launch it.
+    let executable = env::current_exe()?;
+    launch_from_desktop(&executable, &arguments).map_err(io::Error::other)
+}
+
+fn launch_from_desktop(executable: &std::path::Path, arguments: &str) -> windows::core::Result<()> {
+    use windows::{
+        Win32::{
+            System::{
+                Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider},
+                Variant::VARIANT,
+            },
+            UI::Shell::{
+                IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows,
+                SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+                ShellWindows,
+            },
+        },
+        core::{BSTR, Interface},
+    };
+    let empty = VARIANT::default();
+    let file = BSTR::from_wide(&executable.as_os_str().encode_wide().collect::<Vec<_>>());
+    unsafe {
+        let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let desktop = shell.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut 0, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop
+            .cast::<IServiceProvider>()?
+            .QueryService(&SID_STopLevelBrowser)?;
+        let view: IShellFolderViewDual = browser
+            .QueryActiveShellView()?
+            .GetItemObject(SVGIO_BACKGROUND)?;
+        let launcher: IShellDispatch2 = view.Application()?.cast()?;
+        launcher.ShellExecute(&file, &VARIANT::from(arguments), &empty, &empty, &empty)
+    }
+}
+
+// Give the old instance time to flush state and release its tray icon and hotkeys.
+pub fn wait_for_restart() {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+    let Some(pid) = env::args_os().find_map(|arg| {
+        arg.to_str()?
+            .strip_prefix("--restart-after=")?
+            .parse::<u32>()
+            .ok()
+    }) else {
+        return;
+    };
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(handle, 5000);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
 pub fn is_packaged() -> bool {
     let mut length = 0;
     unsafe { GetCurrentPackageFullName(&mut length, None) != APPMODEL_ERROR_NO_PACKAGE }
