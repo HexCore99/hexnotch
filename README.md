@@ -102,6 +102,8 @@ Switching a page off stops its background work and releases its caches. Screen T
 
 Open **Settings → Shortcuts**, select an action, and press a combination. All eight actions start unassigned.
 
+Press the same shortcut again to toggle the notch. A page shortcut closes its page if it’s already open. Next and Previous switch pages on the first press and close the notch on a repeat press of the same shortcut.
+
 | Navigation | Open directly |
 | --- | --- |
 | Expand notch, shrink notch, next page, previous page | File search, Clipboard, Calendar, Music |

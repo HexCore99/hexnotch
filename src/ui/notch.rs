@@ -83,6 +83,39 @@ enum Mode {
     Preview(ToastKey),
 }
 
+fn shortcut_page(key: Shortcut) -> Option<Page> {
+    match key {
+        Shortcut::Search => Some(Page::Search),
+        Shortcut::Music => Some(Page::Music),
+        Shortcut::Clipboard => Some(Page::Clipboard),
+        _ => None,
+    }
+}
+
+impl Mode {
+    fn closes_with_shortcut(
+        self,
+        key: Shortcut,
+        calendar_open: bool,
+        page_shortcut: Option<Shortcut>,
+    ) -> bool {
+        match key {
+            Shortcut::Expand => matches!(self, Self::Expanded(_) | Self::Notifications),
+            Shortcut::Shrink => matches!(
+                self,
+                Self::Expanded(_) | Self::Notifications | Self::Preview(_)
+            ),
+            Shortcut::Next | Shortcut::Previous => {
+                !calendar_open && matches!(self, Self::Expanded(_)) && page_shortcut == Some(key)
+            }
+            Shortcut::Calendar => calendar_open,
+            Shortcut::Search | Shortcut::Music | Shortcut::Clipboard => {
+                !calendar_open && self == Self::Expanded(shortcut_page(key))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ClosingPanel {
     mode: Mode,
@@ -101,6 +134,7 @@ pub struct Notch {
     compact_size: (f32, f32),
     hovered: bool,
     keyboard_open: bool,
+    page_shortcut: Option<Shortcut>,
     suppress_hover: bool,
     hotkeys: std::rc::Rc<Hotkeys>,
     shortcut_retry: Option<Task<()>>,
@@ -509,6 +543,7 @@ impl Notch {
             compact_size,
             hovered: false,
             keyboard_open: false,
+            page_shortcut: None,
             suppress_hover: false,
             hotkeys,
             shortcut_retry: None,
@@ -611,7 +646,10 @@ impl Notch {
         if self.shelf.incoming.is_some() || self.shelf.dragging {
             return;
         }
-        if key == Shortcut::Shrink {
+        if self
+            .mode
+            .closes_with_shortcut(key, self.calendar.is_some(), self.page_shortcut)
+        {
             self.keyboard_open = false;
             self.suppress_hover = true;
             self.hovered = false;
@@ -623,13 +661,7 @@ impl Notch {
             cx.notify();
             return;
         }
-        let requested = match key {
-            Shortcut::Search => Some(Page::Search),
-            Shortcut::Music => Some(Page::Music),
-            Shortcut::Clipboard => Some(Page::Clipboard),
-            _ => None,
-        };
-        if let Some(page) = requested {
+        if let Some(page) = shortcut_page(key) {
             if !self.appearance.read(cx).page_visible(page) {
                 return;
             }
@@ -651,6 +683,7 @@ impl Notch {
             Shortcut::Calendar => self.toggle_calendar(cx),
             _ => {}
         }
+        self.page_shortcut = matches!(key, Shortcut::Next | Shortcut::Previous).then_some(key);
         self.hotkeys.remember_focus();
         window.activate_window();
         match key {
@@ -750,6 +783,7 @@ impl Notch {
             _ => None,
         };
         self.mode = mode;
+        self.page_shortcut = None;
         if !matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
             self.keyboard_open = false;
             self.hotkeys.restore_focus();
@@ -963,6 +997,7 @@ impl Notch {
     }
 
     fn toggle_calendar(&mut self, cx: &mut Context<Self>) {
+        self.page_shortcut = None;
         let outgoing_calendar = self.calendar.take();
         self.closing_panel = outgoing_calendar.map(|calendar| ClosingPanel {
             mode: self.mode,
@@ -1516,7 +1551,41 @@ impl Render for Notch {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceSettings, Page, PageDirection};
+    use super::{AppearanceSettings, Mode, Page, PageDirection, Shortcut, shortcut_page};
+
+    #[test]
+    fn direct_shortcuts_close_their_view_and_switch_from_other_views() {
+        for key in [Shortcut::Music, Shortcut::Search, Shortcut::Clipboard] {
+            let target = Mode::Expanded(shortcut_page(key));
+            assert!(!Mode::Compact.closes_with_shortcut(key, false, None));
+            assert!(target.closes_with_shortcut(key, false, None));
+            assert!(!target.closes_with_shortcut(key, true, None));
+            assert!(!Mode::Expanded(Some(Page::FileShelf)).closes_with_shortcut(key, false, None));
+        }
+        let music = Mode::Expanded(Some(Page::Music));
+        assert!(!music.closes_with_shortcut(Shortcut::Calendar, false, None));
+        assert!(music.closes_with_shortcut(Shortcut::Calendar, true, None));
+    }
+
+    #[test]
+    fn notch_and_navigation_shortcuts_toggle() {
+        let music = Mode::Expanded(Some(Page::Music));
+        for key in [Shortcut::Expand, Shortcut::Shrink] {
+            assert!(!Mode::Compact.closes_with_shortcut(key, false, None));
+            assert!(!Mode::Collapsed.closes_with_shortcut(key, false, None));
+            assert!(music.closes_with_shortcut(key, false, None));
+            assert!(Mode::Notifications.closes_with_shortcut(key, false, None));
+        }
+        for (key, other) in [
+            (Shortcut::Next, Shortcut::Previous),
+            (Shortcut::Previous, Shortcut::Next),
+        ] {
+            assert!(!music.closes_with_shortcut(key, false, None));
+            assert!(music.closes_with_shortcut(key, false, Some(key)));
+            assert!(!music.closes_with_shortcut(key, false, Some(other)));
+            assert!(!Mode::Compact.closes_with_shortcut(key, false, Some(key)));
+        }
+    }
 
     #[test]
     fn page_arrows_follow_the_configured_order_and_wrap() {

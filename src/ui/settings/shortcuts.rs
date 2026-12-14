@@ -166,7 +166,7 @@ impl SettingsView {
         });
         div().id("shortcuts").track_focus(&s.focus).on_key_down(cx.listener(Self::capture_key))
             .flex().flex_col().gap(px(10.))
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("These shortcuts work across Windows while wi-notch runs. Choose an action and press a combination. Esc cancels and × removes a shortcut."))
+            .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("Shortcuts work across Windows and toggle the notch. Choose an action and press a combination. Esc cancels and × clears it."))
             .child(setting_group("Keyboard shortcuts",rows))
             .when(s.manager.pending(bindings), |d| d.child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Windows couldn’t assign a shortcut. Release it in the other app and wi-notch will retry automatically.")))
             .when_some(s.error,|d,msg|d.child(div().text_color(rgb(0xffafa6)).text_size(px(12.)).child(msg)))
