@@ -1,20 +1,20 @@
-use super::slider::{Drag, SliderPage, row_box};
+use super::slider::{Drag, SliderPage};
 use super::{save_error, update_settings};
 use crate::appearance::{AppearanceSettings, Background, Layout};
 use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 
 const ROWS: [(&str, u32, u32); 7] = [
-    ("Closed width", 150, 320),
-    ("Closed height", 30, 54),
-    ("Open width", 480, crate::notch_geometry::MAX_OPEN_WIDTH),
+    ("Width", 150, 320),
+    ("Height", 30, 54),
+    ("Width", 480, crate::notch_geometry::MAX_OPEN_WIDTH),
     (
-        "Open height",
+        "Height",
         crate::notch_geometry::EXPANDED_SIZE.1 as u32,
         crate::notch_geometry::MAX_OPEN_HEIGHT,
     ),
-    ("Closed corners", 0, 28),
-    ("Open corners", 0, 48),
+    ("Corner radius", 0, 28),
+    ("Corner radius", 0, 48),
     ("Gap from top", 0, 24),
 ];
 
@@ -88,7 +88,7 @@ fn preview(l: Layout, gap: u32, theme: Background, open: bool) -> Div {
         .flex_col()
         .items_center()
         .pt(px(if l.floating {
-            (76. - h as f32 * scale) * 0.34 + gap.min(24) as f32 * 0.25
+            6. + gap.min(24) as f32 * 0.5
         } else {
             0.
         }))
@@ -142,6 +142,227 @@ fn preview(l: Layout, gap: u32, theme: Background, open: bool) -> Div {
         )
 }
 
+const ACCENT: u32 = 0x62dce6;
+const MUTED: u32 = 0xb9b9c1;
+const LINE: u32 = 0x36363b;
+const CLOSED: [usize; 3] = [0, 1, 4];
+const OPEN: [usize; 3] = [2, 3, 5];
+
+fn heading(label: &'static str) -> Div {
+    div()
+        .text_size(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
+}
+
+fn rule() -> Div {
+    div().h(px(1.)).flex_none().bg(rgb(LINE))
+}
+
+fn reset(settings: &mut AppearanceSettings, rows: [usize; 3]) {
+    let defaults = values(Layout::default(), 0);
+    for row in rows {
+        assign(
+            &mut settings.layout,
+            &mut settings.top_gap,
+            row,
+            defaults[row],
+        );
+    }
+}
+
+impl AppearancePage {
+    fn themes(theme: Background, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(10.))
+            .children(Background::THEMES.map(|(bg, label)| {
+                let active = bg == theme;
+                div()
+                    .id(label)
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(44.))
+                            .rounded_lg()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .border_2()
+                            .border_color(if active {
+                                rgb(ACCENT)
+                            } else {
+                                rgba(0xffffff20)
+                            })
+                            .bg(rgb(if bg == Background::Glass {
+                                0x364044
+                            } else {
+                                bg.color()
+                            }))
+                            .hover(|d| d.border_color(rgb(if active { ACCENT } else { 0x8a8a92 })))
+                            .child(
+                                div()
+                                    .w(px(24.))
+                                    .h(px(6.))
+                                    .rounded_b(px(4.))
+                                    .bg(rgb(bg.ink())),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(20.))
+                                        .line_height(px(28.))
+                                        .text_color(rgb(if bg == Background::Light {
+                                            0x006a76
+                                        } else {
+                                            ACCENT
+                                        }))
+                                        .child("✓"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_center()
+                            .text_size(px(11.))
+                            .text_color(rgb(if active { ACCENT } else { MUTED }))
+                            .child(label),
+                    )
+                    .on_press(
+                        cx.listener(move |this, _, _, cx| this.apply(|s| s.background = bg, cx)),
+                    )
+            }))
+    }
+
+    fn shape(floating: bool, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .child(heading("Notch shape"))
+            .child(
+                div()
+                    .flex()
+                    .rounded_lg()
+                    .bg(rgb(0x2a2a2f))
+                    .p(px(4.))
+                    .gap(px(3.))
+                    .children(
+                        [(false, "Hanging"), (true, "Floating")].map(|(pill, label)| {
+                            let active = pill == floating;
+                            div()
+                                .id(label)
+                                .w(px(112.))
+                                .h(px(32.))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(9.))
+                                .text_color(rgb(if active { 0xffffff } else { MUTED }))
+                                .when(active, |d| d.bg(rgb(0x494950)))
+                                .when(!active, |d| d.hover(|d| d.bg(rgb(0x37373d))))
+                                .child(
+                                    div()
+                                        .w(px(18.))
+                                        .h(px(12.))
+                                        .border_1()
+                                        .border_color(rgb(if active { 0xffffff } else { MUTED }))
+                                        .when(pill, |d| d.rounded_full())
+                                        .when(!pill, |d| d.rounded_b(px(4.))),
+                                )
+                                .child(label)
+                                .on_press(cx.listener(move |this, _, _, cx| {
+                                    this.apply(|s| s.layout.floating = pill, cx)
+                                }))
+                        }),
+                    ),
+            )
+    }
+
+    fn control(i: usize, value: u32, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(3.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(rgb(0xd0d0d6))
+                            .child(ROWS[i].0),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .h(px(29.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0x45454c))
+                            .bg(rgb(0x28282d))
+                            .child(format!("{value} px")),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(6.))
+                    .child(Self::slider_track(i, value, true, ACCENT, cx).w_full()),
+            )
+    }
+
+    fn column(title: &'static str, rows: [usize; 3], v: &[u32; 7], cx: &Context<Self>) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(heading(title))
+                    .child(
+                        div()
+                            .id(title)
+                            .size(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .text_size(px(17.))
+                            .text_color(rgb(MUTED))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(LINE)).text_color(rgb(ACCENT)))
+                            .child("↺")
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                this.apply(|s| reset(s, rows), cx)
+                            })),
+                    ),
+            )
+            .children(rows.map(|i| Self::control(i, v[i], cx)))
+    }
+}
+
 impl Render for AppearancePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.appearance.read(cx);
@@ -151,96 +372,70 @@ impl Render for AppearancePage {
         if let Some(d) = self.drag {
             assign(&mut layout, &mut gap, d.row, d.value);
         }
-        let accent = theme.accent();
-        let colors = Background::THEMES.chunks(5).map(|group| {
-            div()
-                .flex()
-                .gap(px(5.))
-                .children(group.iter().map(|&(bg, label)| {
-                    div()
-                        .id(label)
-                        .flex_1()
-                        .h(px(42.))
-                        .rounded_lg()
-                        .border_2()
-                        .border_color(if bg == theme {
-                            rgba(accent << 8 | 255)
-                        } else {
-                            rgba(0xffffff12)
-                        })
-                        .bg(rgb(bg.color()))
-                        .text_color(rgb(bg.ink()))
-                        .text_size(px(11.))
-                        .px(px(7.))
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(div().w(px(30.)).h(px(5.)).rounded_full().bg(rgb(bg.ink())))
-                                .child(div().size(px(7.)).rounded_full().bg(rgb(bg.accent()))),
-                        )
-                        .child(label)
-                        .cursor_pointer()
-                        .hover(|d| d.border_color(rgb(0xffffff)))
-                        .on_press(
-                            cx.listener(move |this, _, _, cx| {
-                                this.apply(|s| s.background = bg, cx)
-                            }),
-                        )
-                }))
-        });
+        let v = values(layout, gap);
         div()
             .id("appearance-page")
             .flex_1()
-            .min_h(px(0.))
+            .min_h_0()
             .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .text_size(px(12.))
             .child(Self::track_drag(cx))
             .child(
-                row_box()
-                    .h(px(76.))
-                    .bg(rgb(0x44444d))
-                    .child(preview(layout, gap, theme, false))
-                    .child(preview(layout, gap, theme, true)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(15.))
+                    .pb(px(20.))
+                    .child(
+                        div()
+                            .flex()
+                            .h(px(106.))
+                            .flex_none()
+                            .rounded_lg()
+                            .overflow_hidden()
+                            .bg(linear_gradient(
+                                125.,
+                                linear_color_stop(rgb(0x46465e), 0.),
+                                linear_color_stop(rgb(0x304951), 1.),
+                            ))
+                            .children([(false, "Closed"), (true, "Open")].map(|(open, label)| {
+                                div()
+                                    .flex_1()
+                                    .relative()
+                                    .flex()
+                                    .justify_center()
+                                    .child(preview(layout, gap, theme, open))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(6.))
+                                            .text_size(px(11.))
+                                            .text_color(rgb(0xe1e2ec))
+                                            .child(label),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .child(heading("Theme"))
+                            .child(Self::themes(theme, cx)),
+                    )
+                    .child(Self::shape(layout.floating, cx))
+                    .child(rule())
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(18.))
+                            .child(Self::column("Closed notch", CLOSED, &v, cx))
+                            .child(div().w(px(1.)).bg(rgb(LINE)))
+                            .child(Self::column("Open notch", OPEN, &v, cx)),
+                    )
+                    .when(layout.floating, |d| {
+                        d.child(rule()).child(Self::control(6, gap, cx))
+                    })
+                    .when(self.save_failed, |d| d.child(save_error())),
             )
-            .child(div().mt(px(2.)).child("Theme"))
-            .children(colors)
-            .child(
-                row_box()
-                    .h(px(38.))
-                    .mt(px(3.))
-                    .child(div().flex_1().child("Shape"))
-                    .children(
-                        [(false, "Hanging"), (true, "Floating")].map(|(floating, label)| {
-                            div()
-                                .id(label)
-                                .px(px(12.))
-                                .py(px(4.))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .when(floating == layout.floating, |d| d.bg(rgb(0x505059)))
-                                .hover(|d| d.bg(rgb(0x414149)))
-                                .child(label)
-                                .on_press(cx.listener(move |this, _, _, cx| {
-                                    this.apply(|s| s.layout.floating = floating, cx)
-                                }))
-                        }),
-                    ),
-            )
-            .children(
-                values(layout, gap)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, v)| Self::slider(i, v, i != 6 || layout.floating, accent, cx)),
-            )
-            .when(self.save_failed, |d| d.child(save_error()))
     }
 }

@@ -5,6 +5,7 @@ use std::{cell::Cell, rc::Rc};
 pub(super) struct Drag {
     pub row: usize,
     left: Pixels,
+    width: Pixels,
     pub value: u32,
 }
 
@@ -12,8 +13,9 @@ impl Drag {
     fn at<S: SliderPage>(&self, x: Pixels) -> u32 {
         let (_, min, max) = S::ROWS[self.row];
         let raw = min
-            + ((max - min) as f32 * (f32::from(x - self.left) / S::TRACK).clamp(0., 1.)).round()
-                as u32;
+            + ((max - min) as f32
+                * (f32::from(x - self.left) / f32::from(self.width).max(1.)).clamp(0., 1.))
+            .round() as u32;
         ((raw + S::STEP / 2) / S::STEP * S::STEP).clamp(min, max)
     }
 }
@@ -83,8 +85,8 @@ pub(super) trait SliderPage: Sized + 'static {
 
     fn slider_track(row: usize, value: u32, enabled: bool, accent: u32, cx: &Context<Self>) -> Div {
         let (_, min, max) = Self::ROWS[row];
-        let x = Self::TRACK * (value.clamp(min, max) - min) as f32 / (max - min) as f32;
-        let start = Rc::new(Cell::new(px(0.)));
+        let fraction = (value.clamp(min, max) - min) as f32 / (max - min) as f32;
+        let start = Rc::new(Cell::new((px(0.), px(Self::TRACK))));
         let left = start.clone();
         div()
             .relative()
@@ -99,21 +101,31 @@ pub(super) trait SliderPage: Sized + 'static {
                     .h(px(4.))
                     .rounded_full()
                     .bg(rgb(0x505056))
-                    .child(div().w(px(x)).h_full().rounded_full().bg(rgb(accent))),
+                    .child(
+                        div()
+                            .w(relative(fraction))
+                            .h_full()
+                            .rounded_full()
+                            .bg(rgb(accent)),
+                    ),
             )
             .child(
                 div()
                     .absolute()
                     .top(px(8.))
-                    .left(px(x - 6.))
+                    .left(relative(fraction))
+                    .ml(px(-6.))
                     .size(px(12.))
                     .rounded_full()
                     .bg(rgb(0xffffff)),
             )
             .child(
-                canvas(move |b, _, _| start.set(b.origin.x), |_, (), _, _| {})
-                    .absolute()
-                    .inset_0(),
+                canvas(
+                    move |b, _, _| start.set((b.origin.x, b.size.width)),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
             .when(enabled, |track| {
                 track.cursor_pointer().on_mouse_down(
@@ -121,7 +133,8 @@ pub(super) trait SliderPage: Sized + 'static {
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         let mut drag = Drag {
                             row,
-                            left: left.get(),
+                            left: left.get().0,
+                            width: left.get().1,
                             value,
                         };
                         drag.value = drag.at::<Self>(event.position.x);

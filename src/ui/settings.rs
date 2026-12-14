@@ -97,9 +97,17 @@ impl SettingsView {
         page: Page,
         cx: &mut App,
     ) -> Result<WindowHandle<Self>> {
+        let mut dimensions = size(px(864.), px(724.));
+        if let Some(display) = cx.primary_display() {
+            let screen = display.bounds().size;
+            dimensions.width = dimensions.width.min((screen.width - px(32.)).max(px(652.)));
+            dimensions.height = dimensions
+                .height
+                .min((screen.height - px(64.)).max(px(556.)));
+        }
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(652.0), px(556.0)), cx)),
+                window_bounds: Some(WindowBounds::centered(None, dimensions, cx)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("wi-notch Settings".into()),
                     appears_transparent: true,

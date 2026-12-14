@@ -54,17 +54,19 @@ impl Notch {
         }
     }
 
-    pub(super) fn navigate_shortcut(&mut self, direction: PageDirection, cx: &mut Context<Self>) {
+    pub(super) fn switch_page(&mut self, direction: PageDirection, cx: &mut Context<Self>) {
         if !matches!(self.mode, Mode::Expanded(_) | Mode::Notifications) {
             self.set_mode(Mode::Expanded(self.page), cx);
         }
         let current = self.active_destination();
         let next = neighbor(self.appearance.read(cx), current, direction);
-        if matches!(
-            (current, next),
-            (Some(Destination::Page(_)), Destination::Page(_))
-        ) {
-            self.switch_page(direction, cx);
+        if let (Some(Destination::Page(previous)), Destination::Page(page)) = (current, next) {
+            if self.page_switch.is_some() {
+                return;
+            }
+            self.page = Some(page);
+            self.page_switch = Some((std::time::Instant::now(), previous));
+            self.set_mode(Mode::Expanded(self.page), cx);
         } else {
             self.select_destination(next, cx);
         }
@@ -153,16 +155,56 @@ impl Notch {
 mod tests {
     use super::{AppearanceSettings, Destination, Page, PageDirection, neighbor};
 
-    #[test]
-    fn shortcuts_follow_visible_tabs_in_both_directions_and_skip_settings() {
-        let mut settings = AppearanceSettings::default();
-        settings.toggle_page_visibility(Page::Clipboard);
-        let mut expected: Vec<_> = settings.visible_pages().map(Destination::Page).collect();
+    fn check_cycle(settings: &AppearanceSettings, pages: &[Page]) {
+        let mut expected: Vec<_> = pages.iter().copied().map(Destination::Page).collect();
         expected.extend([Destination::Calendar, Destination::Notifications]);
         for (i, &current) in expected.iter().enumerate() {
             let next = expected[(i + 1) % expected.len()];
-            assert!(neighbor(&settings, Some(current), PageDirection::Right) == next);
-            assert!(neighbor(&settings, Some(next), PageDirection::Left) == current);
+            assert!(neighbor(settings, Some(current), PageDirection::Right) == next);
+            assert!(neighbor(settings, Some(next), PageDirection::Left) == current);
         }
+    }
+
+    #[test]
+    fn page_arrows_follow_the_configured_order_and_wrap() {
+        let mut settings = AppearanceSettings::default();
+        settings.toggle_page_visibility(Page::Pomodoro);
+        settings.toggle_page_visibility(Page::PrayerTimes);
+        settings.page_order = [
+            Page::PrayerTimes,
+            Page::Music,
+            Page::Pomodoro,
+            Page::FileShelf,
+            Page::Clipboard,
+            Page::ScreenTime,
+            Page::TaskManager,
+            Page::Search,
+        ];
+        check_cycle(&settings, &settings.page_order);
+    }
+
+    #[test]
+    fn page_arrows_skip_hidden_pages_in_both_directions() {
+        let mut settings = AppearanceSettings::default();
+        settings.toggle_page_visibility(Page::FileShelf);
+        settings.toggle_page_visibility(Page::Clipboard);
+        settings.toggle_page_visibility(Page::ScreenTime);
+        settings.toggle_page_visibility(Page::TaskManager);
+        settings.toggle_page_visibility(Page::Search);
+        settings.toggle_page_visibility(Page::Pomodoro);
+        check_cycle(&settings, &[Page::Music, Page::Pomodoro]);
+    }
+
+    #[test]
+    fn arrows_reach_calendar_and_notifications_with_one_or_no_regular_pages() {
+        let mut settings = AppearanceSettings::default();
+        for page in settings.page_order {
+            if page != Page::Music && settings.page_visible(page) {
+                settings.toggle_page_visibility(page);
+            }
+        }
+        check_cycle(&settings, &[Page::Music]);
+        settings.toggle_page_visibility(Page::Music);
+        check_cycle(&settings, &[]);
     }
 }

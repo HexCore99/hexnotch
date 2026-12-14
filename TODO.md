@@ -9,6 +9,7 @@
 - [] if i click the notification from the windows notification manager, it directly take me to the app and open that particular notification section. for example if i click a notification of "Spark Deskstop" , it directly opens that mail's inbox. but when i click from the notch. it just opens the "Spark Desktop" app
 - [] Add a Re-Scan Button in the Search section
 - [] Add telemetery option. keep it optional
+- [] SHORTCUT for search button should automatically focus to the search input
 
 # Pending for Verification
 

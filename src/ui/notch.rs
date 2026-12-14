@@ -60,20 +60,6 @@ const SURFACE_PADDING: f32 = 52.0;
 const UPDATE_BANNER_DURATION: Duration = Duration::from_secs(8);
 pub(super) const PAGE_BODY_WIDTH: f32 = EXPANDED_SIZE.0 - PAGE_ARROW_WIDTH * 2.0;
 
-impl Page {
-    fn neighbor(self, direction: PageDirection, settings: &AppearanceSettings) -> Option<Self> {
-        let order = settings.page_order;
-        let index = order.iter().position(|page| *page == self)?;
-        let step = match direction {
-            PageDirection::Left => order.len() - 1,
-            PageDirection::Right => 1,
-        };
-        (1..order.len())
-            .map(|distance| order[(index + distance * step) % order.len()])
-            .find(|page| settings.page_visible(*page))
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Compact,
@@ -664,8 +650,8 @@ impl Notch {
         self.page_switch = None;
         self.closing_panel = None;
         match key {
-            Shortcut::Next => self.navigate_shortcut(PageDirection::Right, cx),
-            Shortcut::Previous => self.navigate_shortcut(PageDirection::Left, cx),
+            Shortcut::Next => self.switch_page(PageDirection::Right, cx),
+            Shortcut::Previous => self.switch_page(PageDirection::Left, cx),
             _ => {
                 self.calendar = None;
                 self.set_mode(Mode::Expanded(self.page), cx);
@@ -1031,21 +1017,6 @@ impl Notch {
                         .on_press(cx.listener(|notch, _, _, cx| notch.toggle_calendar(cx)))
                 },
             )
-    }
-
-    fn switch_page(&mut self, direction: PageDirection, cx: &mut Context<Self>) {
-        if self.page_switch.is_some() {
-            return;
-        }
-        let Mode::Expanded(Some(previous)) = self.mode else {
-            return;
-        };
-        let Some(page) = previous.neighbor(direction, self.appearance.read(cx)) else {
-            return;
-        };
-        self.page = Some(page);
-        self.page_switch = Some((Instant::now(), previous));
-        self.set_mode(Mode::Expanded(self.page), cx);
     }
 
     fn page_arrow(
@@ -1542,7 +1513,7 @@ impl Render for Notch {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceSettings, Mode, Page, PageDirection, Shortcut, shortcut_page};
+    use super::{Mode, Page, Shortcut, shortcut_page};
 
     #[test]
     fn direct_shortcuts_close_their_view_and_switch_from_other_views() {
@@ -1572,74 +1543,6 @@ mod tests {
             assert!(!music.closes_with_shortcut(key, true));
             assert!(!Mode::Compact.closes_with_shortcut(key, false));
         }
-    }
-
-    #[test]
-    fn page_arrows_follow_the_configured_order_and_wrap() {
-        let mut settings = AppearanceSettings::default();
-        settings.toggle_page_visibility(Page::Pomodoro);
-        settings.toggle_page_visibility(Page::PrayerTimes);
-        settings.page_order = [
-            Page::PrayerTimes,
-            Page::Music,
-            Page::Pomodoro,
-            Page::FileShelf,
-            Page::Clipboard,
-            Page::ScreenTime,
-            Page::TaskManager,
-            Page::Search,
-        ];
-        assert_eq!(
-            Page::Music.neighbor(PageDirection::Left, &settings),
-            Some(Page::PrayerTimes)
-        );
-        assert_eq!(
-            Page::Music.neighbor(PageDirection::Right, &settings),
-            Some(Page::Pomodoro)
-        );
-        assert_eq!(
-            Page::PrayerTimes.neighbor(PageDirection::Left, &settings),
-            Some(Page::Search)
-        );
-        assert_eq!(
-            Page::Search.neighbor(PageDirection::Right, &settings),
-            Some(Page::PrayerTimes)
-        );
-    }
-
-    #[test]
-    fn page_arrows_skip_hidden_pages_in_both_directions() {
-        let mut settings = AppearanceSettings::default();
-        settings.toggle_page_visibility(Page::FileShelf);
-        settings.toggle_page_visibility(Page::Clipboard);
-        settings.toggle_page_visibility(Page::ScreenTime);
-        settings.toggle_page_visibility(Page::TaskManager);
-        settings.toggle_page_visibility(Page::Search);
-        settings.toggle_page_visibility(Page::Pomodoro);
-        assert_eq!(
-            Page::Music.neighbor(PageDirection::Right, &settings),
-            Some(Page::Pomodoro)
-        );
-        assert_eq!(
-            Page::Pomodoro.neighbor(PageDirection::Left, &settings),
-            Some(Page::Music)
-        );
-
-        settings.toggle_page_visibility(Page::Music);
-        assert_eq!(settings.visible_pages().next(), Some(Page::Pomodoro));
-        assert_eq!(
-            Page::Pomodoro.neighbor(PageDirection::Right, &settings),
-            None
-        );
-        assert_eq!(
-            Page::Pomodoro.neighbor(PageDirection::Left, &settings),
-            None
-        );
-
-        settings.toggle_page_visibility(Page::Pomodoro);
-        assert_eq!(settings.visible_pages().next(), None);
-        settings.toggle_page_visibility(Page::PrayerTimes);
-        assert_eq!(settings.visible_pages().next(), Some(Page::PrayerTimes));
     }
 }
 
@@ -1766,7 +1669,6 @@ impl Notch {
         let layout = settings.layout;
         let sync_visualizer = settings.sync_visualizer;
         let prayer_city_id = settings.prayer_city_id;
-        let can_switch_page = settings.visible_pages().count() > 1;
         let clear_opacity = self.notifications.clear_opacity(now);
         let show_notification_toolbar = self.notifications.can_clear() || clear_opacity.is_some();
         let toolbar_height = if show_notification_toolbar {
@@ -2214,9 +2116,9 @@ impl Notch {
             )
         });
 
-        let footer =
+        let show_navigation =
             matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications) && player_opacity > 0.;
-        let bottom = footer.then(|| {
+        let bottom = show_navigation.then(|| {
             div()
                 .absolute()
                 .bottom(px(0.))
@@ -2338,17 +2240,11 @@ impl Notch {
                         .occlude(),
                 )
             })
-            .when(
-                shown_calendar.is_none()
-                    && can_switch_page
-                    && matches!(shown_mode, Mode::Expanded(Some(_)))
-                    && player_opacity > 0.0,
-                |notch| {
-                    notch
-                        .child(self.page_arrow(PageDirection::Left, player_opacity, cx))
-                        .child(self.page_arrow(PageDirection::Right, player_opacity, cx))
-                },
-            )
+            .when(show_navigation, |notch| {
+                notch
+                    .child(self.page_arrow(PageDirection::Left, player_opacity, cx))
+                    .child(self.page_arrow(PageDirection::Right, player_opacity, cx))
+            })
             .when(
                 shown_calendar.is_none()
                     && shown_mode == Mode::Notifications
