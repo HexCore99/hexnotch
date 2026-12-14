@@ -27,7 +27,9 @@ use super::prayer_times;
 use super::settings::{Page as SettingsPage, SettingsView};
 use super::updates::{Updates, claim_notice};
 use super::volume::{VOLUME_HUD_SIZE, VolumeFeedback, volume_bar};
-use crate::appearance::{AlertSound, AppearanceSettings, Background, NotchPage as Page};
+use crate::appearance::{
+    AlertSound, AmbientStyle, AppearanceSettings, Background, NotchPage as Page,
+};
 use crate::notch_geometry::{
     CHROME_HEIGHT, COLLAPSED_SIZE, EXPANDED_SIZE, FOOTER_HEIGHT, HEADER_HEIGHT, MAX_OPEN_HEIGHT,
     MAX_OPEN_WIDTH,
@@ -186,6 +188,7 @@ pub struct Notch {
     opening_notification: bool,
 
     clock: Entity<Clock>,
+    ambient: Option<(AmbientStyle, Instant)>,
     pub(super) calendar: Option<Calendar>,
     pub(super) agenda: calendar::Agenda,
     music_player: Entity<MusicPlayer>,
@@ -631,6 +634,7 @@ impl Notch {
             opening_notification: false,
 
             clock,
+            ambient: None,
             calendar: None,
             agenda: calendar::Agenda::new(cx),
             music_player: cx.new(|_| MusicPlayer::new(style)),
@@ -1614,7 +1618,11 @@ mod tests {
                         assert!(open == expected, "{page:?}");
                         let closed = selection.hover_mode(false, minimal);
                         assert!(matches!(closed, Mode::Compact | Mode::Collapsed));
-                        assert!(selection.transition_calendar(open, closed, calendar).is_none());
+                        assert!(
+                            selection
+                                .transition_calendar(open, closed, calendar)
+                                .is_none()
+                        );
                         let reopened = selection.hover_mode(true, minimal);
                         assert!(reopened == expected, "{page:?}");
                         calendar = selection.transition_calendar(closed, reopened, None);
@@ -1635,7 +1643,11 @@ mod tests {
             let open = selection.hover_mode(true, minimal);
             let closed = selection.hover_mode(false, minimal);
             let calendar = Some(Calendar::default());
-            assert!(selection.transition_calendar(open, closed, calendar).is_none());
+            assert!(
+                selection
+                    .transition_calendar(open, closed, calendar)
+                    .is_none()
+            );
             assert!(selection.transition_calendar(closed, open, None).is_some());
 
             // Closing Calendar explicitly reveals Notifications on the next hover.
@@ -1646,7 +1658,11 @@ mod tests {
             selection.transition_calendar(open, closed, calendar);
             selection.select_page(Page::Search);
             let search = selection.hover_mode(true, minimal);
-            assert!(selection.transition_calendar(closed, search, None).is_none());
+            assert!(
+                selection
+                    .transition_calendar(closed, search, None)
+                    .is_none()
+            );
         }
     }
 
@@ -1822,6 +1838,9 @@ impl Notch {
         let background = settings.background.color();
         let theme = settings.background;
         let layout = settings.layout;
+        let ambient = settings.ambient;
+        // Only the unobstructed clock restores this state. Banners and panels end the gesture.
+        let previous_mark = self.ambient.take();
         let sync_visualizer = settings.sync_visualizer;
         let prayer_city_id = settings.prayer_city_id;
         let clear_opacity = self.notifications.clear_opacity(now);
@@ -2052,12 +2071,12 @@ impl Notch {
                     WaveFrame::looping(elapsed)
                 }
             });
-        if self.animation.is_some()
+        let already_animating = self.animation.is_some()
             || page_transition.is_some()
             || clear_opacity.is_some()
             || volume.is_some_and(|frame| frame.animating)
-            || wave.as_ref().is_some_and(|frame| frame.animating)
-        {
+            || wave.as_ref().is_some_and(|frame| frame.animating);
+        if already_animating {
             window.request_animation_frame();
         }
         let player_opacity = if closing.is_some() && switching_panels {
@@ -2274,9 +2293,45 @@ impl Notch {
                         .child(self.compact_pomodoro(now)),
                 )
         } else {
-            header
+            let header = header
                 .opacity(header_opacity * clock_opacity * (1. - date_opacity))
-                .child(self.clock.clone())
+                .child(self.clock.clone());
+            // Keep the mark through the closing rebound, but fade it before the
+            // shrinking header could bring it into the clock's text.
+            let opacity = super::ambient::visibility(self.width, expansion);
+            let opening = previous_mark.is_some()
+                && matches!(self.mode, Mode::Expanded(_) | Mode::Notifications);
+            if ambient != AmbientStyle::None
+                && (self.mode == Mode::Compact || opening)
+                && !pomodoro_prompt
+                && !calendar_open
+                && self.shown_preview.is_none()
+                && opacity > 0.
+            {
+                let start = previous_mark
+                    .filter(|(style, _)| *style == ambient)
+                    .map_or(now, |(_, start)| start);
+                self.ambient = Some((ambient, start));
+                header.relative().w_full().justify_center().child(
+                    div()
+                        .absolute()
+                        .left(px(10.))
+                        .top_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .opacity(opacity)
+                        .child(super::ambient::mark(
+                            ambient,
+                            theme,
+                            20.,
+                            Some(start),
+                            already_animating,
+                        )),
+                )
+            } else {
+                header
+            }
         };
 
         let header = header.when_some(wave, |header, frame| {

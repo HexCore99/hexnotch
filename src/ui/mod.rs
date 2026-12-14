@@ -1,3 +1,4 @@
+mod ambient;
 pub mod animation;
 mod button;
 mod calendar;

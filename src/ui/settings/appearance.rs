@@ -1,8 +1,9 @@
 use super::slider::{Drag, SliderPage};
 use super::{save_error, update_settings};
-use crate::appearance::{AppearanceSettings, Background, Layout};
+use crate::appearance::{AmbientStyle, AppearanceSettings, Background, Layout};
 use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
+use std::time::Instant;
 
 const ROWS: [(&str, u32, u32); 7] = [
     ("Width", 150, 320),
@@ -45,6 +46,7 @@ fn assign(l: &mut Layout, gap: &mut u32, index: usize, value: u32) {
 
 pub(super) struct AppearancePage {
     appearance: Entity<AppearanceSettings>,
+    preview: Option<(AmbientStyle, Instant)>,
     drag: Option<Drag>,
     save_failed: bool,
 }
@@ -53,6 +55,7 @@ impl AppearancePage {
     pub(super) fn new(appearance: Entity<AppearanceSettings>) -> Self {
         Self {
             appearance,
+            preview: None,
             drag: None,
             save_failed: false,
         }
@@ -74,7 +77,7 @@ impl SliderPage for AppearancePage {
     }
 }
 
-fn preview(l: Layout, gap: u32, theme: Background, open: bool) -> Div {
+fn preview(l: Layout, gap: u32, theme: Background, open: bool, ambient: AmbientStyle) -> Div {
     let (w, h, r, scale) = if open {
         (l.open_width, l.open_height, l.open_corners, 0.15)
     } else {
@@ -131,13 +134,22 @@ fn preview(l: Layout, gap: u32, theme: Background, open: bool) -> Div {
                     )
                 })
                 .when(!open, |d| {
-                    d.justify_center().child("12:08").child(
-                        div()
-                            .ml(px(6.))
-                            .size(px(4.))
-                            .rounded_full()
-                            .bg(rgb(theme.accent())),
-                    )
+                    d.justify_center()
+                        .child("12:08")
+                        .when(ambient != AmbientStyle::None, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(5.))
+                                    .top_0()
+                                    .bottom_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(crate::ui::ambient::mark(
+                                        ambient, theme, 10., None, false,
+                                    )),
+                            )
+                        })
                 }),
         )
 }
@@ -240,6 +252,135 @@ impl AppearancePage {
                         cx.listener(move |this, _, _, cx| this.apply(|s| s.background = bg, cx)),
                     )
             }))
+    }
+
+    fn indicators(
+        theme: Background,
+        selected: AmbientStyle,
+        preview: Option<(AmbientStyle, Instant)>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let options = [
+            (AmbientStyle::Ribbon, "Ribbon"),
+            (AmbientStyle::Glint, "Glint"),
+            (AmbientStyle::Fan, "Fan"),
+            (AmbientStyle::None, "None"),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(heading("Ambient indicator"))
+                    .when(!cx.reduce_motion(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child("Hover to preview"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .children(options.map(|(style, label)| {
+                        let active = style == selected;
+                        let start = preview
+                            .filter(|(target, _)| *target == style)
+                            .map(|(_, time)| time);
+                        div()
+                            .id(label)
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
+                            .cursor_pointer()
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(|s| s.bg(rgb(LINE)))
+                            .rounded_lg()
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w_full()
+                                    .h(px(46.))
+                                    .rounded_lg()
+                                    .bg(rgb(theme.color()))
+                                    .border_2()
+                                    .border_color(if active {
+                                        rgb(ACCENT)
+                                    } else {
+                                        rgba(0xffffff20)
+                                    })
+                                    .hover(|s| {
+                                        s.border_color(rgb(if active { ACCENT } else { 0x8a8a92 }))
+                                    })
+                                    .when(style != AmbientStyle::None, |d| {
+                                        d.child(crate::ui::ambient::mark(
+                                            style, theme, 30., start, false,
+                                        ))
+                                    })
+                                    .when(style == AmbientStyle::None, |d| {
+                                        d.child(
+                                            div()
+                                                .w(px(16.))
+                                                .h(px(2.))
+                                                .rounded_full()
+                                                .bg(rgb(theme.muted())),
+                                        )
+                                    })
+                                    .when(active, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .right(px(8.))
+                                                .text_color(rgb(theme.ink()))
+                                                .text_size(px(14.))
+                                                .child("✓"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(if active { ACCENT } else { MUTED }))
+                                    .child(label),
+                            )
+                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                if style != AmbientStyle::None && !cx.reduce_motion() {
+                                    if *hovered {
+                                        this.preview = Some((style, Instant::now()));
+                                    } else if this
+                                        .preview
+                                        .is_some_and(|(current, _)| current == style)
+                                    {
+                                        this.preview = None;
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    this.apply(|s| s.ambient = style, cx);
+                                }
+                            }))
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                this.apply(|s| s.ambient = style, cx)
+                            }))
+                    })),
+            )
     }
 
     fn shape(floating: bool, cx: &Context<Self>) -> Div {
@@ -403,7 +544,7 @@ impl Render for AppearancePage {
                                     .relative()
                                     .flex()
                                     .justify_center()
-                                    .child(preview(layout, gap, theme, open))
+                                    .child(preview(layout, gap, theme, open, s.ambient))
                                     .child(
                                         div()
                                             .absolute()
@@ -422,6 +563,7 @@ impl Render for AppearancePage {
                             .child(heading("Theme"))
                             .child(Self::themes(theme, cx)),
                     )
+                    .child(Self::indicators(theme, s.ambient, self.preview, cx))
                     .child(Self::shape(layout.floating, cx))
                     .child(rule())
                     .child(

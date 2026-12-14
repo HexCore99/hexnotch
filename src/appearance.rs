@@ -78,6 +78,16 @@ impl AnimationSettings {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AmbientStyle {
+    #[default]
+    Ribbon,
+    Glint,
+    Fan,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Background {
     #[default]
     Black,
@@ -367,6 +377,7 @@ pub struct AppearanceSettings {
     pub popups: Popups,
     pub layout: Layout,
     pub background: Background,
+    pub ambient: AmbientStyle,
     pub corners: Corners,
     pub animation: AnimationSettings,
     pub clipboard: ClipboardSettings,
@@ -400,6 +411,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             background: Background::Black,
+            ambient: AmbientStyle::Ribbon,
             popups: Popups::default(),
             layout: Layout::default(),
             corners: Corners::Rounded,
@@ -642,10 +654,31 @@ mod tests {
     }
 
     #[test]
+    fn ambient_preferences_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings: AppearanceSettings =
+            serde_json::from_str(r#"{"background":"rose"}"#).unwrap();
+        assert_eq!(settings.ambient, AmbientStyle::Ribbon);
+        for style in [
+            AmbientStyle::Glint,
+            AmbientStyle::Fan,
+            AmbientStyle::None,
+            AmbientStyle::Ribbon,
+        ] {
+            settings.ambient = style;
+            settings.save_to(dir.path()).unwrap();
+            let restored = AppearanceSettings::load_from(dir.path());
+            assert_eq!(restored.ambient, style);
+            assert_eq!(restored.background, Background::Rose);
+        }
+    }
+
+    #[test]
     fn missing_and_malformed_files_use_defaults() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let defaults = AppearanceSettings {
             background: Background::Black,
+            ambient: AmbientStyle::Ribbon,
             popups: Popups::default(),
             layout: Layout::default(),
             corners: Corners::Rounded,
@@ -890,6 +923,7 @@ mod tests {
         let directory = temp.path().join("wi-notch");
         let settings = AppearanceSettings {
             background: Background::Charcoal,
+            ambient: AmbientStyle::Glint,
             popups: Popups::default(),
             layout: Layout::default(),
             corners: Corners::Square,
