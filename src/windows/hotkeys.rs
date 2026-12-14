@@ -45,6 +45,29 @@ pub struct Chord {
     key: u32,
 }
 
+pub fn default_bindings() -> Bindings {
+    let alt = |key| {
+        Some(Chord {
+            mods: MOD_ALT.0,
+            key,
+        })
+    };
+    let ctrl_shift = |key: u8| {
+        Some(Chord {
+            mods: MOD_CONTROL.0 | MOD_SHIFT.0,
+            key: key.into(),
+        })
+    };
+    ACTIONS.map(|action| match action {
+        Action::Next => alt(39),
+        Action::Previous => alt(37),
+        Action::Search => alt(32),
+        Action::Clipboard => ctrl_shift(b'V'),
+        Action::Music => ctrl_shift(b'M'),
+        Action::Expand | Action::Shrink | Action::Calendar => None,
+    })
+}
+
 impl Chord {
     pub fn parse(k: &gpui::Keystroke) -> Option<Self> {
         let m = k.modifiers;

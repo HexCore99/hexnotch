@@ -28,7 +28,7 @@ Find **Apps**, **Files**, or **Folders** by name. **Apps** includes installed ap
 - **Recent** shows up to 12 apps launched through wi-notch, newest first. **Favorites** holds pinned apps, files, and folders. Both groups appear side by side when the search field is empty.
 - Type to see up to 60 ranked results. Toggle either group to revisit it without losing your query. Clear the field to restore both groups. **Ctrl+Backspace** removes the previous word. **Esc** closes a context menu or clears the query.
 - Right-click a result to pin it, copy its path, or inspect its properties. You can also run an app as administrator, create a desktop shortcut, choose how to open a file, or open a folder in a terminal.
-- Choose **Locations** or **Settings → Search** to add folders or whole drives. The defaults are Desktop, Documents, and Downloads. Removing a location leaves the files untouched.
+- Choose **Locations** or **Settings → Search** to add folders or whole drives. The defaults are Desktop, Documents, Downloads, and all fixed drives. Removing a location leaves the files untouched.
 
 Search indexes names and watches selected locations for changes. You can search during indexing, though results may be incomplete on large drives. The scanner rotates between locations and skips links and junctions to avoid loops. If a game library points to another drive, add its target folder in **Settings → Search**. Switching pages keeps the index ready. Disabling Search releases it, and enabling Search builds it again.
 
@@ -36,7 +36,7 @@ Search indexes names and watches selected locations for changes. You can search 
 
 Search copied text, links, images, and files in a three-column grid. Filter by type, pin useful items, or click an entry to paste it into the previous app. **Pause** stops capture. Click **Clear** twice to remove unpinned items.
 
-In **Settings → Clipboard**, choose a limit of 5–50 items and whether to keep history across restarts. Persistence is off by default.
+In **Settings → Clipboard**, choose a limit of 5–50 items and whether to keep history across restarts. By default, wi-notch saves up to 50 items locally across restarts.
 
 ### File Shelf
 
@@ -80,7 +80,7 @@ Open the bell, select **Enable Windows notifications** if prompted, and approve 
 
 wi-notch keeps notification text in memory. When you click an alert, wi-notch looks up its original action in Windows notification history. Desktop apps, packaged Windows apps, and browsers can open a specific message or page through their registered notification handler or a deep link. Windows may ask for confirmation before opening a custom link. If the action or handler is unavailable, wi-notch opens the source app.
 
-In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, brightness, Bluetooth connection and notification popups independently. Brightness depends on Windows reporting the change. Turning off notification popups keeps notification history and sound preferences intact.
+In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, brightness, Bluetooth connection and notification popups independently. Brightness depends on Windows reporting the change. Turning off notification popups keeps notification history and sound preferences intact. The built-in notification sound is “Long Pop” by [Mixkit](https://mixkit.co/license/).
 
 ## Settings
 
@@ -100,7 +100,7 @@ Switching a page off stops its background work and releases its caches. Screen T
 
 ### Global shortcuts
 
-Open **Settings → Shortcuts**, select an action, and press a combination. All eight actions start unassigned.
+Open **Settings → Shortcuts**, select an action, and press a combination. The default shortcuts are **Alt+Left** and **Alt+Right** for previous and next page, **Alt+Space** for Search, **Ctrl+Shift+V** for Clipboard, and **Ctrl+Shift+M** for Music.
 
 Press the same shortcut again to toggle the notch. Next and Previous switch pages on every press, including when you keep the modifier held and tap the shortcut key.
 

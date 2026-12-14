@@ -54,6 +54,14 @@ fn fraction(x: Pixels, left: Pixels, width: f32) -> f32 {
     (f32::from(x - left) / width).clamp(0., 1.)
 }
 
+fn save_snapshot(track: &NowPlaying, cx: &App) {
+    if let Some(snapshot) = track.snapshot() {
+        cx.background_executor()
+            .spawn(async move { snapshot.save() })
+            .detach();
+    }
+}
+
 fn set_output(change: OutputChange, cx: &App) {
     cx.background_executor()
         .spawn(async move {
@@ -111,31 +119,118 @@ impl MusicPlayer {
             self.drag = None;
             // Dropping the task stops the refresh loop while the notch is closed.
             self.refresh_task = None;
-            self.artwork_task = None;
+            // Keep the last sample and let an in-flight cover finish. Only
+            // unloading the page or changing songs should discard them.
             return;
         }
 
-        self.update_track(None, cx);
-        self.refresh_task = Some(cx.spawn(async move |this, cx| {
-            let Some(manager) = SessionManager::connect().await else {
-                return;
-            };
+        self.start_refresh(Duration::ZERO, cx);
+    }
 
+    fn start_refresh(&mut self, mut delay: Duration, cx: &mut Context<Self>) {
+        // Replacing this task also cancels a read started before a control click.
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let mut misses = 0;
+            let mut incomplete = 0;
             loop {
-                let track = NowPlaying::read(&manager).await;
+                let executor = cx.background_executor().clone();
+                if !delay.is_zero() {
+                    executor.timer(delay).await;
+                }
+                // A media provider can stall or keep returning a cached session
+                // after Windows starts. Reacquire it without closing the player.
+                let mut track = futures_lite::future::or(
+                    async {
+                        let manager = SessionManager::connect().await?;
+                        NowPlaying::read(&manager).await
+                    },
+                    async {
+                        executor.timer(Duration::from_secs(3)).await;
+                        None
+                    },
+                )
+                .await;
+                if let Some(next) = track.as_mut() {
+                    incomplete = if next.timeline.duration == 0 {
+                        (incomplete + 1).min(6)
+                    } else {
+                        0
+                    };
+                    if incomplete == 1
+                        && this
+                            .update(cx, |player, _| player.track.is_none())
+                            .unwrap_or(false)
+                        && let Some(key) = next.cache_key()
+                        && let Some(saved) = executor
+                            .spawn(
+                                async move { crate::windows::media::PlaybackSnapshot::load(key) },
+                            )
+                            .await
+                    {
+                        next.restore(saved);
+                    }
+                }
+                misses = if track.is_some() {
+                    0
+                } else {
+                    (misses + 1).min(3)
+                };
+                delay = if misses == 0 && (1..=5).contains(&incomplete) {
+                    Duration::from_millis(200)
+                } else if matches!(misses, 1 | 2) {
+                    Duration::from_millis(300)
+                } else {
+                    Duration::from_secs(1)
+                };
                 if this
-                    .update(cx, |player, cx| player.update_track(track, cx))
+                    .update(cx, |player, cx| {
+                        if track.is_some() || (misses == 3 && player.track.is_some()) {
+                            player.update_track(track, cx);
+                        }
+                    })
                     .is_err()
                 {
                     break;
                 }
-
-                cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         }));
     }
 
-    fn update_track(&mut self, track: Option<NowPlaying>, cx: &mut Context<Self>) {
+    fn refresh_after_action(
+        &mut self,
+        previous: &NowPlaying,
+        accepted: Option<MediaAction>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refresh_task.is_none() {
+            return;
+        }
+        let Some(track) = self
+            .track
+            .as_mut()
+            .filter(|track| track.same_track(previous))
+        else {
+            return;
+        };
+        if let Some(action) = accepted {
+            track.action_accepted(action);
+            if matches!(action, MediaAction::Play | MediaAction::Pause) {
+                save_snapshot(track, cx);
+            }
+            if track.playing {
+                self.wave_started.get_or_insert_with(Instant::now);
+            } else {
+                self.wave_started = None;
+            }
+            cx.notify();
+        }
+        self.start_refresh(Duration::from_millis(150), cx);
+    }
+
+    fn update_track(&mut self, mut track: Option<NowPlaying>, cx: &mut Context<Self>) {
+        if let (Some(previous), Some(next)) = (&self.track, &mut track) {
+            next.continue_timeline(previous);
+        }
         let same_artwork = match (&self.track, &track) {
             (Some(previous), Some(next)) => previous.has_same_artwork(next),
             (None, None) => true,
@@ -145,6 +240,11 @@ impl MusicPlayer {
             self.wave_started.get_or_insert_with(Instant::now);
         } else {
             self.wave_started = None;
+        }
+        if let Some(next) = &track
+            && next.should_save(self.track.as_ref())
+        {
+            save_snapshot(next, cx);
         }
         self.track = track;
 
@@ -219,12 +319,22 @@ impl MusicPlayer {
             let pos = fraction(event.position.x, origin.get(), width);
             if enabled {
                 if seek {
-                    if let Some(track) = player.track.as_mut().filter(|t| t.can_seek) {
-                        track.elapsed = pos as f64 * track.duration as f64;
+                    if let Some(track) = player.track.as_mut().filter(|t| t.timeline.can_seek) {
+                        track.timeline.elapsed = pos as f64 * track.timeline.duration as f64;
                         track.sampled_at = Instant::now();
                         let track = track.clone();
-                        cx.spawn(async move |_, _| {
-                            let _ = track.seek(pos).await;
+                        cx.spawn(async move |this, cx| {
+                            let applied = track.seek(pos).await.unwrap_or(false);
+                            let _ = this.update(cx, |player, cx| {
+                                if applied {
+                                    save_snapshot(&track, cx);
+                                } else if let Some(current) =
+                                    player.track.as_mut().filter(|t| t.same_track(&track))
+                                {
+                                    current.reset_seek();
+                                }
+                                player.refresh_after_action(&track, None, cx)
+                            });
                         })
                         .detach();
                     }
@@ -237,6 +347,12 @@ impl MusicPlayer {
         let origin = left.clone();
         let thumb = if seek { 4. } else { 10. };
         let x = (value * width).clamp(thumb / 2., width - thumb / 2.);
+        // An indeterminate wave has no thumb or implied seek position.
+        let waiting = seek
+            && self
+                .track
+                .as_ref()
+                .is_some_and(|t| t.timeline.duration == 0);
         let gap = if seek { 6. } else { 0. };
         let bar = |offset: f32, w: f32, color: u32| {
             div()
@@ -255,7 +371,7 @@ impl MusicPlayer {
             .h(px(24.))
             .child(match self.wave_started.filter(|_| seek) {
                 Some(start) => played_wave(
-                    x - gap,
+                    if waiting { width } else { x - gap },
                     self.theme.accent(),
                     ((start.elapsed().as_secs_f64() * 12.) % 17.) as f32,
                 )
@@ -264,7 +380,11 @@ impl MusicPlayer {
             })
             .child(bar(
                 x + gap,
-                width - x - gap,
+                if waiting && self.wave_started.is_some() {
+                    0.
+                } else {
+                    width - x - gap
+                },
                 if self.theme == Background::Light {
                     0xa6a6ba
                 } else if seek {
@@ -362,8 +482,15 @@ impl MusicPlayer {
                             cx.notify();
                         }
                         if let Some(track) = player.track.clone() {
-                            cx.spawn(async move |_, _| {
-                                let _ = track.send_action(action).await;
+                            cx.spawn(async move |this, cx| {
+                                let accepted = track.send_action(action).await.unwrap_or(false);
+                                let _ = this.update(cx, |player, cx| {
+                                    player.refresh_after_action(
+                                        &track,
+                                        accepted.then_some(action),
+                                        cx,
+                                    )
+                                });
                             })
                             .detach();
                         }
@@ -394,13 +521,12 @@ impl Render for MusicPlayer {
         };
         let artist = track.map_or("", |track| track.artist.as_str());
         let (elapsed, duration) = track.map_or((0., 0), |track| {
-            let mut position = track.elapsed;
-            if track.playing && track.duration > 0 {
+            if track.playing {
                 window.request_animation_frame();
-                position += track.sampled_at.elapsed().as_secs_f64() * track.rate;
             }
-            (position.clamp(0., track.duration as f64), track.duration)
+            (track.position(Instant::now()), track.timeline.duration)
         });
+        let unknown = track.is_some() && duration == 0;
         let progress = match self.drag {
             Some((Slider::Seek, p)) => p,
             _ => elapsed as f32 / duration.max(1) as f32,
@@ -578,7 +704,7 @@ impl Render for MusicPlayer {
             .child(self.slider(
                 Slider::Seek,
                 progress,
-                track.is_some_and(|t| t.can_seek),
+                track.is_some_and(|t| t.timeline.can_seek),
                 cx,
             ))
             .child(
@@ -587,11 +713,16 @@ impl Render for MusicPlayer {
                     .justify_between()
                     .text_size(px(11.))
                     .text_color(rgb(self.theme.muted()))
-                    .child(format_time(elapsed))
-                    .child(format!(
-                        "-{}",
-                        format_time(duration.saturating_sub(elapsed))
-                    )),
+                    .child(if unknown {
+                        "--:--".to_owned()
+                    } else {
+                        format_time(elapsed)
+                    })
+                    .child(if unknown {
+                        "Duration unavailable".to_owned()
+                    } else {
+                        format!("-{}", format_time(duration.saturating_sub(elapsed)))
+                    }),
             )
     }
 }

@@ -1,5 +1,7 @@
 # TODO
+
 - [] Add GIF and Emoji Picker
+- [] Add Default Settings
 
 - [] ADD notification Grouping
 - [] add functionality for hide WHEN FullScreen

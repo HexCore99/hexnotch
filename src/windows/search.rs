@@ -8,10 +8,10 @@ use std::{
 };
 use windows::{
     Win32::{
-        Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetLogicalDrives},
+        Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW, GetLogicalDrives},
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
-            WindowsProgramming::GetPrivateProfileStringW,
+            WindowsProgramming::{DRIVE_FIXED, GetPrivateProfileStringW},
         },
         UI::{
             Shell::{
@@ -52,6 +52,9 @@ pub fn defaults() -> Vec<PathBuf> {
     [FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads]
         .into_iter()
         .filter_map(known_folder)
+        .chain(drives().into_iter().filter(|root| unsafe {
+            GetDriveTypeW(&HSTRING::from(root.as_os_str())) == DRIVE_FIXED
+        }))
         .collect()
 }
 

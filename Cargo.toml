@@ -1,6 +1,6 @@
 [package]
 name = "wi-notch"
-version = "0.8.1"
+version = "0.8.3"
 edition = "2024"
 
 [dependencies]
@@ -9,6 +9,7 @@ async-channel = "2"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10.4"
+futures-lite = "2"
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false }
 image = { version = "0.25", default-features = false, features = ["bmp", "png"] }

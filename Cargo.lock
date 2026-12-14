@@ -5469,7 +5469,7 @@ dependencies = [
 
 [[package]]
 name = "wi-notch"
-version = "0.8.1"
+version = "0.8.3"
 dependencies = [
  "adhan",
  "async-channel",
@@ -5478,6 +5478,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "crossbeam-channel",
+ "futures-lite",
  "gpui-pre",
  "gpui-pre-platform",
  "image",

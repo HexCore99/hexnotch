@@ -26,7 +26,7 @@ pub struct ClipboardSettings {
 impl Default for ClipboardSettings {
     fn default() -> Self {
         Self {
-            persistent: false,
+            persistent: true,
             history_limit: MAX_CLIPBOARD_ITEMS,
         }
     }
@@ -54,9 +54,9 @@ impl Default for AnimationSettings {
         Self {
             hover_ms: 250,
             leave_ms: 1000,
-            popup_ms: 1500,
-            expand_ms: 675,
-            shrink_ms: 675,
+            popup_ms: 2650,
+            expand_ms: 800,
+            shrink_ms: 750,
         }
     }
 }
@@ -327,12 +327,12 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             floating: false,
-            closed_width: 150,
-            closed_height: 35,
-            open_width: 480,
+            closed_width: 160,
+            closed_height: 30,
+            open_width: 505,
             open_height: crate::notch_geometry::STANDARD_HEIGHT,
-            closed_corners: 12,
-            open_corners: 12,
+            closed_corners: 8,
+            open_corners: 9,
         }
     }
 }
@@ -406,23 +406,26 @@ impl Default for AppearanceSettings {
             animation: AnimationSettings::default(),
             clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
-            top_gap: 0,
+            top_gap: 1,
             page_heights: Default::default(),
-            monitor: None,
+            monitor: Some(crate::windows::display::FOLLOW_MOUSE.to_owned()),
             open_on_startup: true,
             run_as_administrator: false,
             auto_minimal: false,
             always_minimal: false,
             sync_visualizer: false,
-            shortcuts: Default::default(),
+            shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
-            hidden_pages: vec![NotchPage::Pomodoro, NotchPage::PrayerTimes],
-            idle_collapse_delay_secs: 20,
+            hidden_pages: vec![NotchPage::PrayerTimes, NotchPage::Pomodoro],
+            idle_collapse_delay_secs: 5,
             prayer_city_id: DHAKA_ID,
-            prayer_reminders: ReminderSettings::default(),
+            prayer_reminders: ReminderSettings {
+                before: true,
+                at_start: true,
+            },
             pomodoro_session_names: Vec::new(),
             pomodoro_repeat_sound: true,
         }
@@ -507,11 +510,15 @@ impl AppearanceSettings {
             settings.insert("pomodoro_session_names".to_owned(), Value::Array(names));
         }
         let legacy = data.get("layout").is_none();
+        let legacy_floating = data
+            .get("top_gap")
+            .and_then(Value::as_u64)
+            .is_some_and(|gap| gap > 0);
         let previous_default = data.get("page_heights").is_none()
             && data.pointer("/layout/open_height").and_then(Value::as_u64) == Some(211);
         let mut settings: Self = serde_json::from_value(data).unwrap_or_default();
         if legacy {
-            settings.layout.floating = settings.top_gap > 0;
+            settings.layout.floating = legacy_floating;
             if settings.corners == Corners::Square {
                 settings.layout.closed_corners = 0;
                 settings.layout.open_corners = 0;
@@ -588,14 +595,14 @@ mod tests {
         )?;
         let mut s = AppearanceSettings::load_from(dir.path());
         for page in s.page_order {
-            assert_eq!(s.page_height(page), 285);
+            assert_eq!(s.page_height(page), 264);
         }
         s.page_heights.insert(NotchPage::Clipboard, 350);
         s.page_order.rotate_left(2);
         s.save_to(dir.path())?;
         let saved = AppearanceSettings::load_from(dir.path());
         assert_eq!(saved.page_height(NotchPage::Clipboard), 350);
-        assert_eq!(saved.page_height(NotchPage::Music), 285);
+        assert_eq!(saved.page_height(NotchPage::Music), 264);
         Ok(())
     }
 
@@ -606,7 +613,7 @@ mod tests {
         assert_eq!(old.animation.expand_ms, 425);
         assert_eq!(old.animation.leave_ms, 1000);
         assert_eq!(old.animation.hover_ms, 250);
-        assert_eq!(old.animation.popup_time().as_millis(), 1500);
+        assert_eq!(old.animation.popup_time().as_millis(), 2650);
         assert_eq!(old.popups, Popups::default());
     }
 
@@ -645,23 +652,26 @@ mod tests {
             animation: AnimationSettings::default(),
             clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
-            top_gap: 0,
+            top_gap: 1,
             page_heights: Default::default(),
-            monitor: None,
+            monitor: Some(crate::windows::display::FOLLOW_MOUSE.to_owned()),
             open_on_startup: true,
             run_as_administrator: false,
             auto_minimal: false,
             always_minimal: false,
             sync_visualizer: false,
-            shortcuts: Default::default(),
+            shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
-            hidden_pages: vec![NotchPage::Pomodoro, NotchPage::PrayerTimes],
-            idle_collapse_delay_secs: 20,
+            hidden_pages: vec![NotchPage::PrayerTimes, NotchPage::Pomodoro],
+            idle_collapse_delay_secs: 5,
             prayer_city_id: DHAKA_ID,
-            prayer_reminders: ReminderSettings::default(),
+            prayer_reminders: ReminderSettings {
+                before: true,
+                at_start: true,
+            },
             pomodoro_session_names: Vec::new(),
             pomodoro_repeat_sound: true,
         };
@@ -711,8 +721,9 @@ mod tests {
             assert!(sound.enabled);
             assert!(sound.custom_file.is_none());
         }
-        assert_eq!(settings.top_gap, 0);
-        assert_eq!(settings.monitor, None);
+        assert_eq!(settings.top_gap, 1);
+        assert!(settings.follows_mouse());
+        assert!(!settings.layout.floating);
         assert!(!settings.auto_minimal);
         assert!(!settings.always_minimal);
         assert!(!settings.sync_visualizer);
@@ -721,9 +732,9 @@ mod tests {
             settings.visible_pages().count(),
             NotchPage::DEFAULT_ORDER.len()
         );
-        assert_eq!(settings.idle_collapse_seconds(), 20);
+        assert_eq!(settings.idle_collapse_seconds(), 5);
         assert_eq!(settings.prayer_city_id, DHAKA_ID);
-        assert_eq!(settings.prayer_reminders, ReminderSettings::default());
+        assert!(settings.prayer_reminders.before && settings.prayer_reminders.at_start);
         assert!(settings.pomodoro_session_names.is_empty());
         assert!(settings.pomodoro_repeat_sound);
         Ok(())
@@ -910,7 +921,7 @@ mod tests {
             auto_minimal: true,
             always_minimal: true,
             sync_visualizer: true,
-            shortcuts: Default::default(),
+            shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
             search_favorites: vec![PathBuf::from("D:/Projects/Notes.txt")],
             search_locations: vec![PathBuf::from(r"D:\Projects")],
