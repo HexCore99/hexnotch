@@ -1,4 +1,8 @@
-use std::{env, io, os::windows::ffi::OsStrExt};
+use std::{
+    env, io,
+    os::windows::{ffi::OsStrExt, io::OwnedHandle},
+    time::{Duration, Instant},
+};
 
 use windows::{
     ApplicationModel::{StartupTask, StartupTaskState},
@@ -13,14 +17,48 @@ use windows::{
 const STARTUP_TASK_ID: &str = "WiNotchStartup";
 
 // Shared with AppMutex in packaging/wi-notch.iss, independent of the exe path.
-pub fn claim_instance() -> windows::core::Result<Option<std::os::windows::io::OwnedHandle>> {
-    claim_mutex(w!(r"Local\HexCore99.WiNotch"))
+const INSTANCE: windows::core::PCWSTR = w!(r"Local\HexCore99.WiNotch");
+
+pub fn claim_instance() -> windows::core::Result<Option<OwnedHandle>> {
+    let restart = env::args_os().find_map(|arg| {
+        arg.to_str()?
+            .strip_prefix("--standard-restart=")?
+            .parse::<u128>()
+            .ok()
+    });
+    let Some(id) = restart else {
+        return claim_mutex(INSTANCE);
+    };
+    claim_standard_restart(id, INSTANCE)
 }
 
-fn claim_mutex(
-    name: windows::core::PCWSTR,
-) -> windows::core::Result<Option<std::os::windows::io::OwnedHandle>> {
-    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+fn claim_standard_restart(
+    id: u128,
+    instance: windows::core::PCWSTR,
+) -> windows::core::Result<Option<OwnedHandle>> {
+    if is_administrator() {
+        return Ok(None);
+    }
+    // A standard process may not be allowed to open the elevated parent.
+    // Announce readiness, then wait for its instance handle to disappear.
+    let Some(_ready) = claim_mutex(windows::core::PCWSTR(ready_name(id).as_ptr()))? else {
+        return Ok(None);
+    };
+    let start = Instant::now();
+    loop {
+        match claim_mutex(instance) {
+            Ok(Some(handle)) => return Ok(Some(handle)),
+            Err(error) if error.code() != windows::Win32::Foundation::E_ACCESSDENIED => {
+                return Err(error);
+            }
+            _ if start.elapsed() >= Duration::from_secs(10) => return Ok(None),
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+fn claim_mutex(name: windows::core::PCWSTR) -> windows::core::Result<Option<OwnedHandle>> {
+    use std::os::windows::io::FromRawHandle;
     use windows::Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
         System::Threading::CreateMutexW,
@@ -48,7 +86,10 @@ pub fn is_administrator() -> bool {
 }
 
 pub fn request_administrator() -> io::Result<()> {
-    restart(true)
+    launch_elevated(&format!(
+        "--administrator-requested --restart-after={}",
+        std::process::id()
+    ))
 }
 
 fn launch_elevated(arguments: &str) -> io::Result<()> {
@@ -70,14 +111,96 @@ fn launch_elevated(arguments: &str) -> io::Result<()> {
     unsafe { ShellExecuteExW(&mut launch) }.map_err(io::Error::other)
 }
 
-pub fn restart(administrator: bool) -> io::Result<()> {
-    let arguments = format!("--restart-after={}", std::process::id());
-    if administrator {
-        return launch_elevated(&format!("--administrator-requested {arguments}"));
+fn ready_name(id: u128) -> HSTRING {
+    HSTRING::from(format!(r"Local\HexCore99.WiNotch.Ready.{id}"))
+}
+
+pub struct StandardRestart {
+    id: u128,
+    // Explorer reads the shortcut asynchronously.
+    _shortcut: Option<tempfile::TempPath>,
+}
+
+impl StandardRestart {
+    pub fn wait(self) -> io::Result<()> {
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
+        };
+        let name = ready_name(self.id);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(handle) = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Explorer didn’t start Winoch with standard permissions. Quit from the tray and open Winoch again.",
+        ))
     }
-    // A direct child would inherit elevation. Ask the desktop shell to launch it.
+}
+
+pub fn restart_standard() -> io::Result<StandardRestart> {
+    let id = windows::core::GUID::new()?.to_u128();
+    let arguments = format!("--standard-restart={id}");
     let executable = env::current_exe()?;
-    launch_from_desktop(&executable, &arguments).map_err(io::Error::other)
+    let shortcut = match launch_from_desktop(&executable, &arguments) {
+        Ok(()) => None,
+        Err(_) => Some(launch_shortcut(&executable, &arguments)?),
+    };
+    Ok(StandardRestart {
+        id,
+        _shortcut: shortcut,
+    })
+}
+
+// FindWindowSW can return no desktop dispatch. Explorer can still open a
+// shortcut in the desktop session, including its separate argument string.
+fn launch_shortcut(
+    executable: &std::path::Path,
+    arguments: &str,
+) -> io::Result<tempfile::TempPath> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows::{
+        Win32::{
+            System::{
+                Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile},
+                SystemInformation::GetWindowsDirectoryW,
+            },
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+        core::Interface,
+    };
+
+    let mut directory = [0u16; 260];
+    let length = unsafe { GetWindowsDirectoryW(Some(&mut directory)) } as usize;
+    if length == 0 || length >= directory.len() {
+        return Err(io::Error::other("Couldn’t locate Windows Explorer."));
+    }
+    let explorer = PathBuf::from(OsString::from_wide(&directory[..length])).join("explorer.exe");
+    let shortcut = tempfile::Builder::new()
+        .prefix("Winoch-")
+        .suffix(".lnk")
+        .tempfile()?
+        .into_temp_path();
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&HSTRING::from(executable))?;
+        link.SetArguments(&HSTRING::from(arguments))?;
+        #[cfg(test)]
+        link.SetShowCmd(windows::Win32::UI::WindowsAndMessaging::SW_HIDE)?;
+        let file: IPersistFile = link.cast()?;
+        file.Save(&HSTRING::from(shortcut.as_ref() as &std::path::Path), false)?;
+    }
+    std::process::Command::new(explorer)
+        .arg(&shortcut)
+        .spawn()?;
+    Ok(shortcut)
 }
 
 pub(super) fn launch_from_desktop(
@@ -128,10 +251,54 @@ fn desktop_launcher() -> windows::core::Result<windows::Win32::UI::Shell::IShell
 #[ignore = "requires an interactive Windows Explorer desktop"]
 fn resolves_desktop_launcher_for_standard_restart() {
     use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    let id = windows::core::GUID::new().unwrap().to_u128();
+    let instance = ready_name(id ^ 1);
+    let first = claim_mutex(windows::core::PCWSTR(instance.as_ptr()))
+        .unwrap()
+        .unwrap();
+    // Pass a unique test identifier through a libtest option the probe can read.
+    let arguments =
+        format!("--exact windows::startup::standard_restart_probe --ignored --skip {id}");
     unsafe { OleInitialize(None).unwrap() };
-    let result = desktop_launcher().map(drop);
+    let result = launch_shortcut(&env::current_exe().unwrap(), &arguments);
     unsafe { OleUninitialize() };
-    result.unwrap();
+    let shortcut = result.unwrap();
+    let path = shortcut.to_path_buf();
+    StandardRestart {
+        id,
+        _shortcut: Some(shortcut),
+    }
+    .wait()
+    .unwrap();
+    assert!(!path.exists());
+    drop(first);
+    // The probe acknowledges only after acquiring the released instance.
+    StandardRestart {
+        id: id ^ 2,
+        _shortcut: None,
+    }
+    .wait()
+    .unwrap();
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "child probe for Explorer restart"]
+fn standard_restart_probe() {
+    let Some(id) = env::args()
+        .next_back()
+        .and_then(|arg| arg.parse::<u128>().ok())
+    else {
+        return;
+    };
+    let instance = ready_name(id ^ 1);
+    let _instance = claim_standard_restart(id, windows::core::PCWSTR(instance.as_ptr()))
+        .unwrap()
+        .unwrap();
+    let _done = claim_mutex(windows::core::PCWSTR(ready_name(id ^ 2).as_ptr()))
+        .unwrap()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
 }
 
 // Give the old instance time to flush state and release its tray icon and hotkeys.

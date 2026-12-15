@@ -19,6 +19,7 @@ pub(super) struct SearchPage {
     save_failed: bool,
     picker_failed: bool,
     restart_error: Option<String>,
+    restarting: bool,
 }
 
 impl SearchPage {
@@ -47,13 +48,53 @@ impl SearchPage {
             save_failed: false,
             picker_failed: false,
             restart_error: None,
+            restarting: false,
         }
+    }
+
+    fn restart(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        use crate::windows::startup;
+        if self.restarting {
+            return;
+        }
+        self.restart_error = None;
+        if enabled {
+            match startup::request_administrator() {
+                Ok(()) => cx.quit(),
+                Err(error) => self.restart_error = Some(format!("Couldn’t restart. {error}")),
+            }
+        } else {
+            match startup::restart_standard() {
+                Ok(restart) => {
+                    self.restarting = true;
+                    let ready = cx
+                        .background_executor()
+                        .spawn(async move { restart.wait() });
+                    cx.spawn(async move |this, cx| match ready.await {
+                        Ok(()) => cx.update(|cx| cx.quit()),
+                        Err(error) => {
+                            let _ = this.update(cx, |page, cx| {
+                                page.restarting = false;
+                                page.restart_error = Some(format!("Couldn’t restart. {error}"));
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                Err(error) => self.restart_error = Some(format!("Couldn’t restart. {error}")),
+            }
+        }
+        cx.notify();
     }
 
     fn administrator_setting(&self, cx: &Context<Self>) -> Div {
         let enabled = self.settings.read(cx).run_as_administrator;
         let toggle = setting_switch("run-as-administrator", enabled).on_press(cx.listener(
             move |page, _, _, cx| {
+                if page.restarting {
+                    return;
+                }
                 page.restart_error = None;
                 page.save_failed = page
                     .settings
@@ -79,16 +120,12 @@ impl SearchPage {
             .flex()
             .items_center()
             .gap(px(12.))
-            .when(enabled != elevated, |controls| {
-                controls.child(button("Restart now").on_press(cx.listener(
-                    move |page, _, _, cx| match crate::windows::startup::restart(enabled) {
-                        Ok(()) => cx.quit(),
-                        Err(error) => {
-                            page.restart_error = Some(format!("Couldn’t restart. {error}"));
-                            cx.notify();
-                        }
-                    },
-                )))
+            .when(self.restarting, |controls| controls.child("Restarting…"))
+            .when(enabled != elevated && !self.restarting, |controls| {
+                controls.child(
+                    button("Restart now")
+                        .on_press(cx.listener(move |page, _, _, cx| page.restart(enabled, cx))),
+                )
             })
             .child(toggle);
         setting_group("Permissions", [setting_row("Always run as administrator", controls)])
