@@ -75,6 +75,17 @@ try {
             throw 'The new version did not open its notch window.'
         }
     }
+    # Keep Installed apps current only for the copy registered by Inno Setup.
+    # A metadata error must never roll back a successful executable update.
+    try {
+        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HexCore99.WiNotch_is1'
+        if (Test-Path -LiteralPath $key) {
+            $location = Get-ItemPropertyValue -LiteralPath $key -Name InstallLocation
+            if ([IO.Path]::Combine($location, 'wi-notch.exe') -eq $target) {
+                Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value $env:WI_NOTCH_UPDATE_VERSION
+            }
+        }
+    } catch { Write-Warning $_.Exception.Message }
 } catch {
     $failure = $_.Exception.Message
     if (!$helperReady) {

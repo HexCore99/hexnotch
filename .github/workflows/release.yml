@@ -28,7 +28,7 @@ jobs:
       - name: Run tests
         run: cargo +stable test --locked
 
-      - name: Build portable Windows x64 executable
+      - name: Build Windows x64 installer and portable executable
         if: github.ref_type == 'tag'
         id: build
         env:
@@ -50,6 +50,14 @@ jobs:
 
           "asset=$asset" >> $env:GITHUB_OUTPUT
 
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path -LiteralPath $compiler)) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $compiler "/DAppVersion=$($package.version)" packaging/wi-notch.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Publish GitHub release
         if: github.ref_type == 'tag'
         env:
@@ -58,5 +66,5 @@ jobs:
           RELEASE_ASSET: ${{ steps.build.outputs.asset }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release create $tag $env:RELEASE_ASSET --verify-tag --title "wi-notch $tag" --generate-notes
+          gh release create $tag target/Winoch-Setup-x64.exe $env:RELEASE_ASSET --verify-tag --title "wi-notch $tag" --generate-notes --notes "Download **Winoch-Setup-x64.exe** to install. The versioned executable is portable. Quit any previous copies from the tray first."
           exit $LASTEXITCODE

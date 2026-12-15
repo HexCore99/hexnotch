@@ -12,12 +12,43 @@ use windows::{
 
 const STARTUP_TASK_ID: &str = "WiNotchStartup";
 
+// Shared with AppMutex in packaging/wi-notch.iss, independent of the exe path.
+pub fn claim_instance() -> windows::core::Result<Option<std::os::windows::io::OwnedHandle>> {
+    claim_mutex(w!(r"Local\HexCore99.WiNotch"))
+}
+
+fn claim_mutex(
+    name: windows::core::PCWSTR,
+) -> windows::core::Result<Option<std::os::windows::io::OwnedHandle>> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+        System::Threading::CreateMutexW,
+    };
+
+    // Only the handle lifetime matters. Windows closes it even on a crash.
+    let handle = unsafe { CreateMutexW(None, false, name)? };
+    let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    Ok((!exists).then_some(handle))
+}
+
+#[test]
+fn duplicate_launch_is_blocked_until_the_first_handle_closes() {
+    let name = HSTRING::from(format!(r"Local\WiNotch.Test.{}", std::process::id()));
+    let name_ptr = windows::core::PCWSTR(name.as_ptr());
+    let first = claim_mutex(name_ptr).unwrap().unwrap();
+    assert!(claim_mutex(name_ptr).unwrap().is_none());
+    drop(first);
+    assert!(claim_mutex(name_ptr).unwrap().is_some());
+}
+
 pub fn is_administrator() -> bool {
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
 }
 
 pub fn request_administrator() -> io::Result<()> {
-    launch_elevated("--administrator-requested")
+    restart(true)
 }
 
 fn launch_elevated(arguments: &str) -> io::Result<()> {

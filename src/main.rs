@@ -23,6 +23,14 @@ fn main() {
         return;
     }
     windows::startup::wait_for_restart();
+    let _instance = match windows::startup::claim_instance() {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("Couldn’t acquire the WiNotch instance lock: {error}");
+            return;
+        }
+    };
     let mut settings = AppearanceSettings::load();
     // The updater must confirm this exact process before its rollback deadline.
     if settings.run_as_administrator

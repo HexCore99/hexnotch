@@ -10,9 +10,9 @@ To unregister the development app for your account, close it and run `Get-AppxPa
 
 [Windows notification listener](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/notification-listener) · [Development registration](https://learn.microsoft.com/powershell/module/appx/add-appxpackage?view=windows-11)
 
-## Build a signed Windows x64 installer
+## Optional signed MSIX installer
 
-The public installer is one executable with a signed MSIX inside it. It registers wi-notch for the current Windows user and opens the app. On first use of the notification center, Windows asks the user for permission to read notifications.
+This separate build path provides Windows package identity for the notification listener. The GitHub release workflow uses the unpackaged Inno Setup installer below.
 
 1. Build the MSIX with the exact subject of your signing certificate. Use a four-part package version higher than the last public package version and include the release's third-party notices.
 
@@ -32,8 +32,10 @@ The public installer is one executable with a signed MSIX inside it. It register
 
 4. Sign and timestamp `target\installer\wi-notch-setup-x64.exe`. Verify its signature and test installation, launch, and the notification permission prompt on Windows 11 x64 with Developer Mode off before publishing.
 
-## Publish a portable release
+## Publish the Windows installer and portable release
 
-Update the version in `Cargo.toml` and refresh `Cargo.lock`. Push a new stable tag that matches the version, for example `v0.3.0`, from the release commit on `main`. The release workflow tests the tag and uploads `wi-notch-v0.3.0-windows-x64.exe` to GitHub Releases. Pushes to `main` run tests.
+Update the version in `Cargo.toml` and refresh `Cargo.lock`. Push a new stable tag matching the version from the release commit on `main`. The workflow tests the tag and publishes `Winoch-Setup-x64.exe` and `wi-notch-v<version>-windows-x64.exe`. Pushes to `main` run tests.
 
-The portable updater uses the official GitHub release asset and its SHA-256 digest. Users on older builds first download a release with the **Update** section manually.
+To build Setup locally, stage the versioned executable in `target` using the release workflow's build flags. Run `ISCC.exe /DAppVersion=0.9.3 packaging/wi-notch.iss` with Inno Setup 6.4 or newer, substituting the Cargo version. The output is in `target`. Keep the AppId stable across upgrades and the AppMutex in sync with `src/windows/startup.rs`.
+
+Both variants update from the versioned executable and its GitHub SHA-256 digest. Updating a portable copy leaves it portable. Run Setup once to register an installation.

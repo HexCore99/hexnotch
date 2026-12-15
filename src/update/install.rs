@@ -25,7 +25,7 @@ pub struct PortableInstall {
 impl PortableInstall {
     pub fn detect() -> Result<Self, &'static str> {
         if !cfg!(wi_notch_portable_release) {
-            return Err("Automatic installation is available in official portable builds.");
+            return Err("Automatic installation is available in official Windows releases.");
         }
         let mut length = 0;
         if unsafe { GetCurrentPackageFullName(&mut length, None) } != APPMODEL_ERROR_NO_PACKAGE {
@@ -92,6 +92,7 @@ impl PortableInstall {
             .env("WI_NOTCH_UPDATE_PARENT_PID", process::id().to_string())
             .env("WI_NOTCH_UPDATE_ORIGINAL_DIGEST", original_digest)
             .env("WI_NOTCH_UPDATE_NEW_DIGEST", &release.digest)
+            .env("WI_NOTCH_UPDATE_VERSION", release.version.to_string())
             .env_remove(STARTUP_MARKER)
             .env_remove("WI_NOTCH_UPDATE_FAILURE")
             .spawn()?;
