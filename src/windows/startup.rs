@@ -20,23 +20,26 @@ const STARTUP_TASK_ID: &str = "WiNotchStartup";
 const INSTANCE: windows::core::PCWSTR = w!(r"Local\HexCore99.WiNotch");
 
 pub fn claim_instance() -> windows::core::Result<Option<OwnedHandle>> {
-    let restart = env::args_os().find_map(|arg| {
-        arg.to_str()?
-            .strip_prefix("--standard-restart=")?
-            .parse::<u128>()
-            .ok()
-    });
-    let Some(id) = restart else {
-        return claim_mutex(INSTANCE);
-    };
-    claim_standard_restart(id, INSTANCE)
+    for arg in env::args_os() {
+        let Some(arg) = arg.to_str() else { continue };
+        for (prefix, elevated) in [
+            ("--standard-restart=", false),
+            ("--elevated-restart=", true),
+        ] {
+            if let Some(id) = arg.strip_prefix(prefix).and_then(|id| id.parse().ok()) {
+                return claim_restart(id, INSTANCE, elevated);
+            }
+        }
+    }
+    claim_mutex(INSTANCE)
 }
 
-fn claim_standard_restart(
+fn claim_restart(
     id: u128,
     instance: windows::core::PCWSTR,
+    elevated: bool,
 ) -> windows::core::Result<Option<OwnedHandle>> {
-    if is_administrator() {
+    if is_administrator() != elevated {
         return Ok(None);
     }
     // A standard process may not be allowed to open the elevated parent.
@@ -85,11 +88,25 @@ pub fn is_administrator() -> bool {
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
 }
 
-pub fn request_administrator() -> io::Result<()> {
-    launch_elevated(&format!(
-        "--administrator-requested --restart-after={}",
-        std::process::id()
-    ))
+// ShellExecuteEx and Explorer can pump window messages during UAC. Never
+// run them inside a GPUI event callback while the view is borrowed.
+pub fn restart_async(elevated: bool) -> io::Result<async_channel::Receiver<io::Result<()>>> {
+    let (send, receive) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("Winoch restart".into())
+        .spawn(move || {
+            let _ = send.try_send(restart(elevated));
+        })?;
+    Ok(receive)
+}
+
+// Called before GPUI starts or on the dedicated restart thread.
+pub fn restart(elevated: bool) -> io::Result<()> {
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    unsafe { OleInitialize(None)? };
+    let pending = begin_restart(elevated);
+    unsafe { OleUninitialize() };
+    pending?.wait()
 }
 
 fn launch_elevated(arguments: &str) -> io::Result<()> {
@@ -115,14 +132,14 @@ fn ready_name(id: u128) -> HSTRING {
     HSTRING::from(format!(r"Local\HexCore99.WiNotch.Ready.{id}"))
 }
 
-pub struct StandardRestart {
+struct PendingRestart {
     id: u128,
     // Explorer reads the shortcut asynchronously.
     _shortcut: Option<tempfile::TempPath>,
 }
 
-impl StandardRestart {
-    pub fn wait(self) -> io::Result<()> {
+impl PendingRestart {
+    fn wait(self) -> io::Result<()> {
         use windows::Win32::{
             Foundation::CloseHandle,
             System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
@@ -140,20 +157,24 @@ impl StandardRestart {
         }
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "Explorer didn’t start Winoch with standard permissions. Quit from the tray and open Winoch again.",
+            "Winoch didn’t confirm the requested permissions. The current instance is still running.",
         ))
     }
 }
 
-pub fn restart_standard() -> io::Result<StandardRestart> {
+fn begin_restart(elevated: bool) -> io::Result<PendingRestart> {
     let id = windows::core::GUID::new()?.to_u128();
+    if elevated {
+        launch_elevated(&format!("--elevated-restart={id}"))?;
+        return Ok(PendingRestart {
+            id,
+            _shortcut: None,
+        });
+    }
     let arguments = format!("--standard-restart={id}");
     let executable = env::current_exe()?;
-    let shortcut = match launch_from_desktop(&executable, &arguments) {
-        Ok(()) => None,
-        Err(_) => Some(launch_shortcut(&executable, &arguments)?),
-    };
-    Ok(StandardRestart {
+    let shortcut = launch_from_desktop(&executable, &arguments)?;
+    Ok(PendingRestart {
         id,
         _shortcut: shortcut,
     })
@@ -206,7 +227,14 @@ fn launch_shortcut(
 pub(super) fn launch_from_desktop(
     executable: &std::path::Path,
     arguments: &str,
-) -> windows::core::Result<()> {
+) -> io::Result<Option<tempfile::TempPath>> {
+    match shell_execute(executable, arguments) {
+        Ok(()) => Ok(None),
+        Err(_) => launch_shortcut(executable, arguments).map(Some),
+    }
+}
+
+fn shell_execute(executable: &std::path::Path, arguments: &str) -> windows::core::Result<()> {
     use windows::{Win32::System::Variant::VARIANT, core::BSTR};
     let empty = VARIANT::default();
     let file = BSTR::from_wide(&executable.as_os_str().encode_wide().collect::<Vec<_>>());
@@ -250,6 +278,19 @@ fn desktop_launcher() -> windows::core::Result<windows::Win32::UI::Shell::IShell
 #[test]
 #[ignore = "requires an interactive Windows Explorer desktop"]
 fn resolves_desktop_launcher_for_standard_restart() {
+    verify_restart(false);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires accepting the Windows administrator prompt"]
+fn restarts_with_administrator_permissions() {
+    assert!(!is_administrator());
+    std::thread::spawn(|| verify_restart(true)).join().unwrap();
+}
+
+#[cfg(test)]
+fn verify_restart(elevated: bool) {
     use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
     let id = windows::core::GUID::new().unwrap().to_u128();
     let instance = ready_name(id ^ 1);
@@ -258,22 +299,26 @@ fn resolves_desktop_launcher_for_standard_restart() {
         .unwrap();
     // Pass a unique test identifier through a libtest option the probe can read.
     let arguments =
-        format!("--exact windows::startup::standard_restart_probe --ignored --skip {id}");
+        format!("--exact windows::startup::restart_probe --ignored --skip {id}-{elevated}");
     unsafe { OleInitialize(None).unwrap() };
-    let result = launch_shortcut(&env::current_exe().unwrap(), &arguments);
+    let result = if elevated {
+        launch_elevated(&arguments).map(|_| None)
+    } else {
+        launch_shortcut(&env::current_exe().unwrap(), &arguments).map(Some)
+    };
     unsafe { OleUninitialize() };
     let shortcut = result.unwrap();
-    let path = shortcut.to_path_buf();
-    StandardRestart {
+    let path = shortcut.as_ref().map(|p| p.to_path_buf());
+    PendingRestart {
         id,
-        _shortcut: Some(shortcut),
+        _shortcut: shortcut,
     }
     .wait()
     .unwrap();
-    assert!(!path.exists());
+    assert!(path.is_none_or(|p| !p.exists()));
     drop(first);
     // The probe acknowledges only after acquiring the released instance.
-    StandardRestart {
+    PendingRestart {
         id: id ^ 2,
         _shortcut: None,
     }
@@ -284,43 +329,21 @@ fn resolves_desktop_launcher_for_standard_restart() {
 #[cfg(test)]
 #[test]
 #[ignore = "child probe for Explorer restart"]
-fn standard_restart_probe() {
-    let Some(id) = env::args()
-        .next_back()
-        .and_then(|arg| arg.parse::<u128>().ok())
-    else {
+fn restart_probe() {
+    let Some((id, elevated)) = env::args().next_back().and_then(|arg| {
+        let (id, elevated) = arg.split_once('-')?;
+        Some((id.parse::<u128>().ok()?, elevated.parse::<bool>().ok()?))
+    }) else {
         return;
     };
     let instance = ready_name(id ^ 1);
-    let _instance = claim_standard_restart(id, windows::core::PCWSTR(instance.as_ptr()))
+    let _instance = claim_restart(id, windows::core::PCWSTR(instance.as_ptr()), elevated)
         .unwrap()
         .unwrap();
     let _done = claim_mutex(windows::core::PCWSTR(ready_name(id ^ 2).as_ptr()))
         .unwrap()
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
-}
-
-// Give the old instance time to flush state and release its tray icon and hotkeys.
-pub fn wait_for_restart() {
-    use windows::Win32::{
-        Foundation::CloseHandle,
-        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
-    };
-    let Some(pid) = env::args_os().find_map(|arg| {
-        arg.to_str()?
-            .strip_prefix("--restart-after=")?
-            .parse::<u32>()
-            .ok()
-    }) else {
-        return;
-    };
-    unsafe {
-        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            let _ = WaitForSingleObject(handle, 5000);
-            let _ = CloseHandle(handle);
-        }
-    }
 }
 
 pub fn is_packaged() -> bool {
