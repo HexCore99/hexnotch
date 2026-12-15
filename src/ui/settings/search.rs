@@ -58,19 +58,16 @@ impl SearchPage {
             return;
         }
         self.restart_error = None;
-        if enabled {
-            match startup::request_administrator() {
-                Ok(()) => cx.quit(),
-                Err(error) => self.restart_error = Some(format!("Couldn’t restart. {error}")),
-            }
-        } else {
-            match startup::restart_standard() {
-                Ok(restart) => {
-                    self.restarting = true;
-                    let ready = cx
-                        .background_executor()
-                        .spawn(async move { restart.wait() });
-                    cx.spawn(async move |this, cx| match ready.await {
+        match startup::restart_async(enabled) {
+            Ok(ready) => {
+                self.restarting = true;
+                cx.spawn(async move |this, cx| {
+                    let result = ready.recv().await.unwrap_or_else(|_| {
+                        Err(std::io::Error::other(
+                            "The restart task stopped unexpectedly.",
+                        ))
+                    });
+                    match result {
                         Ok(()) => cx.update(|cx| cx.quit()),
                         Err(error) => {
                             let _ = this.update(cx, |page, cx| {
@@ -79,11 +76,11 @@ impl SearchPage {
                                 cx.notify();
                             });
                         }
-                    })
-                    .detach();
-                }
-                Err(error) => self.restart_error = Some(format!("Couldn’t restart. {error}")),
+                    }
+                })
+                .detach();
             }
+            Err(error) => self.restart_error = Some(format!("Couldn’t restart. {error}")),
         }
         cx.notify();
     }

@@ -22,7 +22,6 @@ fn main() {
     if windows::file_drag::run_desktop_worker() {
         return;
     }
-    windows::startup::wait_for_restart();
     let _instance = match windows::startup::claim_instance() {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
@@ -35,10 +34,9 @@ fn main() {
     // The updater must confirm this exact process before its rollback deadline.
     if settings.run_as_administrator
         && !windows::startup::is_administrator()
-        && !std::env::args_os().any(|arg| arg == "--administrator-requested")
         && std::env::var_os("WI_NOTCH_UPDATE_STARTUP_MARKER").is_none()
     {
-        match windows::startup::request_administrator() {
+        match windows::startup::restart(true) {
             Ok(()) => return,
             Err(error) => eprintln!("Continuing without administrator access: {error}"),
         }

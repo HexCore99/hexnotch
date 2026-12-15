@@ -60,8 +60,9 @@ pub(super) async fn drag(
     let _ = unsafe { ReleaseCapture() };
     state.0.outgoing.set(true);
     let result = match startup::launch_from_desktop(&exe, &args) {
-        Ok(()) => wait_for_drop(dir.path(), executor).await,
-        Err(error) => Err(error),
+        // Explorer may read the fallback shortcut after the launch call returns.
+        Ok(_shortcut) => wait_for_drop(dir.path(), executor).await,
+        Err(error) => Err(error.into()),
     };
     state.0.outgoing.set(false);
     result
@@ -209,4 +210,73 @@ fn run(dir: &Path) -> Result<bool> {
         std::thread::sleep(Duration::from_millis(8));
     }
     start_ole(data, TransferMode::Copy, &DropState::default())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive desktop with Explorer"]
+fn image_helper_reaches_drag_ready() {
+    use ::windows::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW};
+    unsafe { OleInitialize(None).unwrap() };
+    // Exercise the helper without touching the clipboard or dropping into a real app.
+    let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+    let png = dir.path().join("test image.png");
+    fs::write(&png, include_bytes!("../../../assets/icons/wi-notch.png")).unwrap();
+    let request = Request {
+        paths: vec![png.as_os_str().encode_wide().collect()],
+        label: "Image".to_owned(),
+        png: true,
+    };
+    fs::write(
+        dir.path().join("request"),
+        serde_json::to_vec(&request).unwrap(),
+    )
+    .unwrap();
+    let args = format!(
+        r#"--exact windows::file_drag::desktop::image_helper_probe --ignored --skip "{}""#,
+        dir.path().display()
+    );
+    let _shortcut = startup::launch_from_desktop(&env::current_exe().unwrap(), &args).unwrap();
+    let now = Instant::now();
+    let ready = dir.path().join("ready");
+    let queue = loop {
+        if let Ok(bytes) = fs::read(&ready)
+            && let Ok(id) = bytes.try_into()
+        {
+            unsafe {
+                let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+            }
+            break InputQueue::connect(u32::from_le_bytes(id)).unwrap();
+        }
+        assert!(
+            now.elapsed() < Duration::from_secs(3),
+            "image helper did not start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(queue);
+    // Removing the request before signalling start cancels the gesture.
+    dir.close().unwrap();
+    unsafe { OleUninitialize() };
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "child process for image_helper_reaches_drag_ready"]
+fn image_helper_probe() {
+    let Some(dir) = env::args_os().next_back().map(PathBuf::from) else {
+        return;
+    };
+    if !dir.is_absolute()
+        || !dir
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with(PREFIX))
+    {
+        return;
+    }
+    assert!(!startup::is_administrator());
+    unsafe { OleInitialize(None).unwrap() };
+    let result = run(&dir);
+    unsafe { OleUninitialize() };
+    assert!(!result.unwrap());
 }
