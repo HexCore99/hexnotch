@@ -1,4 +1,4 @@
-use crate::appearance::{AmbientStyle, Background};
+use crate::appearance::AmbientStyle;
 use gpui::{prelude::*, *};
 use std::{
     f32::consts::{FRAC_PI_2, TAU},
@@ -53,7 +53,7 @@ fn phase(style: AmbientStyle, elapsed: Duration) -> f32 {
 
 pub(super) fn mark(
     style: AmbientStyle,
-    theme: Background,
+    theme: super::palette::Palette,
     size: f32,
     started: Option<Instant>,
     already_animating: bool,

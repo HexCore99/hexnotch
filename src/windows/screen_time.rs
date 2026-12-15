@@ -241,7 +241,7 @@ fn foreground() -> Option<PathBuf> {
     }
 }
 
-fn process_path(pid: u32) -> Option<PathBuf> {
+pub(super) fn process_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 4096];

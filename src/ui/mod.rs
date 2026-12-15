@@ -6,6 +6,7 @@ pub mod clock;
 mod music_player;
 pub mod notch;
 mod notifications;
+mod palette;
 mod prayer_times;
 mod scrollbar;
 mod settings;

@@ -9,16 +9,15 @@ use std::{
 
 use gpui::{prelude::*, *};
 
-use super::{ClosingPanel, Mode, Notch, PAGE_ARROW_WIDTH, Page, render_icon_pixels};
+use super::{
+    ClosingPanel, Mode, Notch, PAGE_ARROW_WIDTH, Page, crossed_drag_threshold, render_icon_pixels,
+};
 use crate::windows::app_icons::read_file_icon;
 use crate::windows::file_drag::{self, DropEvent, DropState, TransferMode};
 
 const TILE_HEIGHT: f32 = 82.0;
 const GAP: f32 = 6.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(750);
-
-const MUTED: u32 = 0xb6b4bf;
-const ACCENT: u32 = 0xa6e6e1;
 
 struct FileIcon {
     folder: bool,
@@ -73,7 +72,7 @@ impl Shelf {
         self.selected = self.items.iter().map(|item| item.id).collect();
     }
 
-    fn select_only(&mut self, id: usize) {
+    pub(super) fn select_only(&mut self, id: usize) {
         self.selected.clear();
         if self.items.iter().any(|item| item.id == id) {
             self.selected.insert(id);
@@ -111,11 +110,6 @@ impl Shelf {
 
 fn path_is_missing(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-}
-
-fn crossed_drag_threshold(start: Point<Pixels>, position: Point<Pixels>) -> bool {
-    let delta = position - start;
-    delta.x.abs() >= px(5.0) || delta.y.abs() >= px(5.0)
 }
 
 fn load_file_icon(path: &Path, metadata: &fs::Metadata) -> FileIcon {
@@ -262,44 +256,12 @@ impl Notch {
         cx.notify();
     }
 
-    pub(super) fn shelf_pointer_tracking(cx: &Context<Self>) -> impl IntoElement {
-        let motion = cx.listener(Self::shelf_mouse_move);
-        let release = cx.listener(|notch, event: &MouseUpEvent, _, cx| {
-            if event.button == MouseButton::Left
-                && let Some((start, id)) = notch.shelf.gesture.take()
-            {
-                if !crossed_drag_threshold(start, event.position) {
-                    // A plain click selects one card. Starting a drag consumes the gesture
-                    // first, so an existing group is preserved for the transfer.
-                    notch.shelf.select_only(id);
-                    cx.notify();
-                }
-                if !notch.hovered && notch.mode == Mode::Expanded(Some(Page::FileShelf)) {
-                    notch.set_mode(notch.hover_mode(), cx);
-                }
-            }
-        });
-        // Track the captured pointer even when its first movement leaves the notch.
-        canvas(
-            |_, _, _| (),
-            move |_, (), window, _| {
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture {
-                        motion(event, window, cx);
-                    }
-                });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture {
-                        release(event, window, cx);
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size(px(0.0))
-    }
-
-    fn shelf_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn shelf_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.shelf.gesture = None;
             return;
@@ -384,7 +346,7 @@ impl Notch {
     }
 
     pub(super) fn shelf_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Stateful<Div> {
-        let theme = self.appearance.read(cx).background;
+        let theme = self.palette;
         let muted = theme.muted();
 
         let shelf = &self.shelf;
@@ -415,38 +377,47 @@ impl Notch {
                     .gap(px(3.0))
                     .items_center()
                     .child(
-                        shelf_button("Copy", shelf.mode == TransferMode::Copy, !shelf.dragging)
-                            .on_press(cx.listener(|notch, _, _, cx| {
-                                if !notch.shelf.dragging {
-                                    notch.shelf.mode = TransferMode::Copy;
-                                    cx.notify();
-                                }
-                            })),
+                        shelf_button(
+                            theme,
+                            "Copy",
+                            shelf.mode == TransferMode::Copy,
+                            !shelf.dragging,
+                        )
+                        .on_press(cx.listener(|notch, _, _, cx| {
+                            if !notch.shelf.dragging {
+                                notch.shelf.mode = TransferMode::Copy;
+                                cx.notify();
+                            }
+                        })),
                     )
                     .child(
-                        shelf_button("Move", shelf.mode == TransferMode::Move, !shelf.dragging)
-                            .on_press(cx.listener(|notch, _, _, cx| {
-                                if !notch.shelf.dragging {
-                                    notch.shelf.mode = TransferMode::Move;
-                                    cx.notify();
-                                }
-                            })),
+                        shelf_button(
+                            theme,
+                            "Move",
+                            shelf.mode == TransferMode::Move,
+                            !shelf.dragging,
+                        )
+                        .on_press(cx.listener(|notch, _, _, cx| {
+                            if !notch.shelf.dragging {
+                                notch.shelf.mode = TransferMode::Move;
+                                cx.notify();
+                            }
+                        })),
                     )
                     .when(count > 0, |toolbar| {
                         toolbar.child(
-                            shelf_button("Select all", selected_count == count, can_drag).on_press(
-                                cx.listener(move |notch, _, _, cx| {
+                            shelf_button(theme, "Select all", selected_count == count, can_drag)
+                                .on_press(cx.listener(move |notch, _, _, cx| {
                                     if can_drag {
                                         notch.shelf.select_all();
                                         notch.shelf.status = None;
                                         cx.notify();
                                     }
-                                }),
-                            ),
+                                })),
                         )
                     })
                     .child(
-                        shelf_button("Clear", false, count > 0 && !shelf.dragging).on_press(
+                        shelf_button(theme, "Clear", false, count > 0 && !shelf.dragging).on_press(
                             cx.listener(|notch, _, _, cx| {
                                 if !notch.shelf.dragging {
                                     notch.shelf.items.clear();
@@ -533,8 +504,16 @@ impl Notch {
                             .justify_center()
                             .rounded_md()
                             .border_1()
-                            .border_color(if incoming { rgb(ACCENT) } else { rgb(0x39383d) })
-                            .text_color(if incoming { rgb(ACCENT) } else { rgb(muted) })
+                            .border_color(if incoming {
+                                rgb(theme.accent())
+                            } else {
+                                rgb(theme.border)
+                            })
+                            .text_color(if incoming {
+                                rgb(theme.accent())
+                            } else {
+                                rgb(muted)
+                            })
                             .text_size(px(12.0))
                             .child("Drop files or folders here")
                     } else {
@@ -551,8 +530,8 @@ impl Notch {
                                 .inset_0()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(ACCENT))
-                                .bg(rgba(0x7adcd918)),
+                                .border_color(rgb(theme.accent()))
+                                .bg(rgba((theme.accent() << 8) | 0x18)),
                         )
                     }),
             )
@@ -561,7 +540,11 @@ impl Notch {
                     div()
                         .flex_none()
                         .text_size(px(10.0))
-                        .text_color(if incoming { rgb(ACCENT) } else { rgb(muted) })
+                        .text_color(if incoming {
+                            rgb(theme.accent())
+                        } else {
+                            rgb(muted)
+                        })
                         .truncate()
                         .child(status),
                 )
@@ -583,6 +566,7 @@ impl Notch {
             .to_string_lossy()
             .into_owned();
         let id = item.id;
+        let theme = self.palette;
         let selected = self.shelf.selected.contains(&id);
         let file_icon = item.icon.as_ref();
         let icon = if let Some(image) = file_icon.and_then(|icon| icon.image.clone()) {
@@ -638,10 +622,10 @@ impl Notch {
             .flex_none()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if selected { ACCENT } else { 0x222226 }))
-            .bg(rgb(if selected { 0x224440 } else { 0x222226 }))
-            .text_color(rgb(0xffffff))
-            .hover(move |card| card.bg(rgb(if selected { 0x2c5652 } else { 0x2d2d33 })))
+            .border_color(rgb(if selected { theme.accent() } else { theme.card }))
+            .bg(rgb(if selected { theme.selected } else { theme.card }))
+            .text_color(rgb(theme.ink()))
+            .hover(move |card| card.bg(rgb(theme.hover)))
             .child(
                 div()
                     .id("drag-item")
@@ -692,9 +676,9 @@ impl Notch {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme.muted()))
                     .cursor_pointer()
-                    .hover(|button| button.bg(rgb(0x414149)).text_color(rgb(0xffffff)))
+                    .hover(|button| button.bg(rgb(theme.hover)).text_color(rgb(theme.ink())))
                     .child("×")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_press(window.listener_for(entity, move |notch, _, _, cx| {
@@ -709,7 +693,12 @@ impl Notch {
     }
 }
 
-fn shelf_button(label: &'static str, selected: bool, enabled: bool) -> Stateful<Div> {
+fn shelf_button(
+    theme: crate::ui::palette::Palette,
+    label: &'static str,
+    selected: bool,
+    enabled: bool,
+) -> Stateful<Div> {
     div()
         .id(label)
         .flex_none()
@@ -721,19 +710,15 @@ fn shelf_button(label: &'static str, selected: bool, enabled: bool) -> Stateful<
         .h(px(25.))
         .px(px(10.))
         .text_size(px(11.))
-        .bg(rgb(if label == "Clear" {
-            0x462c35
-        } else if selected {
-            0x86e2d0
+        .bg(rgb(if selected {
+            theme.selected
         } else {
-            0x34343b
+            theme.control
         }))
         .text_color(rgb(if label == "Clear" {
-            0xffacb3
-        } else if selected {
-            0x102821
+            theme.warning()
         } else {
-            0xeeeeef
+            theme.ink()
         }))
         .when(label != "Select all", |d| {
             d.child(
@@ -745,25 +730,17 @@ fn shelf_button(label: &'static str, selected: bool, enabled: bool) -> Stateful<
                     })
                     .size(px(13.))
                     .text_color(rgb(if label == "Clear" {
-                        0xffacb3
-                    } else if selected {
-                        0x102821
+                        theme.warning()
                     } else {
-                        0xeeeeef
+                        theme.ink()
                     })),
             )
         })
         .opacity(if enabled { 1.0 } else { 0.45 })
         .when(enabled, |button| {
-            button.cursor_pointer().hover(move |button| {
-                button.bg(rgb(if label == "Clear" {
-                    0x66313d
-                } else if selected {
-                    0xa4f4e7
-                } else {
-                    0x484850
-                }))
-            })
+            button
+                .cursor_pointer()
+                .hover(move |button| button.bg(rgb(theme.hover)))
         })
         .child(label)
 }

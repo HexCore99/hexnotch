@@ -1,3 +1,8 @@
+mod desktop;
+mod preview;
+pub use desktop::run_desktop_worker;
+
+use super::clipboard::{ClipboardMemory, dropfiles_bytes};
 use std::{
     cell::{Cell, RefCell},
     ffi::OsString,
@@ -5,12 +10,12 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
 };
+use tempfile::TempPath;
 
 use ::windows::{
     Win32::{
         Foundation::{
-            DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_FAIL, GlobalFree,
-            POINTL, S_OK,
+            DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, POINTL, S_OK,
         },
         Globalization::{CSTR_EQUAL, CompareStringOrdinal},
         System::{
@@ -18,20 +23,20 @@ use ::windows::{
                 DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
             },
             DataExchange::RegisterClipboardFormatW,
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
             Ole::{
-                CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE,
-                DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl,
-                RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+                CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE,
+                DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget,
+                IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
             },
             SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         },
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON},
             Shell::{
-                CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT,
-                CFSTR_PREFERREDDROPEFFECT, DROPFILES, DragQueryFileW, HDROP,
-                IDataObjectAsyncCapability, SHCreateDataObject,
+                CFSTR_INETURLW, CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT,
+                CFSTR_PREFERREDDROPEFFECT, DragQueryFileW, HDROP, IDataObjectAsyncCapability,
+                SHCreateDataObject,
             },
         },
     },
@@ -251,45 +256,28 @@ impl IDropSource_Impl for Source_Impl {
 }
 
 fn set_data(data: &IDataObject, id: u16, bytes: &[u8]) -> Result<()> {
-    unsafe {
-        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
-        let dest = GlobalLock(memory).cast::<u8>();
-        if dest.is_null() {
-            let _ = GlobalFree(Some(memory));
-            return Err(E_FAIL.into());
-        }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest, bytes.len());
-        let _ = GlobalUnlock(memory);
-        let medium = STGMEDIUM {
-            tymed: TYMED_HGLOBAL.0 as u32,
-            u: STGMEDIUM_0 { hGlobal: memory },
-            ..Default::default()
-        };
-        let result = data.SetData(&format(id), &medium, true);
-        if result.is_err() {
-            let _ = GlobalFree(Some(memory));
-        }
-        result
-    }
+    set_memory(data, id, ClipboardMemory::new(bytes)?)
+}
+
+fn set_memory(data: &IDataObject, id: u16, memory: ClipboardMemory) -> Result<()> {
+    let medium = STGMEDIUM {
+        tymed: TYMED_HGLOBAL.0 as u32,
+        u: STGMEDIUM_0 { hGlobal: memory.0 },
+        ..Default::default()
+    };
+    unsafe { data.SetData(&format(id), &medium, true)? };
+    // Only a successful SetData transfers ownership to the Shell.
+    std::mem::forget(memory);
+    Ok(())
 }
 
 fn data_object(paths: &[PathBuf], mode: TransferMode) -> Result<IDataObject> {
+    file_object(ClipboardMemory::new(&dropfiles_bytes(paths))?, mode)
+}
+
+fn file_object(files: ClipboardMemory, mode: TransferMode) -> Result<IDataObject> {
     let data: IDataObject = unsafe { SHCreateDataObject(None, None, None)? };
-    let header_size = std::mem::size_of::<DROPFILES>();
-    let mut bytes = vec![0; header_size];
-    // DROPFILES is a packed Windows ABI struct with a DWORD offset and a trailing BOOL.
-    bytes[..4].copy_from_slice(&(header_size as u32).to_le_bytes());
-    bytes[std::mem::offset_of!(DROPFILES, fWide)] = 1;
-    for path in paths {
-        bytes.extend(
-            path.as_os_str()
-                .encode_wide()
-                .chain([0])
-                .flat_map(u16::to_le_bytes),
-        );
-    }
-    bytes.extend([0, 0]);
-    set_data(&data, CF_HDROP.0, &bytes)?;
+    set_memory(&data, CF_HDROP.0, files)?;
     let preferred = match mode {
         TransferMode::Copy => DROPEFFECT_COPY,
         TransferMode::Move => {
@@ -339,10 +327,131 @@ fn shell_reported_move(data: &IDataObject, effect: DROPEFFECT) -> bool {
 }
 
 pub fn drag(paths: &[PathBuf], mode: TransferMode, state: &DropState) -> Result<bool> {
-    let data = data_object(paths, mode)?;
+    run_drag(data_object(paths, mode)?, mode, state)
+}
+
+// Only owned buffers cross threads. No COM object leaves the UI apartment.
+pub struct ClipboardOffer {
+    files: Option<Vec<PathBuf>>,
+    formats: Vec<(u16, ClipboardMemory)>,
+    attachment: Option<TempPath>,
+}
+
+impl ClipboardOffer {
+    pub fn text(text: &str, link: bool) -> Result<Self> {
+        let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
+        let bytes = bytemuck::cast_slice(&wide);
+        let mut formats = vec![(CF_UNICODETEXT.0, ClipboardMemory::new(bytes)?)];
+        if link {
+            let id = unsafe { RegisterClipboardFormatW(CFSTR_INETURLW) };
+            if id != 0 {
+                formats.push((id as u16, ClipboardMemory::new(bytes)?));
+            }
+        }
+        Ok(Self {
+            files: None,
+            formats,
+            attachment: None,
+        })
+    }
+
+    pub fn files(paths: &[PathBuf]) -> Result<Self> {
+        Ok(Self {
+            files: Some(paths.to_vec()),
+            formats: Vec::new(),
+            attachment: None,
+        })
+    }
+
+    pub fn text_file(text: &str) -> Result<Self> {
+        Self::attachment(text.as_bytes(), ".txt")
+    }
+
+    pub fn image(png: &[u8]) -> Result<Self> {
+        let mut offer = Self::attachment(png, ".png")?;
+        if !super::startup::is_administrator() {
+            offer.add_png(png)?;
+        }
+        Ok(offer)
+    }
+
+    fn attachment(bytes: &[u8], extension: &str) -> Result<Self> {
+        use std::io::Write;
+        let mut file = tempfile::Builder::new()
+            .prefix("WiNotch-")
+            .suffix(extension)
+            .tempfile()?;
+        file.write_all(bytes)?;
+        let mut offer = Self::files(&[file.path().to_owned()])?;
+        offer.attachment = Some(file.into_temp_path());
+        Ok(offer)
+    }
+
+    fn add_png(&mut self, png: &[u8]) -> Result<()> {
+        let id = unsafe { RegisterClipboardFormatW(::windows::core::w!("PNG")) };
+        if id != 0 {
+            self.formats.push((id as u16, ClipboardMemory::new(png)?));
+        }
+        Ok(())
+    }
+
+    fn is_png(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .and_then(|file| file.extension())
+            .is_some_and(|ext| ext == "png")
+    }
+
+    fn into_object(mut self) -> Result<(IDataObject, Option<TempPath>)> {
+        if self.is_png()
+            && self.formats.is_empty()
+            && let Some(file) = &self.attachment
+        {
+            self.add_png(&std::fs::read(file)?)?;
+        }
+        let data = match self.files {
+            Some(files) => data_object(&files, TransferMode::Copy)?,
+            None => unsafe { SHCreateDataObject(None, None, None)? },
+        };
+        for (id, memory) in self.formats {
+            set_memory(&data, id, memory)?;
+        }
+        Ok((data, self.attachment))
+    }
+
+    pub async fn drag(
+        self,
+        label: &str,
+        state: &DropState,
+        executor: &gpui::BackgroundExecutor,
+    ) -> Result<Option<TempPath>> {
+        if let Some(paths) = &self.files
+            && super::startup::is_administrator()
+        {
+            let copied = desktop::drag(paths, label, self.is_png(), state, executor).await?;
+            return Ok(self.attachment.filter(|_| copied));
+        }
+        let (data, attachment) = self.into_object()?;
+        // Drag images can be disabled by the system.
+        let _ = preview::attach(&data, label);
+        if run_drag(data, TransferMode::Copy, state)? {
+            Ok(attachment)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+// GPUI initializes OLE on its Windows UI thread. Enter the modal loop from
+// a foreground task, outside the view update, with no live GPUI borrows.
+fn run_drag(data: IDataObject, mode: TransferMode, state: &DropState) -> Result<bool> {
     if !left_button_pressed() {
         return Ok(false);
     }
+    start_ole(data, mode, state)
+}
+
+fn start_ole(data: IDataObject, mode: TransferMode, state: &DropState) -> Result<bool> {
     let source: IDropSource = Source.into();
     let allowed = match mode {
         TransferMode::Copy => DROPEFFECT_COPY,
@@ -386,6 +495,91 @@ mod tests {
     impl Drop for Ole {
         fn drop(&mut self) {
             unsafe { OleUninitialize() }
+        }
+    }
+
+    fn assert_bytes(data: &IDataObject, id: u16, expected: &[u8]) {
+        unsafe {
+            let mut medium = data.GetData(&format(id)).unwrap();
+            let handle = medium.u.hGlobal;
+            assert!(GlobalSize(handle) >= expected.len());
+            let ptr = GlobalLock(handle).cast::<u8>();
+            assert!(!ptr.is_null());
+            let received = std::slice::from_raw_parts(ptr, expected.len()).to_vec();
+            let _ = GlobalUnlock(handle);
+            ReleaseStgMedium(&mut medium);
+            assert_eq!(received, expected);
+        }
+    }
+
+    #[test]
+    fn clipboard_offers_full_unicode_text_and_url() {
+        let _ole = Ole::init();
+        let long = format!("  {}\r\nবাংলা 🌙  ", "café ".repeat(5000));
+        for (text, link) in [
+            (long.as_str(), false),
+            ("https://example.org/a?q=%20#test", true),
+        ] {
+            let (data, file) = ClipboardOffer::text(text, link)
+                .unwrap()
+                .into_object()
+                .unwrap();
+            assert!(file.is_none());
+            let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
+            assert_bytes(&data, CF_UNICODETEXT.0, bytemuck::cast_slice(&wide));
+            if link {
+                let url = unsafe { RegisterClipboardFormatW(CFSTR_INETURLW) };
+                assert_bytes(&data, url as u16, bytemuck::cast_slice(&wide));
+            }
+        }
+    }
+
+    #[test]
+    fn text_attachment_preserves_utf8_and_whitespace() {
+        let _ole = Ole::init();
+        for text in ["  One\r\nবাংলা 🌙  ", "https://example.org/a?b=%20#c"] {
+            let offer = ClipboardOffer::text_file(text).unwrap();
+            assert!(!offer.is_png());
+            let (data, file) = offer.into_object().unwrap();
+            let paths = read_paths(&data);
+            assert_eq!(paths[0].extension().unwrap(), "txt");
+            assert_eq!(fs::read(&paths[0]).unwrap(), text.as_bytes());
+            drop(file);
+            assert!(!paths[0].exists());
+        }
+    }
+
+    #[test]
+    fn image_attachment_matches_png_and_is_scoped() {
+        let _ole = Ole::init();
+        let png = b"\x89PNG\r\n\x1a\nfixture";
+        let (data, file) = ClipboardOffer::image(png).unwrap().into_object().unwrap();
+        let paths = read_paths(&data);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(fs::read(&paths[0]).unwrap(), png);
+        let id = unsafe { RegisterClipboardFormatW(::windows::core::w!("PNG")) };
+        assert_bytes(&data, id as u16, png);
+        assert_eq!(
+            reported_effect(&data, CFSTR_PREFERREDDROPEFFECT),
+            Some(DROPEFFECT_COPY)
+        );
+        drop(file);
+        assert!(!paths[0].exists());
+    }
+
+    #[test]
+    fn source_cancels_on_escape_before_release() {
+        let source: IDropSource = Source.into();
+        unsafe {
+            assert_eq!(
+                source.QueryContinueDrag(true, MODIFIERKEYS_FLAGS(0)),
+                DRAGDROP_S_CANCEL
+            );
+            assert_eq!(source.QueryContinueDrag(false, MK_LBUTTON), S_OK);
+            assert_eq!(
+                source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)),
+                DRAGDROP_S_DROP
+            );
         }
     }
 
@@ -471,7 +665,17 @@ mod tests {
                 fs::write(&file, "file").unwrap();
                 fs::create_dir(&folder).unwrap();
                 fs::write(folder.join("nested.txt"), "nested").unwrap();
-                let data = data_object(&[file.clone(), folder.clone()], mode).unwrap();
+                let paths = [file.clone(), folder.clone()];
+                let data = match mode {
+                    TransferMode::Copy => {
+                        ClipboardOffer::files(&paths)
+                            .unwrap()
+                            .into_object()
+                            .unwrap()
+                            .0
+                    }
+                    TransferMode::Move => data_object(&paths, mode).unwrap(),
+                };
                 let mut selected = effect;
                 target
                     .DragEnter(&data, MK_LBUTTON, POINTL::default(), &mut selected)

@@ -141,7 +141,7 @@ impl Notch {
     }
 
     pub(super) fn task_manager_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
-        let theme = self.appearance.read(cx).background;
+        let theme = self.palette;
         let muted = theme.muted();
 
         let state = &self.task_manager;
@@ -178,7 +178,7 @@ impl Notch {
                         .flex_1()
                         .min_w(px(0.))
                         .rounded(px(9.))
-                        .bg(rgba(0xffffff14))
+                        .bg(rgba(theme.overlay(0x14)))
                         .flex()
                         .flex_col()
                         .p(px(5.))
@@ -220,9 +220,9 @@ impl Notch {
                         .cursor_pointer()
                         .text_color(rgb(muted))
                         .when(state.sort == sort, |d| {
-                            d.bg(rgb(0x0b3639)).text_color(rgb(COLORS[0]))
+                            d.bg(rgb(theme.selected)).text_color(rgb(theme.ink()))
                         })
-                        .hover(|d| d.bg(rgba(0xffffff24)))
+                        .hover(|d| d.bg(rgba(theme.overlay(0x24))))
                         .child(label)
                         .on_press(cx.listener(move |n, _, _, cx| {
                             let state = &mut n.task_manager;
@@ -251,7 +251,7 @@ impl Notch {
                     .justify_center()
                     .items_center()
                     .rounded_md()
-                    .hover(|d| d.bg(rgba(0xffffff24)))
+                    .hover(|d| d.bg(rgba(theme.overlay(0x24))))
                     .child(
                         svg()
                             .path("open-external.svg")
@@ -341,7 +341,7 @@ impl Notch {
                                                 row.procs[0].pid
                                             )))
                                             .rounded_md()
-                                            .bg(rgba(0xffffff14))
+                                            .bg(rgba(theme.overlay(0x14)))
                                             .cursor_pointer()
                                             .hover(|d| {
                                                 d.bg(rgb(0x853e49)).text_color(rgb(0xffffff))
@@ -393,8 +393,9 @@ impl Notch {
                                 .rounded_md()
                                 .px(px(12.))
                                 .py(px(4.))
-                                .bg(rgb(if ok { 0x873843 } else { 0x323239 }))
-                                .hover(|d| d.bg(rgb(0x585865)))
+                                .bg(rgb(theme.control))
+                                .when(ok, |d| d.text_color(rgb(theme.warning())))
+                                .hover(|d| d.bg(rgb(theme.hover)))
                                 .child(label)
                                 .on_press(cx.listener(move |n, _, _, cx| {
                                     if let Some(row) = n.task_manager.confirm.take()
@@ -427,6 +428,7 @@ impl Notch {
             );
         }
         panel.child(crate::ui::scrollbar::with_scrollbar(
+            theme,
             "process-bar",
             body,
             &state.scroll,

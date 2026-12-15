@@ -27,9 +27,7 @@ use super::prayer_times;
 use super::settings::{Page as SettingsPage, SettingsView};
 use super::updates::{Updates, claim_notice};
 use super::volume::{VOLUME_HUD_SIZE, VolumeFeedback, volume_bar};
-use crate::appearance::{
-    AlertSound, AmbientStyle, AppearanceSettings, Background, NotchPage as Page,
-};
+use crate::appearance::{AlertSound, AmbientStyle, AppearanceSettings, NotchPage as Page};
 use crate::notch_geometry::{
     CHROME_HEIGHT, COLLAPSED_SIZE, EXPANDED_SIZE, FOOTER_HEIGHT, HEADER_HEIGHT, MAX_OPEN_HEIGHT,
     MAX_OPEN_WIDTH,
@@ -154,6 +152,8 @@ struct ShownPreview {
 }
 
 pub struct Notch {
+    pub(super) palette: super::palette::Palette,
+    theme_transition: super::palette::ThemeTransition,
     pub width: f32,
     pub height: f32,
 
@@ -246,7 +246,57 @@ impl ListImages {
     }
 }
 
+fn crossed_drag_threshold(start: Point<Pixels>, position: Point<Pixels>) -> bool {
+    let delta = position - start;
+    delta.x.abs() >= px(5.0) || delta.y.abs() >= px(5.0)
+}
+
 impl Notch {
+    fn drag_pointer_tracking(cx: &Context<Self>) -> impl IntoElement {
+        let motion = cx.listener(|notch, event: &MouseMoveEvent, window, cx| {
+            if notch.clipboard.gesture.is_some() {
+                notch.clipboard_mouse_move(event, cx);
+            } else if notch.shelf.gesture.is_some() {
+                notch.shelf_mouse_move(event, window, cx);
+            }
+        });
+        let release = cx.listener(|notch, event: &MouseUpEvent, _, cx| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            notch.clipboard_release(event, cx);
+            if let Some((start, id)) = notch.shelf.gesture.take() {
+                if !crossed_drag_threshold(start, event.position) {
+                    // A plain click selects one card. Starting a drag consumes the gesture
+                    // first, so an existing group is preserved for the transfer.
+                    notch.shelf.select_only(id);
+                    cx.notify();
+                }
+                if !notch.hovered && notch.mode == Mode::Expanded(Some(Page::FileShelf)) {
+                    notch.set_mode(notch.hover_mode(), cx);
+                }
+            }
+        });
+        // Track the captured pointer even when its first movement leaves the notch.
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        motion(event, window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        release(event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size(px(0.0))
+    }
+
     pub fn surface_size(compact_height: f32, screen: Size<Pixels>) -> Size<Pixels> {
         let compact_height = compact_height.max(CHROME_HEIGHT);
         size(
@@ -272,7 +322,7 @@ impl Notch {
                 settings.layout.closed_height as f32,
             );
             let style = (
-                settings.background,
+                this.palette,
                 settings.layout.open_width as f32 - 2. * PAGE_ARROW_WIDTH,
                 settings.page_height(Page::Music) as f32 - CHROME_HEIGHT,
             );
@@ -491,7 +541,7 @@ impl Notch {
         let settings = appearance.read(cx);
         let cursor_display = settings.follows_mouse().then(cursor_monitor).flatten();
         let style = (
-            settings.background,
+            settings.background.into(),
             settings.layout.open_width as f32 - 2. * PAGE_ARROW_WIDTH,
             settings.page_height(Page::Music) as f32 - CHROME_HEIGHT,
         );
@@ -598,6 +648,8 @@ impl Notch {
         })
         .detach();
         let mut notch = Self {
+            palette: style.0,
+            theme_transition: super::palette::ThemeTransition::new(style.0),
             width,
             height,
             compact_size,
@@ -708,7 +760,8 @@ impl Notch {
         {
             return;
         }
-        if self.shelf.incoming.is_some() || self.shelf.dragging {
+        if self.shelf.incoming.is_some() || self.shelf.dragging || self.clipboard.dragging.is_some()
+        {
             return;
         }
         if self.mode.closes_with_shortcut(key, self.calendar.is_some()) {
@@ -820,6 +873,9 @@ impl Notch {
         };
         if self.mode == mode {
             return;
+        }
+        if mode != Mode::Expanded(Some(Page::Clipboard)) {
+            self.clipboard.gesture = None;
         }
         let music_visible = mode == Mode::Expanded(Some(Page::Music));
         if (self.mode == Mode::Expanded(Some(Page::Music))) != music_visible {
@@ -1119,7 +1175,7 @@ impl Notch {
         } else {
             "arrow-right.svg"
         };
-        let theme = self.appearance.read(cx).background;
+        let theme = self.palette;
         div()
             .id(icon)
             .absolute()
@@ -1132,10 +1188,10 @@ impl Notch {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(rgba(0x83839026))
+            .bg(rgb(theme.control))
             .opacity(opacity)
             .cursor_pointer()
-            .hover(|d| d.bg(rgba(0x89899558)))
+            .hover(|d| d.bg(rgb(theme.hover)))
             .child(svg().path(icon).size(px(17.)).text_color(rgb(theme.ink())))
             .on_press(cx.listener(move |this, _, _, cx| this.switch_page(direction, cx)))
     }
@@ -1472,6 +1528,10 @@ impl Notch {
     }
 
     fn refresh_cursor_display(&mut self, cx: &App) -> bool {
+        // Keep the source on its display while the pointer visits a drop target.
+        if self.clipboard.dragging.is_some() {
+            return false;
+        }
         let display = self
             .appearance
             .read(cx)
@@ -1573,7 +1633,7 @@ impl Notch {
     }
 }
 
-pub(super) fn shoulders(radius: f32, theme: Background) -> impl IntoElement + Styled {
+pub(super) fn shoulders(radius: f32, theme: super::palette::Palette) -> impl IntoElement + Styled {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -1597,13 +1657,7 @@ pub(super) fn shoulders(radius: f32, theme: Background) -> impl IntoElement + St
                 }
                 path.close();
                 if let Ok(path) = path.build() {
-                    window.paint_path(
-                        path,
-                        rgba(
-                            (theme.color() << 8)
-                                | if theme == Background::Glass { 210 } else { 255 },
-                        ),
-                    );
+                    window.paint_path(path, rgba(theme.fill()));
                 }
             }
         },
@@ -1614,6 +1668,18 @@ pub(super) fn shoulders(radius: f32, theme: Background) -> impl IntoElement + St
 
 impl Render for Notch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let target = self.appearance.read(cx).background.into();
+        let (palette, animating) =
+            self.theme_transition
+                .sample(self.palette, target, Instant::now(), cx.reduce_motion());
+        if animating {
+            window.request_animation_frame();
+        }
+        self.palette = palette;
+        if self.music_player.read(cx).theme != palette {
+            self.music_player
+                .update(cx, |player, _| player.theme = palette);
+        }
         let body = self.render_notch(window, cx);
         let settings = self.appearance.read(cx);
         let radius = self.shoulder(settings);
@@ -1624,7 +1690,7 @@ impl Render for Notch {
             .child(body)
             .when(radius > 0., |root| {
                 root.child(
-                    shoulders(radius, settings.background)
+                    shoulders(radius, self.palette)
                         .left(bounds.origin.x)
                         .top(px(0.))
                         .w(bounds.size.width),
@@ -1832,7 +1898,10 @@ impl Notch {
         }
         let was_hovered = self.hovered;
         self.track_hover(
-            self.keyboard_open || (hovered && !self.suppress_hover),
+            self.keyboard_open
+                || self.clipboard.dragging.is_some()
+                || (self.clipboard.gesture.is_some() && file_drag::left_button_pressed())
+                || (hovered && !self.suppress_hover),
             now,
             cx,
         );
@@ -1868,8 +1937,7 @@ impl Notch {
             .as_ref()
             .map_or(1.0, |(frame, _)| frame.opacity);
         let settings = self.appearance.read(cx);
-        let background = settings.background.color();
-        let theme = settings.background;
+        let theme = self.palette;
         let layout = settings.layout;
         let ambient = settings.ambient;
         // Only the unobstructed clock restores this state. Banners and panels end the gesture.
@@ -2147,12 +2215,14 @@ impl Notch {
             .items_center()
             .overflow_hidden()
             .when(
-                self.mode == Mode::Expanded(Some(Page::FileShelf)) || self.shelf.gesture.is_some(),
-                |notch| notch.child(Self::shelf_pointer_tracking(cx)),
+                matches!(
+                    self.mode,
+                    Mode::Expanded(Some(Page::FileShelf | Page::Clipboard))
+                ) || self.shelf.gesture.is_some()
+                    || self.clipboard.gesture.is_some(),
+                |notch| notch.child(Self::drag_pointer_tracking(cx)),
             )
-            .bg(rgba(
-                (background << 8) | if theme == Background::Glass { 210 } else { 255 },
-            ))
+            .bg(rgba(theme.fill()))
             .rounded_b(radius)
             .when(layout.floating, |n| n.rounded_t(radius))
             .text_color(rgb(theme.ink()))
@@ -2161,7 +2231,7 @@ impl Notch {
         if let Some((reminder, _)) = standalone_reminder {
             return notch
                 .justify_center()
-                .child(prayer_times::reminder_banner(reminder).opacity(player_opacity));
+                .child(prayer_times::reminder_banner(theme, reminder).opacity(player_opacity));
         }
 
         if let Some(message) = update_banner {
@@ -2205,7 +2275,7 @@ impl Notch {
         if let Some(volume) = volume_hud.and(volume) {
             let opacity = ((self.height - COLLAPSED_SIZE.1) / 22.0).clamp(0.0, 1.0);
             return notch.justify_center().child(
-                volume_bar(volume)
+                volume_bar(theme, volume)
                     .w(px((width - 30.0).max(0.0)))
                     .opacity(opacity),
             );
@@ -2226,6 +2296,7 @@ impl Notch {
             return notch.child(
                 self.notifications
                     .preview(
+                        theme,
                         toast,
                         Some(move |key, cx: &mut App| {
                             let _ =
@@ -2258,7 +2329,7 @@ impl Notch {
             .items_center()
             .opacity(header_opacity * clock_opacity);
         let header = if let Some((reminder, _)) = self.prayer_banner {
-            header.child(prayer_times::reminder_banner(reminder))
+            header.child(prayer_times::reminder_banner(theme, reminder))
         } else if player_opacity > 0.
             && matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications)
         {
@@ -2304,14 +2375,15 @@ impl Notch {
             } else if let Some(frame) =
                 volume.filter(|_| visible_page != Some(Page::Music) || calendar_open)
             {
-                info.justify_center().child(volume_bar(frame).w(px(220.)))
+                info.justify_center()
+                    .child(volume_bar(theme, frame).w(px(220.)))
             } else {
                 info.child(label).child(time)
             }
         } else if let Some(volume) = volume {
             let available_width = (self.width - 88.0).clamp(0.0, 226.0);
             header.child(
-                volume_bar(volume)
+                volume_bar(theme, volume)
                     .w(px(available_width + volume.stretch.abs()))
                     .relative()
                     .left(px(volume.stretch / 2.0)),
@@ -2536,32 +2608,47 @@ impl Notch {
                             .relative()
                             .when(show_notification_toolbar, |panel| {
                                 panel.child(self.notifications.toolbar(
+                                    theme,
                                     cx.listener(|this, _, _, cx| this.clear_notifications(cx)),
                                 ))
                             })
-                            .child(self.notifications.panel(
-                                list_height,
-                                window,
-                                cx.listener(move |this, event: &ScrollEvent, window, cx| {
-                                    if this.notifications.scroll(
+                            .child(
+                                self.notifications
+                                    .panel(
+                                        theme,
                                         list_height,
-                                        event.delta,
-                                        window.line_height(),
-                                    ) {
-                                        cx.notify();
-                                    }
-                                }),
-                                cx.listener(|this, _, _, cx| this.request_notification_access(cx)),
-                                move |key, cx| {
-                                    let _ = view
-                                        .update(cx, |this, cx| this.open_notification_app(key, cx));
-                                },
-                                move |key, cx| {
-                                    let _ = dismiss_view.update(cx, |notch, cx| {
-                                        notch.dismiss_notification(key, cx)
-                                    });
-                                },
-                            ))
+                                        window,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.request_notification_access(cx)
+                                        }),
+                                        move |key, cx| {
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.open_notification_app(key, cx)
+                                            });
+                                        },
+                                        move |key, cx| {
+                                            let _ = dismiss_view.update(cx, |notch, cx| {
+                                                notch.dismiss_notification(key, cx)
+                                            });
+                                        },
+                                    )
+                                    .when(
+                                        show_notification_toolbar && clear_opacity.is_none(),
+                                        |panel| {
+                                            panel.on_scroll(cx.listener(
+                                                move |this, event: &ScrollEvent, window, cx| {
+                                                    if this.notifications.scroll(
+                                                        list_height,
+                                                        event.delta,
+                                                        window.line_height(),
+                                                    ) {
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ))
+                                        },
+                                    ),
+                            )
                             .when(clear_opacity.is_some(), |panel| {
                                 panel.child(div().absolute().inset_0().occlude())
                             })
@@ -2588,7 +2675,7 @@ impl Notch {
                 |notch, preview| {
                     notch.child(
                         self.notifications
-                            .preview(&preview.toast, None::<fn(ToastKey, &mut App)>)
+                            .preview(theme, &preview.toast, None::<fn(ToastKey, &mut App)>)
                             .absolute()
                             .top(px(0.0))
                             .left((bounds.size.width - preview.size.width) / 2.0)

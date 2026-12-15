@@ -1,0 +1,212 @@
+// A WebView drop target can reject OLE data from a higher-integrity source.
+// Let Explorer start a short-lived copy at desktop permissions. Only file
+// offers need this handoff. No clipboard contents go on the command line.
+use super::*;
+use crate::windows::startup;
+use ::windows::Win32::{
+    Foundation::E_FAIL,
+    System::{
+        Ole::{OleInitialize, OleUninitialize},
+        Threading::{
+            AttachThreadInput, GetCurrentThreadId, GetProcessIdOfThread, OpenThread,
+            THREAD_QUERY_LIMITED_INFORMATION,
+        },
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    time::{Duration, Instant},
+};
+
+const ARG: &str = "--clipboard-file-drag";
+const PREFIX: &str = "wi-notch-drop-";
+
+#[derive(Serialize, Deserialize)]
+struct Request {
+    paths: Vec<Vec<u16>>,
+    label: String,
+    png: bool,
+}
+
+pub(super) async fn drag(
+    paths: &[PathBuf],
+    label: &str,
+    png: bool,
+    state: &DropState,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<bool> {
+    let request = Request {
+        paths: paths
+            .iter()
+            .map(|p| p.as_os_str().encode_wide().collect())
+            .collect(),
+        label: label.to_owned(),
+        png,
+    };
+    let dir = executor
+        .spawn(async move {
+            let dir = tempfile::Builder::new().prefix(PREFIX).tempdir()?;
+            let file = fs::File::create_new(dir.path().join("request"))?;
+            serde_json::to_writer(file, &request)?;
+            std::io::Result::Ok(dir)
+        })
+        .await?;
+    if !left_button_pressed() {
+        return Ok(false);
+    }
+    let exe = env::current_exe()?;
+    let args = format!(r#"{ARG} "{}""#, dir.path().display());
+    let _ = unsafe { ReleaseCapture() };
+    state.0.outgoing.set(true);
+    let result = match startup::launch_from_desktop(&exe, &args) {
+        Ok(()) => wait_for_drop(dir.path(), executor).await,
+        Err(error) => Err(error),
+    };
+    state.0.outgoing.set(false);
+    result
+}
+
+// The window receiving the press initiates the handoff. Only connect
+// to this same binary, and keep the thread handle alive until detach.
+struct InputQueue {
+    source: u32,
+    worker: u32,
+    handle: ::windows::Win32::Foundation::HANDLE,
+}
+
+impl InputQueue {
+    fn connect(worker: u32) -> Result<Self> {
+        unsafe {
+            let source = GetCurrentThreadId();
+            let handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, worker)?;
+            let pid = GetProcessIdOfThread(handle);
+            if pid == std::process::id()
+                || crate::windows::screen_time::process_path(pid)
+                    .is_none_or(|path| env::current_exe().as_ref().ok() != Some(&path))
+                || !AttachThreadInput(source, worker, true).as_bool()
+            {
+                let _ = ::windows::Win32::Foundation::CloseHandle(handle);
+                return Err(E_FAIL.into());
+            }
+            Ok(Self {
+                source,
+                worker,
+                handle,
+            })
+        }
+    }
+}
+
+impl Drop for InputQueue {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = AttachThreadInput(self.source, self.worker, false);
+            let _ = ::windows::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+async fn wait_for_drop(dir: &Path, executor: &gpui::BackgroundExecutor) -> Result<bool> {
+    let start = Instant::now();
+    let mut released = None;
+    let ready = dir.join("ready");
+    let mut queue = None;
+    let failed = dir.join("failed");
+    let copied = dir.join("copied");
+    let cancelled = dir.join("cancelled");
+    loop {
+        executor.timer(Duration::from_millis(25)).await;
+        if failed.exists() {
+            return Err(E_FAIL.into());
+        }
+        if copied.exists() {
+            return Ok(true);
+        }
+        if cancelled.exists() {
+            return Ok(false);
+        }
+        if queue.is_none() {
+            if !left_button_pressed() {
+                return Ok(false);
+            }
+            if start.elapsed() > Duration::from_secs(3) {
+                return Err(E_FAIL.into());
+            }
+            if let Ok(bytes) = fs::read(&ready)
+                && let Ok(id) = bytes.try_into()
+            {
+                let input = InputQueue::connect(u32::from_le_bytes(id))?;
+                queue = Some(input);
+                fs::File::create_new(dir.join("start"))?;
+            }
+        }
+        if !left_button_pressed() {
+            released.get_or_insert_with(Instant::now);
+        }
+        if released.is_some_and(|time| time.elapsed() > Duration::from_secs(4)) {
+            return Err(E_FAIL.into());
+        }
+    }
+}
+
+pub fn run_desktop_worker() -> bool {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(ARG)) {
+        return false;
+    }
+    let Some(dir) = args.next().map(PathBuf::from) else {
+        return true;
+    };
+    if startup::is_administrator()
+        || !dir.is_absolute()
+        || !dir
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with(PREFIX))
+    {
+        return true;
+    }
+    if unsafe { OleInitialize(None) }.is_ok() {
+        let result = run(&dir);
+        unsafe { OleUninitialize() };
+        let name = match result {
+            Ok(true) => "copied",
+            Ok(false) => "cancelled",
+            Err(_) => "failed",
+        };
+        let _ = fs::File::create_new(dir.join(name));
+    }
+    true
+}
+
+fn run(dir: &Path) -> Result<bool> {
+    let bytes = fs::read(dir.join("request"))?;
+    let request: Request = serde_json::from_slice(&bytes).map_err(|_| E_FAIL)?;
+    let paths: Vec<_> = request
+        .paths
+        .iter()
+        .map(|p| PathBuf::from(OsString::from_wide(p)))
+        .collect();
+    if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
+        return Err(E_FAIL.into());
+    }
+    let mut offer = ClipboardOffer::files(&paths)?;
+    if request.png {
+        offer.add_png(&fs::read(&paths[0])?)?;
+    }
+    let (data, _) = offer.into_object()?;
+
+    use std::io::Write;
+    let _ = preview::attach(&data, &request.label);
+    fs::File::create_new(dir.join("ready"))?
+        .write_all(&unsafe { GetCurrentThreadId() }.to_le_bytes())?;
+    let start = dir.join("start");
+    let now = Instant::now();
+    while !start.exists() {
+        if !dir.exists() || now.elapsed() > Duration::from_secs(3) {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    start_ole(data, TransferMode::Copy, &DropState::default())
+}

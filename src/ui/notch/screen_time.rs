@@ -15,8 +15,6 @@ use crate::windows::{
     screen_time::{self, Command, History, Usage},
 };
 
-const ACCENT: u32 = 0x4ce3dc;
-
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Period {
     #[default]
@@ -163,7 +161,7 @@ impl Notch {
     }
 
     pub(super) fn screen_time_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
-        let theme = self.appearance.read(cx).background;
+        let theme = self.palette;
         let muted = theme.muted();
 
         let state = &self.screen_time;
@@ -213,7 +211,7 @@ impl Notch {
                         .when(choice == period, |d| {
                             d.bg(rgba(0x88888844)).text_color(rgb(theme.ink()))
                         })
-                        .hover(|d| d.bg(rgba(0xffffff30)))
+                        .hover(|d| d.bg(rgba(theme.overlay(0x30))))
                         .child(label)
                         .on_press(cx.listener(move |n, _, _, cx| n.choose_period(choice, cx)))
                 },
@@ -229,10 +227,10 @@ impl Notch {
                     .items_center()
                     .cursor_pointer()
                     .text_color(rgb(muted))
-                    .hover(|d| d.text_color(rgb(0xff8585)))
+                    .hover(|d| d.text_color(rgb(theme.warning())))
                     .when(armed, |d| {
                         d.text_size(px(11.))
-                            .text_color(rgb(0xff8585))
+                            .text_color(rgb(theme.warning()))
                             .child("Clear all?")
                     })
                     .when(!armed, |d| {
@@ -257,18 +255,18 @@ impl Notch {
                     .gap(px(5.))
                     .cursor_pointer()
                     .rounded_md()
-                    .hover(|d| d.bg(rgba(0xffffff18)))
+                    .hover(|d| d.bg(rgba(theme.overlay(0x18))))
                     .child(
                         div()
                             .rounded(px(4.))
                             .w(px(16.))
                             .h(px(((chart_height - 23.) * secs as f32 / max as f32).max(3.)))
                             .bg(rgb(if selected {
-                                ACCENT
+                                theme.accent()
                             } else if secs == 0 {
-                                0x343437
+                                theme.control
                             } else {
-                                0x595960
+                                theme.border
                             })),
                     )
                     .child(
@@ -354,7 +352,7 @@ impl Notch {
                         .iter()
                         .map(|(path, usage, icon)| {
                             app_row(
-                                muted,
+                                theme,
                                 path,
                                 *usage,
                                 longest,
@@ -374,6 +372,7 @@ impl Notch {
                     d.child(div().text_size(px(12.)).child("Couldn’t save screen time"))
                 })
                 .child(crate::ui::scrollbar::with_scrollbar(
+                    theme,
                     "usage-bar",
                     list,
                     &state.scroll,
@@ -392,12 +391,13 @@ impl Notch {
 }
 
 fn app_row(
-    muted: u32,
+    theme: crate::ui::palette::Palette,
     path: &Path,
     time: Usage,
     longest: u64,
     icon: Option<Arc<RenderImage>>,
 ) -> Div {
+    let muted = theme.muted();
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let label = match name.as_ref() {
         "explorer" => "File Explorer".to_string(),
@@ -410,7 +410,7 @@ fn app_row(
         None => div()
             .size(px(19.))
             .rounded_md()
-            .bg(rgb(0x383840))
+            .bg(rgb(theme.control))
             .text_center()
             .text_size(px(12.))
             .child(label.chars().next().unwrap_or('?').to_string())
@@ -460,12 +460,12 @@ fn app_row(
                                 .flex_1()
                                 .h(px(3.))
                                 .rounded_full()
-                                .bg(rgb(0x164244))
+                                .bg(rgb(theme.control))
                                 .child(
                                     div()
                                         .h_full()
                                         .rounded_full()
-                                        .bg(rgb(ACCENT))
+                                        .bg(rgb(theme.accent()))
                                         .w(relative(time.active as f32 / longest as f32)),
                                 ),
                         )

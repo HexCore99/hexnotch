@@ -40,7 +40,6 @@ impl CalendarLayout {
     }
 }
 const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-const ACCENT: u32 = 0x67e2d4;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Item {
@@ -75,9 +74,10 @@ pub(super) struct Agenda {
 
 impl Agenda {
     pub(super) fn new(cx: &mut Context<Notch>) -> Self {
+        let owner = cx.weak_entity();
         let tasks = crate::appearance::settings_directory().and_then(|dir| load(&dir).ok());
         Self {
-            input: cx.new(|cx| TextInput::new("calendar-entry", "Add a task", cx)),
+            input: cx.new(|cx| TextInput::new("calendar-entry", "Add a task", cx).in_notch(owner)),
             error: tasks.is_none().then_some("Can’t load tasks"),
             tasks: tasks.unwrap_or_default(),
             scroll: ScrollHandle::new(),
@@ -134,10 +134,11 @@ impl Agenda {
         &self,
         date: NaiveDate,
         today: NaiveDate,
-        muted: u32,
+        theme: super::palette::Palette,
         width: f32,
         cx: &Context<Notch>,
     ) -> Div {
+        let muted = theme.muted();
         let items = self.tasks.get(&date).map_or(&[][..], Vec::as_slice);
         let count = items.iter().filter(|t| !t.done).count();
         let status = self.error.map(str::to_owned).unwrap_or_else(|| {
@@ -162,14 +163,14 @@ impl Agenda {
                     .child(
                         div()
                             .text_size(px(13.))
-                            .text_color(rgb(ACCENT))
+                            .text_color(rgb(theme.accent()))
                             .child(date.format("%A").to_string()),
                     )
                     .child(
                         div()
                             .text_size(px(10.))
                             .text_color(rgb(if self.error.is_some() {
-                                0xff9287
+                                theme.warning()
                             } else {
                                 muted
                             }))
@@ -211,12 +212,12 @@ impl Agenda {
                             .justify_center()
                             .rounded(px(5.))
                             .border_1()
-                            .border_color(rgb(if item.done { ACCENT } else { 0x777783 }))
+                            .border_color(rgb(if item.done { theme.accent() } else { 0x777783 }))
                             .cursor_pointer()
-                            .hover(|d| d.border_color(rgb(ACCENT)))
+                            .hover(|d| d.border_color(rgb(theme.accent())))
                             .when(item.done, |d| {
-                                d.bg(rgb(ACCENT))
-                                    .text_color(rgb(0x002522))
+                                d.bg(rgb(theme.accent()))
+                                    .text_color(rgb(theme.on_accent()))
                                     .text_size(px(12.))
                                     .child("✓")
                             })
@@ -247,7 +248,7 @@ impl Agenda {
                             .text_color(rgb(muted))
                             .px(px(3.))
                             .cursor_pointer()
-                            .hover(|d| d.text_color(rgb(0xff9287)))
+                            .hover(|d| d.text_color(rgb(theme.warning())))
                             .child("×")
                             .on_press(cx.listener(move |n, _, _, cx| {
                                 n.agenda.change(
@@ -290,10 +291,10 @@ impl Agenda {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(0x143d38))
-                            .text_color(rgb(ACCENT))
+                            .bg(rgb(theme.selected))
+                            .text_color(rgb(theme.accent()))
                             .cursor_pointer()
-                            .hover(|d| d.bg(rgb(0x285b56)))
+                            .hover(|d| d.bg(rgb(theme.hover)))
                             .text_size(px(19.))
                             .child("+")
                             .on_press(cx.listener(move |n, _, _, cx| n.agenda.add(date, cx))),
@@ -330,7 +331,7 @@ impl Calendar {
         self,
         today: NaiveDate,
         agenda: &Agenda,
-        theme: crate::appearance::Background,
+        theme: super::palette::Palette,
         body: Size<f32>,
         cx: &Context<Notch>,
     ) -> Div {
@@ -353,6 +354,7 @@ impl Calendar {
                     .items_center()
                     .text_size(px(13.))
                     .child(month_arrow(
+                        theme,
                         "previous-month",
                         "‹",
                         previous,
@@ -362,6 +364,7 @@ impl Calendar {
                     ))
                     .child(month.format("%B %Y").to_string())
                     .child(month_arrow(
+                        theme,
                         "next-month",
                         "›",
                         next,
@@ -400,14 +403,16 @@ impl Calendar {
                                     .text_size(px(if layout.day < 20. { 10. } else { 12. }))
                                     .cursor_pointer()
                                     .when(date == today, |d| {
-                                        d.text_color(rgb(ACCENT))
+                                        d.text_color(rgb(theme.accent()))
                                             .border_1()
-                                            .border_color(rgb(ACCENT))
+                                            .border_color(rgb(theme.accent()))
                                     })
                                     .when(date == selected, |d| {
-                                        d.bg(rgb(ACCENT)).text_color(rgb(0x002522))
+                                        d.bg(rgb(theme.accent())).text_color(rgb(theme.on_accent()))
                                     })
-                                    .when(date != selected, |d| d.hover(|d| d.bg(rgba(0xffffff22))))
+                                    .when(date != selected, |d| {
+                                        d.hover(|d| d.bg(rgba(theme.overlay(0x22))))
+                                    })
                                     .child(date.day().to_string())
                                     .when(marked, |d| {
                                         d.child(
@@ -417,9 +422,9 @@ impl Calendar {
                                                 .size(px(if layout.day < 20. { 2. } else { 3. }))
                                                 .rounded_full()
                                                 .bg(rgb(if date == selected {
-                                                    0x002522
+                                                    theme.on_accent()
                                                 } else {
-                                                    ACCENT
+                                                    theme.accent()
                                                 })),
                                         )
                                     })
@@ -444,7 +449,7 @@ impl Calendar {
                         div()
                             .id("today")
                             .cursor_pointer()
-                            .text_color(rgb(ACCENT))
+                            .text_color(rgb(theme.accent()))
                             .child("Today")
                             .on_press(
                                 cx.listener(move |n, _, _, cx| Self::select(n, today, today, cx)),
@@ -458,8 +463,8 @@ impl Calendar {
             .flex()
             .py(px(PADDING))
             .gap(px(COLUMN_GAP))
-            .child(agenda.panel(selected, today, muted, layout.agenda, cx))
-            .child(div().w(px(1.)).flex_none().bg(rgba(0xffffff20)))
+            .child(agenda.panel(selected, today, theme, layout.agenda, cx))
+            .child(div().w(px(1.)).flex_none().bg(rgba(theme.overlay(0x20))))
             .child(grid)
     }
 }
@@ -474,6 +479,7 @@ fn cell() -> Div {
 }
 
 fn month_arrow(
+    theme: super::palette::Palette,
     id: &'static str,
     icon: &'static str,
     month: Option<NaiveDate>,
@@ -495,7 +501,7 @@ fn month_arrow(
         .when_some(month, |arrow, month| {
             arrow
                 .cursor_pointer()
-                .hover(|style| style.bg(rgba(0xffffff20)))
+                .hover(|style| style.bg(rgba(theme.overlay(0x20))))
                 .on_press(cx.listener(move |notch, _, _, cx| {
                     notch.show_calendar_month(month, today, cx);
                 }))
