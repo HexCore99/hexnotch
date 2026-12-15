@@ -12,12 +12,16 @@
 
 ## Getting started
 
-1. Download the file ending in `-windows-x64.exe` from the [latest release](https://github.com/HexCore99/wi-notch/releases/latest). The portable executable is unsigned and requires **Windows 11 x64**.
-2. Put it in a folder where you want to keep it and run it. Hover over the notch to expand it.
+1. On **Windows 11 x64**, download **Winoch-Setup-x64.exe** from the [latest release](https://github.com/HexCore99/wi-notch/releases/latest). Both downloads are unsigned. Releases through v0.9.3 only offer the portable executable.
+2. Quit any older copies from the system tray, run Setup, then open **Winoch** from Start. Hover over the notch to expand it.
 3. Choose a page from the bottom row or cycle through pages with the top arrows. Click the date or calendar icon for tasks, the bell for notifications, or the gear for Settings.
 4. Open **Settings → Pages** to arrange your tools. Set up **Search** locations and **Shortcuts** to launch them from anywhere in Windows.
 
 Click or right-click the wi-notch icon in the Windows system tray to open **Settings** or **Quit**. If the icon is hidden, expand the tray beside the Windows clock.
+
+Setup installs for your Windows account in `%LOCALAPPDATA%\Programs\Winoch`. To uninstall, quit Winoch and go to **Windows Settings → Apps → Installed apps → Winoch → Uninstall**. Settings and history remain in `%LOCALAPPDATA%\wi-notch`.
+
+The versioned file ending in `-windows-x64.exe` runs directly without an uninstall entry. To remove a portable copy, turn off **Open on startup**, quit it and delete that executable. When switching to Setup, launch the installed copy once to apply your existing startup preference to the new location.
 
 ## Features and behaviour
 
@@ -167,9 +171,9 @@ The search index is temporary and is deleted when it closes. Clipboard images us
 
 ## Updates
 
-In portable builds that include the updater, open **Settings → Update** to check for a new release. **Download and update** verifies the download, replaces the current executable, and restarts wi-notch.
+In installed and portable releases, open **Settings → Update** to check for a new release. **Download and update** verifies the download, replaces the current executable, and restarts wi-notch.
 
-To update manually, close wi-notch and replace the executable with the latest release asset. Settings carry over because they are stored in `%LOCALAPPDATA%\wi-notch\settings.json`.
+To update manually, quit wi-notch and run the new Setup or replace your portable executable with the new portable file. Settings carry over because they are stored in `%LOCALAPPDATA%\wi-notch\settings.json`.
 
 ## Build from source
 
