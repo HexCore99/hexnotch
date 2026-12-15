@@ -6,6 +6,7 @@ use gpui::{prelude::*, *};
 pub(in crate::ui) struct TextChanged;
 
 pub(in crate::ui) struct TextInput {
+    notch: Option<WeakEntity<crate::ui::notch::Notch>>,
     id: &'static str,
     placeholder: &'static str,
     focus: FocusHandle,
@@ -51,6 +52,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            notch: None,
             id,
             placeholder,
             focus: cx.focus_handle(),
@@ -66,6 +68,10 @@ impl TextInput {
         }
     }
 
+    pub(in crate::ui) fn in_notch(mut self, notch: WeakEntity<crate::ui::notch::Notch>) -> Self {
+        self.notch = Some(notch);
+        self
+    }
     pub(in crate::ui) fn select_words_on_click(mut self) -> Self {
         self.select_words = true;
         self
@@ -316,6 +322,14 @@ impl EntityInputHandler for TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self
+            .notch
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .map(|n| n.read(cx).palette);
+        let accent = palette.map_or(0xba9cff, |p| p.accent());
+        let ink = palette.map_or(0xf4f4f5, |p| p.ink());
+        let muted = palette.map_or(0xa8a8aa, |p| p.muted());
         let focused = self.focus.is_focused(window);
         let focus = self.focus.clone();
         let entity = cx.entity();
@@ -349,9 +363,13 @@ impl Render for TextInput {
             .cursor(CursorStyle::IBeam)
             .rounded_md()
             .border_1()
-            .border_color(rgb(if focused { 0xba9cff } else { 0x48484c }))
-            .bg(rgb(0x28282a))
-            .text_color(rgb(0xffffff))
+            .border_color(rgb(if focused {
+                accent
+            } else {
+                palette.map_or(0x48484c, |p| p.border)
+            }))
+            .bg(rgb(palette.map_or(0x28282a, |p| p.card)))
+            .text_color(rgb(ink))
             .overflow_hidden()
             .p(px(8.0))
             .on_key_down(cx.listener(Self::key_down))
@@ -394,7 +412,7 @@ impl Render for TextInput {
                         let run = TextRun {
                             len: display.len(),
                             font: window.text_style().font(),
-                            color: rgb(if placeholder { 0xa8a8aa } else { 0xf4f4f5 }).into(),
+                            color: rgb(if placeholder { muted } else { ink }).into(),
                             background_color: None,
                             underline: None,
                             strikethrough: None,
@@ -421,7 +439,7 @@ impl Render for TextInput {
                                     point(layout.left() + left.min(right), layout.top()),
                                     size((right - left).abs(), layout.size.height),
                                 ),
-                                rgba(0xba9cff55),
+                                rgba((accent << 8) | 0x55),
                             ));
                         }
                         let _ = line.paint(
@@ -439,7 +457,7 @@ impl Render for TextInput {
                                     point(x, layout.top() + px(2.0)),
                                     size(px(1.0), px(16.0)),
                                 ),
-                                rgb(0xba9cff),
+                                rgb(accent),
                             ));
                         }
                         entity.update(cx, |input, _| input.layout = Some((line, layout)));

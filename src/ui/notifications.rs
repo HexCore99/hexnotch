@@ -288,7 +288,11 @@ impl Notifications {
         !self.unread.is_empty()
     }
 
-    pub fn toolbar(&self, clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    pub fn toolbar(
+        &self,
+        theme: super::palette::Palette,
+        clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Div {
         div()
             .h(px(TOOLBAR_HEIGHT))
             .px(px(12.0))
@@ -300,7 +304,7 @@ impl Notifications {
             .when(self.clear_failed, |toolbar| {
                 toolbar.child(
                     div()
-                        .text_color(rgb(0xffa59c))
+                        .text_color(rgb(theme.warning()))
                         .child("Windows couldn’t clear notifications."),
                 )
             })
@@ -313,10 +317,10 @@ impl Notifications {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .bg(rgb(0x28282a))
-                    .text_color(rgb(0xffffff))
+                    .bg(rgb(theme.control))
+                    .text_color(rgb(theme.ink()))
                     .cursor_pointer()
-                    .hover(|button| button.bg(rgb(0x3a3a3c)))
+                    .hover(|button| button.bg(rgb(theme.hover)))
                     .child("Clear all")
                     .on_press(clear),
             )
@@ -324,9 +328,9 @@ impl Notifications {
 
     pub fn panel(
         &mut self,
+        theme: super::palette::Palette,
         height: f32,
         window: &Window,
-        scroll: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
         enable: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         open_app: impl Fn(ToastKey, &mut App) + Clone + 'static,
         dismiss: impl Fn(ToastKey, &mut App) + Clone + 'static,
@@ -374,26 +378,24 @@ impl Notifications {
                     edge * fade
                 };
                 rows.push(
-                    self.row(toast, open_app.clone(), dismiss.clone())
+                    self.row(theme, toast, open_app.clone(), dismiss.clone())
                         .opacity(opacity),
                 );
             }
             if animating {
                 window.request_animation_frame();
             }
-            return panel
-                .when(clearing.is_none(), |panel| panel.on_scroll(scroll))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(12.0))
-                        .right(px(12.0))
-                        .top(px(first_top))
-                        .flex()
-                        .flex_col()
-                        .gap(px(ROW_GAP))
-                        .children(rows),
-                );
+            return panel.child(
+                div()
+                    .absolute()
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .top(px(first_top))
+                    .flex()
+                    .flex_col()
+                    .gap(px(ROW_GAP))
+                    .children(rows),
+            );
         }
         self.visible_since.clear();
 
@@ -417,7 +419,7 @@ impl Notifications {
                 .items_start()
                 .gap(px(6.0))
                 .text_size(px(12.0))
-                .text_color(rgb(0xb9b9b9))
+                .text_color(rgb(theme.muted()))
                 .child(message)
                 .when(
                     self.access == Access::Unspecified && !self.requesting,
@@ -428,11 +430,10 @@ impl Notifications {
                                 .px(px(8.0))
                                 .py(px(4.0))
                                 .rounded_md()
-                                .bg(rgb(0x333333))
-                                .text_color(rgb(0xffffff))
-                                .text_color(rgb(0xf5f5f5))
+                                .bg(rgb(theme.control))
+                                .text_color(rgb(theme.ink()))
                                 .cursor_pointer()
-                                .hover(|style| style.bg(rgb(0x454545)))
+                                .hover(|style| style.bg(rgb(theme.hover)))
                                 .child("Enable Windows notifications")
                                 .on_press(enable),
                         )
@@ -443,6 +444,7 @@ impl Notifications {
 
     pub fn preview(
         &self,
+        theme: super::palette::Palette,
         toast: &Toast,
         dismiss: Option<impl Fn(ToastKey, &mut App) + 'static>,
     ) -> Stateful<Div> {
@@ -461,7 +463,7 @@ impl Notifications {
                 div()
                     .relative()
                     .flex_none()
-                    .child(self.icon_tile(toast, None))
+                    .child(self.icon_tile(theme, toast, None))
                     .when(!self.unread.is_empty(), |icon| {
                         icon.child(
                             div()
@@ -474,22 +476,24 @@ impl Notifications {
                         )
                     }),
             )
-            .child(message(toast, self.error_message(key), 1))
+            .child(message(theme, toast, self.error_message(key), 1))
             .children(self.artwork_thumbnail(key))
             .child(
                 div()
                     .flex_none()
                     .text_size(px(10.0))
-                    .text_color(rgb(0x9b9b9b))
+                    .text_color(rgb(theme.muted()))
                     .child("now"),
             )
             .child(dismiss_button(
+                theme,
                 dismiss.map(|dismiss| move |cx: &mut App| dismiss(key, cx)),
             ))
     }
 
     fn row(
         &self,
+        theme: super::palette::Palette,
         toast: &Toast,
         open_app: impl Fn(ToastKey, &mut App) + 'static,
         dismiss: impl Fn(ToastKey, &mut App) + 'static,
@@ -504,20 +508,23 @@ impl Notifications {
             .flex_none()
             .relative()
             .rounded_lg()
-            .bg(rgb(0x191919))
-            .text_color(rgb(0xffffff))
+            .bg(rgb(theme.card))
+            .text_color(rgb(theme.ink()))
             .flex()
             .items_center()
             .gap(px(10.0))
             .px(px(8.0))
             .pr(px(34.0))
-            .child(self.icon_tile(toast, Some(app_accent(toast))))
-            .child(message(toast, self.error_message(key), 2))
+            .child(self.icon_tile(theme, toast, Some(app_accent(toast))))
+            .child(message(theme, toast, self.error_message(key), 2))
             .children(self.artwork_thumbnail(key))
-            .child(dismiss_button(Some(move |cx: &mut App| dismiss(key, cx))))
+            .child(dismiss_button(
+                theme,
+                Some(move |cx: &mut App| dismiss(key, cx)),
+            ))
             .when(!toast.app_id.is_empty(), |row| {
                 row.cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x262626)))
+                    .hover(|style| style.bg(rgb(theme.hover)))
                     .on_press(move |_, _, cx| open_app(key, cx))
             })
     }
@@ -540,7 +547,7 @@ impl Notifications {
         )
     }
 
-    fn icon_tile(&self, toast: &Toast, accent: Option<u32>) -> Div {
+    fn icon_tile(&self, theme: super::palette::Palette, toast: &Toast, accent: Option<u32>) -> Div {
         let fallback = || {
             toast
                 .app_name
@@ -565,14 +572,17 @@ impl Notifications {
                     .object_fit(ObjectFit::Contain),
             ),
             None => tile
-                .bg(rgb(accent.unwrap_or(0x303030)))
+                .bg(rgb(accent.unwrap_or(theme.control)))
                 .when(accent.is_some(), |tile| tile.text_color(rgb(0x151515)))
                 .child(fallback()),
         }
     }
 }
 
-fn dismiss_button(dismiss: Option<impl Fn(&mut App) + 'static>) -> Stateful<Div> {
+fn dismiss_button(
+    theme: super::palette::Palette,
+    dismiss: Option<impl Fn(&mut App) + 'static>,
+) -> Stateful<Div> {
     div()
         .id("dismiss-notification")
         .absolute()
@@ -584,12 +594,12 @@ fn dismiss_button(dismiss: Option<impl Fn(&mut App) + 'static>) -> Stateful<Div>
         .justify_center()
         .rounded_md()
         .text_size(px(17.0))
-        .text_color(rgb(0xcccccc))
+        .text_color(rgb(theme.muted()))
         .child("×")
         .when_some(dismiss, |button, dismiss| {
             button
                 .cursor_pointer()
-                .hover(|style| style.bg(rgb(0x3a3a3a)).text_color(rgb(0xffffff)))
+                .hover(|style| style.bg(rgb(theme.hover)).text_color(rgb(theme.ink())))
                 .on_press(move |_, _, cx| {
                     cx.stop_propagation();
                     dismiss(cx);
@@ -684,7 +694,12 @@ fn trim_transparent_padding(pixels: &RgbaImage) -> Option<RgbaImage> {
     Some(crop_imm(pixels, left, top, right - left, bottom - top).to_image())
 }
 
-fn message(toast: &Toast, error: Option<&str>, lines: usize) -> Div {
+fn message(
+    theme: super::palette::Palette,
+    toast: &Toast,
+    error: Option<&str>,
+    lines: usize,
+) -> Div {
     let subtitle = error.unwrap_or(if toast.body.is_empty() {
         &toast.app_name
     } else {
@@ -708,7 +723,7 @@ fn message(toast: &Toast, error: Option<&str>, lines: usize) -> Div {
                 .line_clamp(lines)
                 .text_size(px(11.0))
                 .font_weight(FontWeight::NORMAL)
-                .text_color(rgb(0xb9b9b9))
+                .text_color(rgb(theme.muted()))
                 .child(subtitle.to_owned()),
         )
 }

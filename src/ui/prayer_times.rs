@@ -14,25 +14,21 @@ const HERO_PADDING: f32 = 8.0;
 const TRACK_END: f32 = PAGE_BODY_WIDTH - 4.0;
 const MARKER_SIZE: f32 = 10.0;
 
-pub(super) fn reminder_banner(reminder: PrayerReminder) -> Div {
+pub(super) fn reminder_banner(theme: super::palette::Palette, reminder: PrayerReminder) -> Div {
     div()
         .max_w(px(248.0))
         .truncate()
         .text_size(px(14.0))
-        .text_color(rgb(GOLD))
+        .text_color(rgb(if theme.light() { 0x895400 } else { GOLD }))
         .child(reminder.message())
 }
 
 pub(super) fn panel(
     schedule: &Schedule,
     now: DateTime<Utc>,
-    theme: crate::appearance::Background,
+    theme: super::palette::Palette,
 ) -> Div {
-    let gold = if theme == crate::appearance::Background::Light {
-        0x895400
-    } else {
-        GOLD
-    };
+    let gold = if theme.light() { 0x895400 } else { GOLD };
     let local_date = now.with_timezone(&schedule.city.zone).date_naive();
     let active = schedule.active_waqt(now);
     let next = schedule.next(now);
@@ -120,13 +116,9 @@ fn timeline(
     active: Option<&Waqt<'_>>,
     next: Option<ScheduledPrayer<'_>>,
     now: DateTime<Utc>,
-    theme: crate::appearance::Background,
+    theme: super::palette::Palette,
 ) -> Div {
-    let gold = if theme == crate::appearance::Background::Light {
-        0x895400
-    } else {
-        GOLD
-    };
+    let gold = if theme.light() { 0x895400 } else { GOLD };
     let reached = reached_checkpoints(day, now);
     let track_start = prayer_position(0);
     let position = active
@@ -151,7 +143,7 @@ fn timeline(
                 .left(px(track_start))
                 .w(px(TRACK_END - track_start))
                 .h(px(2.0))
-                .bg(rgb(0x393632)),
+                .bg(rgb(theme.border)),
         )
         .when_some(fill_end, |row, end| {
             row.child(
@@ -194,7 +186,7 @@ fn timeline(
                         .mb(px(3.0))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(0x625d55))
+                        .border_color(rgb(theme.border))
                         .bg(rgb(theme.color()))
                         .when(reached[index], |marker| {
                             marker.border_color(rgb(gold)).bg(rgb(gold))

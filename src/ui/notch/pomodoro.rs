@@ -18,8 +18,6 @@ const REMINDER_INTERVAL: Duration = Duration::from_secs(30);
 const ROUNDS: u8 = 4;
 const PURPLE: u32 = 0xcf8fec;
 const BREAK_GREEN: u32 = 0x83eea4;
-const MUTED: u32 = 0xa7a2ae;
-const CONTROL: u32 = 0x222126;
 pub(super) const HEIGHT: f32 = 196.;
 const RING_SIZE: f32 = 146.0;
 const PICKER_HEIGHT: f32 = 32.0;
@@ -340,6 +338,7 @@ impl Notch {
     }
 
     pub(super) fn pomodoro_prompt(&self, cx: &Context<Self>) -> Div {
+        let theme = self.palette;
         let label = match self.pomodoro.timer.phase {
             Phase::Focus => "Start next focus session",
             Phase::ShortBreak => "Start 5 minute break",
@@ -354,7 +353,7 @@ impl Notch {
             .gap(px(7.0))
             .px(px(12.0))
             .border_t_1()
-            .border_color(rgba(0xffffff20))
+            .border_color(rgba(theme.overlay(0x20)))
             .text_size(px(13.0))
             .child(tomato(15.0))
             .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
@@ -362,9 +361,9 @@ impl Notch {
                 timer_button("pomodoro-prompt-start")
                     .flex_none()
                     .px(px(12.0))
-                    .bg(rgb(0x8144b8))
-                    .text_color(rgb(0xffffff))
-                    .hover(|button| button.bg(rgb(0x9657cc)))
+                    .bg(rgb(theme.accent()))
+                    .text_color(rgb(theme.on_accent()))
+                    .hover(|button| button.bg(rgb(theme.accent_hover())))
                     .cursor_pointer()
                     .child("Start")
                     .on_press(cx.listener(|notch, _, _, cx| {
@@ -374,7 +373,7 @@ impl Notch {
                     })),
             )
             .child(
-                secondary_button("pomodoro-prompt-skip", true)
+                secondary_button(theme, "pomodoro-prompt-skip", true)
                     .flex_none()
                     .text_size(px(18.0))
                     .child("×")
@@ -392,6 +391,7 @@ impl Notch {
             .items_center()
             .justify_center()
             .child(progress_ring(
+                self.palette,
                 self.pomodoro.timer.progress(now),
                 px(2.0),
                 px(4.0),
@@ -407,7 +407,7 @@ impl Notch {
             State::Paused(_) => ("▶", "Resume"),
             State::Ready | State::Idle | State::AwaitingChoice => ("▶", "Start"),
         };
-        let theme = self.appearance.read(cx).background;
+        let theme = self.palette;
         let chart = self.pomodoro.chart;
         let phase = match timer.phase {
             Phase::Focus => "Focus",
@@ -455,10 +455,10 @@ impl Notch {
                     .when(self.pomodoro.menu_open, |d| d.justify_start().pl(px(18.)))
                     .flex_1()
                     .gap(px(6.0))
-                    .bg(rgb(0x7454cc))
-                    .text_color(rgb(0xffffff))
+                    .bg(rgb(theme.accent()))
+                    .text_color(rgb(theme.on_accent()))
                     .cursor_pointer()
-                    .hover(|button| button.bg(rgb(0x8865e0)))
+                    .hover(|button| button.bg(rgb(theme.accent_hover())))
                     .text_size(px(13.0))
                     .child(div().text_size(px(10.0)).child(symbol))
                     .child(action)
@@ -467,8 +467,8 @@ impl Notch {
                     })),
             )
             .child(
-                secondary_button("pomodoro-stop", self.pomodoro.in_cycle())
-                    .child(div().size(px(9.0)).bg(rgb(0xffffff)))
+                secondary_button(theme, "pomodoro-stop", self.pomodoro.in_cycle())
+                    .child(div().size(px(9.0)).bg(rgb(theme.ink())))
                     .on_press(cx.listener(|notch, _, _, cx| {
                         if notch.pomodoro.in_cycle() {
                             notch.pomodoro_action(Action::Stop, cx);
@@ -476,7 +476,7 @@ impl Notch {
                     })),
             )
             .child(
-                secondary_button("pomodoro-reset", self.pomodoro.in_cycle())
+                secondary_button(theme, "pomodoro-reset", self.pomodoro.in_cycle())
                     .text_size(px(19.0))
                     .child("↺")
                     .on_press(cx.listener(|notch, _, _, cx| {
@@ -498,7 +498,7 @@ impl Notch {
                     .items_center()
                     .justify_center()
                     .gap(px(3.))
-                    .child(progress_ring(timer.progress(now), px(5.), px(11.)))
+                    .child(progress_ring(theme, timer.progress(now), px(5.), px(11.)))
                     .child(tomato(19.))
                     .child(
                         div()
@@ -555,7 +555,7 @@ impl Notch {
         &self,
         panel: Div,
         toggle: Stateful<Div>,
-        theme: crate::appearance::Background,
+        theme: crate::ui::palette::Palette,
         cx: &Context<Self>,
     ) -> Div {
         if let Some(day) = self.pomodoro.selected_day {
@@ -754,6 +754,7 @@ impl Notch {
     }
 
     fn pomodoro_picker_toggle(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = self.palette;
         let names = &self.appearance.read(cx).pomodoro_session_names;
         let selected = self.pomodoro.label.as_ref().or_else(|| names.first());
         div()
@@ -767,14 +768,14 @@ impl Notch {
             .gap(px(5.0))
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x45424c))
-            .bg(rgb(CONTROL))
-            .text_color(rgb(0xffffff))
-            .hover(|button| button.bg(rgb(0x302e35)))
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.control))
+            .text_color(rgb(theme.ink()))
+            .hover(|button| button.bg(rgb(theme.hover)))
             .cursor_pointer()
             .text_size(px(13.0))
             .line_height(px(16.0))
-            .child(picker_icon("list-bullets.svg"))
+            .child(picker_icon(theme, "list-bullets.svg"))
             .child(
                 div().flex_1().min_w(px(0.0)).truncate().child(
                     selected
@@ -782,7 +783,7 @@ impl Notch {
                         .unwrap_or_else(|| "Choose session".to_owned()),
                 ),
             )
-            .child(picker_icon("chevron-down.svg"))
+            .child(picker_icon(theme, "chevron-down.svg"))
             .on_press(cx.listener(|notch, _, _, cx| {
                 notch.pomodoro.menu_open = true;
                 cx.notify();
@@ -790,6 +791,7 @@ impl Notch {
     }
 
     fn pomodoro_picker_menu(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = self.palette;
         let names = &self.appearance.read(cx).pomodoro_session_names;
         let selected = self.pomodoro.label.as_ref().or_else(|| names.first());
         div()
@@ -805,10 +807,10 @@ impl Notch {
             .rounded_md()
             .overflow_hidden()
             .occlude()
-            .bg(rgb(CONTROL))
-            .text_color(rgb(0xffffff))
+            .bg(rgb(theme.control))
+            .text_color(rgb(theme.ink()))
             .border_1()
-            .border_color(rgb(0x45424c))
+            .border_color(rgb(theme.border))
             .text_size(px(13.0))
             .line_height(px(16.0))
             .on_mouse_down_out(cx.listener(|notch, _, _, cx| notch.close_pomodoro_menu(cx)))
@@ -822,13 +824,13 @@ impl Notch {
                     .pl(px(8.0))
                     .pr(px(3.0))
                     .border_b_1()
-                    .border_color(rgb(0x45424c))
+                    .border_color(rgb(theme.border))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(5.0))
-                            .child(picker_icon("list-bullets.svg"))
+                            .child(picker_icon(theme, "list-bullets.svg"))
                             .child("Sessions"),
                     )
                     .child(
@@ -840,8 +842,8 @@ impl Notch {
                             .justify_center()
                             .rounded_sm()
                             .cursor_pointer()
-                            .hover(|button| button.bg(rgb(0x36343c)))
-                            .child(picker_icon("x.svg"))
+                            .hover(|button| button.bg(rgb(theme.hover)))
+                            .child(picker_icon(theme, "x.svg"))
                             .on_press(cx.listener(|notch, _, _, cx| {
                                 notch.close_pomodoro_menu(cx);
                             })),
@@ -857,13 +859,15 @@ impl Notch {
                         list.child(
                             div()
                                 .p(px(8.0))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(theme.muted()))
                                 .child("No saved sessions"),
                         )
                     })
                     .children(names.iter().enumerate().map(|(index, name)| {
-                        let row = picker_row(index, name)
-                            .when(Some(name) == selected, |row| row.text_color(rgb(PURPLE)));
+                        let row = picker_row(theme, index, name)
+                            .when(Some(name) == selected, |row| {
+                                row.text_color(rgb(theme.accent()))
+                            });
                         let name = name.clone();
                         row.on_press(cx.listener(move |notch, _, _, cx| {
                             notch.pomodoro.checkpoint(Instant::now(), true);
@@ -873,10 +877,10 @@ impl Notch {
                     })),
             )
             .child(
-                picker_row("add-pomodoro-name", "+ Add")
+                picker_row(theme, "add-pomodoro-name", "+ Add")
                     .h(px(26.0))
                     .border_t_1()
-                    .border_color(rgb(0x45424c))
+                    .border_color(rgb(theme.border))
                     .on_press(cx.listener(|notch, _, _, cx| {
                         notch.close_pomodoro_menu(cx);
                         notch.open_settings_page(Some(SettingsPage::Pomodoro), cx);
@@ -903,28 +907,36 @@ fn timer_button(id: &'static str) -> Stateful<Div> {
         .rounded_lg()
 }
 
-fn secondary_button(id: &'static str, enabled: bool) -> Stateful<Div> {
+fn secondary_button(
+    theme: crate::ui::palette::Palette,
+    id: &'static str,
+    enabled: bool,
+) -> Stateful<Div> {
     timer_button(id)
         .w(px(35.0))
-        .bg(rgb(CONTROL))
-        .text_color(rgb(0xffffff))
+        .bg(rgb(theme.control))
+        .text_color(rgb(theme.ink()))
         .when(enabled, |button| {
             button
                 .cursor_pointer()
-                .hover(|style| style.bg(rgb(0x36343c)))
+                .hover(|style| style.bg(rgb(theme.hover)))
         })
         .when(!enabled, |button| button.opacity(0.45))
 }
 
-fn picker_icon(path: &'static str) -> Svg {
+fn picker_icon(theme: crate::ui::palette::Palette, path: &'static str) -> Svg {
     svg()
         .path(path)
         .size(px(12.0))
         .flex_none()
-        .text_color(rgb(MUTED))
+        .text_color(rgb(theme.muted()))
 }
 
-fn picker_row(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
+fn picker_row(
+    theme: crate::ui::palette::Palette,
+    id: impl Into<ElementId>,
+    label: &str,
+) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(23.0))
@@ -932,7 +944,7 @@ fn picker_row(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
         .flex_none()
         .flex()
         .items_center()
-        .hover(|style| style.bg(rgb(0x36343c)))
+        .hover(|style| style.bg(rgb(theme.hover)))
         .cursor_pointer()
         .child(div().min_w(px(0.0)).truncate().child(label.to_owned()))
 }
@@ -1001,7 +1013,12 @@ fn break_connector(progress: f32) -> impl IntoElement {
     .h(px(6.0))
 }
 
-fn progress_ring(progress: f32, stroke: Pixels, marker_size: Pixels) -> impl IntoElement {
+fn progress_ring(
+    theme: crate::ui::palette::Palette,
+    progress: f32,
+    stroke: Pixels,
+    marker_size: Pixels,
+) -> impl IntoElement {
     div()
         .absolute()
         .top(px(0.0))
@@ -1015,7 +1032,7 @@ fn progress_ring(progress: f32, stroke: Pixels, marker_size: Pixels) -> impl Int
                 .border_color(rgb(if progress >= 1.0 {
                     TOMATO_RED
                 } else {
-                    0x383541
+                    theme.border
                 })),
         )
         .child(

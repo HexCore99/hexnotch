@@ -19,6 +19,9 @@ fn main() {
         let _ = windows::task_manager::run_worker();
         return;
     }
+    if windows::file_drag::run_desktop_worker() {
+        return;
+    }
     windows::startup::wait_for_restart();
     let mut settings = AppearanceSettings::load();
     // The updater must confirm this exact process before its rollback deadline.
@@ -36,11 +39,24 @@ fn main() {
     app.run(move |cx: &mut App| {
         let width = settings.layout.closed_width as f32;
         let height = settings.layout.closed_height as f32;
-        cx.background_executor()
-            .spawn(async {
-                windows::wallpaper::load();
-            })
-            .detach();
+        cx.spawn(async move |cx| {
+            let executor = cx.background_executor().clone();
+            let watch = executor.spawn(async { windows::wallpaper::watch() }).await;
+            loop {
+                if executor.spawn(async { windows::wallpaper::load() }).await {
+                    cx.update(App::refresh_windows);
+                }
+                let Some((_, events)) = &watch else {
+                    break;
+                };
+                if events.recv().await.is_err() {
+                    break;
+                }
+                executor.timer(std::time::Duration::from_millis(300)).await;
+                let _ = events.try_recv();
+            }
+        })
+        .detach();
         if !windows::startup::is_packaged()
             && let Err(error) = windows::startup::set_portable_enabled(settings.open_on_startup)
         {

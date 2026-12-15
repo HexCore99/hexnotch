@@ -11,6 +11,7 @@ fn thumb(height: f32, max: f32, offset: f32) -> (f32, f32) {
 // Use the same ScrollHandle as wheel and keyboard navigation. Measure in
 // paint so changing filters or resizing the notch updates the thumb immediately.
 pub(super) fn with_scrollbar(
+    theme: super::palette::Palette,
     id: &'static str,
     list: UniformList,
     scroll: &UniformListScrollHandle,
@@ -35,7 +36,8 @@ pub(super) fn with_scrollbar(
                 size(px(width), px(len)),
             );
             window.paint_quad(
-                fill(rect, rgba(if active { 0xffffffad } else { 0xffffff55 })).corner_radii(px(3.)),
+                fill(rect, rgba(theme.overlay(if active { 0xad } else { 0x65 })))
+                    .corner_radii(px(3.)),
             );
             let seek = move |pos: Pixels, grab: f32, w: &mut Window| {
                 let fraction = ((f32::from(pos - bounds.origin.y) - grab) / (height - len).max(1.))

@@ -106,15 +106,13 @@ fn preview(l: Layout, gap: u32, theme: Background, open: bool, ambient: AmbientS
                 .when(l.floating, |d| d.rounded_t(radius))
                 .when(!l.floating, |d| {
                     d.child(
-                        crate::ui::notch::shoulders(12. * scale, theme)
+                        crate::ui::notch::shoulders(12. * scale, theme.into())
                             .top(px(0.))
                             .left(px(0.))
                             .w_full(),
                     )
                 })
-                .bg(rgba(
-                    theme.color() << 8 | if theme == Background::Glass { 190 } else { 255 },
-                ))
+                .bg(rgba(crate::ui::palette::Palette::from(theme).fill()))
                 .text_color(rgb(theme.ink()))
                 .text_size(px(9.))
                 .when(open, |d| {
@@ -146,7 +144,11 @@ fn preview(l: Layout, gap: u32, theme: Background, open: bool, ambient: AmbientS
                                     .flex()
                                     .items_center()
                                     .child(crate::ui::ambient::mark(
-                                        ambient, theme, 10., None, false,
+                                        ambient,
+                                        theme.into(),
+                                        10.,
+                                        None,
+                                        false,
                                     )),
                             )
                         })
@@ -329,7 +331,11 @@ impl AppearancePage {
                                     })
                                     .when(style != AmbientStyle::None, |d| {
                                         d.child(crate::ui::ambient::mark(
-                                            style, theme, 30., start, false,
+                                            style,
+                                            theme.into(),
+                                            30.,
+                                            start,
+                                            false,
                                         ))
                                     })
                                     .when(style == AmbientStyle::None, |d| {

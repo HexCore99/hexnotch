@@ -1,5 +1,5 @@
+use super::palette::Palette;
 use super::volume::{FillAnimation, fill_for, volume_icon};
-use crate::appearance::Background;
 use crate::ui::button::PressFeedback;
 use crate::windows::audio::{OutputChange, Volume, change_output};
 use std::time::{Duration, Instant};
@@ -108,7 +108,7 @@ impl TimelineRecovery {
 pub struct MusicPlayer {
     wave_started: Option<Instant>,
     pressed: Option<(&'static str, Instant)>,
-    theme: Background,
+    pub(super) theme: Palette,
     width: f32,
     height: f32,
     volume: Option<Volume>,
@@ -123,7 +123,7 @@ pub struct MusicPlayer {
 }
 
 impl MusicPlayer {
-    pub fn new((theme, width, height): (Background, f32, f32)) -> Self {
+    pub fn new((theme, width, height): (Palette, f32, f32)) -> Self {
         Self {
             theme,
             width,
@@ -133,7 +133,7 @@ impl MusicPlayer {
     }
     pub fn set_style(
         &mut self,
-        (theme, width, height): (Background, f32, f32),
+        (theme, width, height): (Palette, f32, f32),
         cx: &mut Context<Self>,
     ) {
         self.theme = theme;
@@ -458,13 +458,7 @@ impl MusicPlayer {
                 } else {
                     width - x - gap
                 },
-                if self.theme == Background::Light {
-                    0xa6a6ba
-                } else if seek {
-                    0x303030
-                } else {
-                    0x233749
-                },
+                self.theme.border,
             ))
             .when(enabled || (seek && value > 0.), |d| {
                 d.child(
@@ -475,7 +469,7 @@ impl MusicPlayer {
                         .w(px(thumb))
                         .h(px(if seek { 18. } else { 10. }))
                         .rounded_full()
-                        .bg(rgb(0xffffff)),
+                        .bg(rgb(self.theme.ink())),
                 )
             })
             .when(enabled, |d| {
@@ -540,7 +534,11 @@ impl MusicPlayer {
             .child(
                 svg()
                     .path(icon)
-                    .text_color(rgb(if enabled { self.theme.ink() } else { 0x626262 }))
+                    .text_color(rgb(if enabled {
+                        self.theme.ink()
+                    } else {
+                        self.theme.muted()
+                    }))
                     .relative()
                     .left(px(shift * pulse))
                     .size(px(size * (1. - 0.32 * pulse))),
@@ -548,7 +546,7 @@ impl MusicPlayer {
             .when(enabled, |button| {
                 button
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x222222)))
+                    .hover(|style| style.bg(rgb(self.theme.hover)))
                     .on_press(cx.listener(move |player, _, _, cx| {
                         if !cx.reduce_motion() {
                             player.pressed = Some((id, Instant::now()));
@@ -583,7 +581,7 @@ impl Render for MusicPlayer {
                 self.pressed = None;
             }
         }
-        let accent = if self.theme == Background::Black {
+        let accent = if self.theme.color() == 0 {
             0x8980ff
         } else {
             self.theme.accent()
@@ -645,7 +643,7 @@ impl Render for MusicPlayer {
             .size(px(82.))
             .flex_none()
             .rounded_xl()
-            .bg(rgb(0x182535))
+            .bg(rgb(self.theme.card))
             .flex()
             .items_center()
             .justify_center()
@@ -674,7 +672,7 @@ impl Render for MusicPlayer {
                         .size(px(26.))
                         .rounded_lg()
                         .border_2()
-                        .border_color(rgb(0x080808))
+                        .border_color(rgb(self.theme.color()))
                         .bg(rgb(accent))
                         .flex()
                         .items_center()
@@ -683,7 +681,7 @@ impl Render for MusicPlayer {
                             svg()
                                 .path("music.svg")
                                 .size(px(14.))
-                                .text_color(rgb(0x102032)),
+                                .text_color(rgb(self.theme.on_accent())),
                         ),
                 )
             });
@@ -763,7 +761,7 @@ impl Render for MusicPlayer {
                             )
                             .when(self.volume.is_some(), |d| {
                                 d.cursor_pointer()
-                                    .hover(|s| s.bg(rgb(0x222222)))
+                                    .hover(|s| s.bg(rgb(self.theme.hover)))
                                     .on_press(|_, _, cx| set_output(OutputChange::ToggleMute, cx))
                             }),
                     )

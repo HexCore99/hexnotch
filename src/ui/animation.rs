@@ -88,7 +88,7 @@ impl SizeAnimation {
     }
 }
 
-fn smoothstep(progress: f32) -> f32 {
+pub(super) fn smoothstep(progress: f32) -> f32 {
     progress * progress * (3.0 - 2.0 * progress)
 }
 

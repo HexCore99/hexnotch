@@ -1,3 +1,4 @@
+mod drag;
 mod storage;
 
 use crate::ui::button::PressFeedback;
@@ -426,6 +427,11 @@ pub(super) struct Clipboard {
     status: Option<&'static str>,
     status_timer: Option<Task<()>>,
     paste_task: Option<Task<()>>,
+    pub(super) gesture: Option<(Point<Pixels>, usize)>,
+    pub(super) dragging: Option<usize>,
+    click: Option<usize>,
+    preparing: Option<Task<()>>,
+    attachments: Vec<tempfile::TempPath>,
     pub(super) dismissed: bool,
 }
 
@@ -442,7 +448,9 @@ impl Clipboard {
         window: &mut Window,
         cx: &mut Context<Notch>,
     ) -> Self {
-        let search = cx.new(|cx| TextInput::new("clipboard-search", "Search history", cx));
+        let owner = cx.weak_entity();
+        let search =
+            cx.new(|cx| TextInput::new("clipboard-search", "Search history", cx).in_notch(owner));
         cx.subscribe(&search, |notch, _, _: &TextChanged, cx| {
             notch
                 .clipboard
@@ -543,6 +551,11 @@ impl Clipboard {
             status: None,
             status_timer: None,
             paste_task: None,
+            gesture: None,
+            dragging: None,
+            click: None,
+            preparing: None,
+            attachments: Vec::new(),
             dismissed: false,
         };
         if !options.persistent && history_path.is_some_and(|path| path.exists()) {
@@ -736,7 +749,8 @@ impl Clipboard {
         }
     }
 
-    pub(super) fn flush(&self) {
+    pub(super) fn flush(&mut self) {
+        self.attachments.clear();
         if let Some(store) = &self.store {
             let _ = store.flush().recv_blocking();
         }
@@ -936,6 +950,7 @@ impl Notch {
         height: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let theme = self.palette;
         let clipboard = &self.clipboard;
         let body_width = (width - 2.0 * PAGE_ARROW_WIDTH).max(1.0);
         let query = clipboard.search.read(cx).value().trim().to_lowercase();
@@ -951,7 +966,7 @@ impl Notch {
                 div()
                     .m_auto()
                     .text_size(px(12.))
-                    .text_color(rgb(self.appearance.read(cx).background.muted()))
+                    .text_color(rgb(self.palette.muted()))
                     .child(if clipboard.loading {
                         "Loading clipboard history…"
                     } else if clipboard.watch.is_none() {
@@ -990,7 +1005,7 @@ impl Notch {
                         .collect()
                 },
             );
-            crate::ui::scrollbar::with_scrollbar("clipboard-bar", rows, &clipboard.scroll)
+            crate::ui::scrollbar::with_scrollbar(theme, "clipboard-bar", rows, &clipboard.scroll)
         };
         let filters =
             div()
@@ -998,7 +1013,7 @@ impl Notch {
                 .flex_wrap()
                 .gap(px(3.))
                 .children(Category::OPTIONS.into_iter().map(|(category, label)| {
-                    button(label, clipboard.category == category).on_press(cx.listener(
+                    button(theme, label, clipboard.category == category).on_press(cx.listener(
                         move |notch, _, _, cx| {
                             notch.clipboard.category = category;
                             notch
@@ -1046,6 +1061,7 @@ impl Notch {
                             .gap(px(3.))
                             .child(
                                 button(
+                                    theme,
                                     if clipboard.paused { "Resume" } else { "Pause" },
                                     clipboard.paused,
                                 )
@@ -1060,11 +1076,11 @@ impl Notch {
                                 )),
                             )
                             .when(can_clear, |toolbar| {
-                                toolbar.child(button("Clear", clear_armed).on_press(cx.listener(
-                                    |notch, _, _, cx| {
+                                toolbar.child(button(theme, "Clear", clear_armed).on_press(
+                                    cx.listener(|notch, _, _, cx| {
                                         notch.clear_clipboard_history(cx);
-                                    },
-                                )))
+                                    }),
+                                ))
                             }),
                     ),
             )
@@ -1077,7 +1093,7 @@ impl Notch {
                         div()
                             .flex_none()
                             .text_size(px(11.))
-                            .text_color(rgb(0xfacc80))
+                            .text_color(rgb(theme.warning()))
                             .child(status),
                     )
                 },
@@ -1092,6 +1108,7 @@ impl Notch {
         entity: &Entity<Self>,
         window: &Window,
     ) -> Stateful<Div> {
+        let theme = self.palette;
         let id = entry.id;
         let kind = entry.data.category.kind();
         let text_card = entry.data.category == Category::Text;
@@ -1116,6 +1133,7 @@ impl Notch {
         let missing = entry.data.missing;
         div()
             .id(("clipboard-row", id))
+            .when(self.clipboard.dragging == Some(id), |row| row.opacity(0.62))
             .relative()
             .w(px(body_width))
             .h(px(78.))
@@ -1124,12 +1142,12 @@ impl Notch {
             .items_start()
             .gap(px(3.))
             .rounded_md()
-            .bg(rgb(0x222225))
-            .text_color(rgb(0xffffff))
+            .bg(rgb(theme.card))
+            .text_color(rgb(theme.ink()))
             .border_1()
-            .border_color(rgb(0x3d3d42))
+            .border_color(rgb(theme.border))
             .overflow_hidden()
-            .hover(|row| row.bg(rgb(0x34343c)).border_color(rgb(0x777384)))
+            .hover(|row| row.bg(rgb(theme.hover)).border_color(rgb(theme.accent())))
             .child(
                 div()
                     .id(("paste-clipboard", id))
@@ -1138,17 +1156,33 @@ impl Notch {
                     .relative()
                     .when(entry.thumbnail.is_none(), |d| d.p(px(5.)))
                     .h_full()
+                    .group("clipboard-content")
                     .cursor_pointer()
-                    .on_press(window.listener_for(entity, move |notch, _, window, cx| {
-                        notch.restore_clipboard(id, window, cx)
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        window.listener_for(entity, move |notch, event: &MouseDownEvent, _, _| {
+                            if notch.clipboard.dragging.is_none() {
+                                notch.clipboard.click = None;
+                                notch.clipboard.gesture = Some((event.position, id));
+                            }
+                        }),
+                    )
+                    .on_press(
+                        window.listener_for(entity, move |notch, event, window, cx| {
+                            if matches!(event, ClickEvent::Keyboard(_))
+                                || notch.clipboard.click.take() == Some(id)
+                            {
+                                notch.restore_clipboard(id, window, cx)
+                            }
+                        }),
+                    )
                     .when(entry.thumbnail.is_none(), |d| {
                         d.child(
                             div()
                                 .h(px(20.))
                                 .text_size(px(10.))
-                                .text_color(rgb(0xbabac3))
-                                .child(kind),
+                                .text_color(rgb(theme.muted()))
+                                .child(drag_caption(kind)),
                         )
                         .child(
                             div()
@@ -1174,20 +1208,20 @@ impl Notch {
                                     .left_0()
                                     .w_full()
                                     .h(px(25.))
-                                    .bg(gpui::rgba(0x121216ce))
+                                    .bg(gpui::rgba((theme.card << 8) | 0xee))
                                     .flex()
                                     .items_center()
                                     .pl(px(5.))
                                     .pr(px(66.))
                                     .text_size(px(10.))
-                                    .child(div().truncate().child(title)),
+                                    .child(drag_caption(title)),
                             )
                     })
                     .when(missing != 0, |row| {
                         row.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgb(0xfacc80))
+                                .text_color(rgb(theme.warning()))
                                 .child(format!("{missing} unavailable")),
                         )
                     }),
@@ -1201,8 +1235,14 @@ impl Notch {
                     .flex()
                     .gap(px(3.))
                     .child(
-                        button(if entry.pinned { "Unpin" } else { "Pin" }, entry.pinned).on_press(
-                            window.listener_for(entity, move |notch, _, _, cx| {
+                        button(
+                            theme,
+                            if entry.pinned { "Unpin" } else { "Pin" },
+                            entry.pinned,
+                        )
+                        .on_press(window.listener_for(
+                            entity,
+                            move |notch, _, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(entry) = notch
                                     .clipboard
@@ -1215,10 +1255,10 @@ impl Notch {
                                     notch.clipboard.save_history(cx);
                                     cx.notify();
                                 }
-                            }),
-                        ),
+                            },
+                        )),
                     )
-                    .child(button("×", false).on_press(window.listener_for(
+                    .child(button(theme, "×", false).on_press(window.listener_for(
                         entity,
                         move |notch, _, _, cx| {
                             cx.stop_propagation();
@@ -1233,6 +1273,31 @@ impl Notch {
                     ))),
             )
     }
+}
+
+// Swap the label in place so hovering never shifts the preview or its controls.
+fn drag_caption(label: impl Into<SharedString>) -> Div {
+    div()
+        .relative()
+        .min_w_0()
+        .w_full()
+        .child(
+            div()
+                .truncate()
+                .group_hover("clipboard-content", |s| s.opacity(0.))
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .truncate()
+                .opacity(0.)
+                .group_hover("clipboard-content", |s| s.opacity(1.))
+                .child("Drag to copy"),
+        )
 }
 
 fn file_title(paths: &[PathBuf]) -> String {
@@ -1253,7 +1318,7 @@ fn file_title(paths: &[PathBuf]) -> String {
     }
 }
 
-fn button(label: &'static str, active: bool) -> Stateful<Div> {
+fn button(theme: crate::ui::palette::Palette, label: &'static str, active: bool) -> Stateful<Div> {
     div()
         .id(label)
         .flex_none()
@@ -1264,9 +1329,14 @@ fn button(label: &'static str, active: bool) -> Stateful<Div> {
         .cursor_pointer()
         .rounded_md()
         .text_size(px(11.))
-        .bg(rgb(if active { 0x565064 } else { 0x29292e }))
-        .text_color(rgb(0xffffff))
-        .hover(|button| button.bg(rgb(0x53525e)))
+        .bg(rgb(if active {
+            theme.selected
+        } else {
+            theme.control
+        }))
+        .when(active, |b| b.font_weight(FontWeight::SEMIBOLD))
+        .text_color(rgb(theme.ink()))
+        .hover(|button| button.bg(rgb(theme.hover)))
         .child(label)
 }
 

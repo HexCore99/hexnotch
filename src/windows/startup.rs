@@ -49,7 +49,10 @@ pub fn restart(administrator: bool) -> io::Result<()> {
     launch_from_desktop(&executable, &arguments).map_err(io::Error::other)
 }
 
-fn launch_from_desktop(executable: &std::path::Path, arguments: &str) -> windows::core::Result<()> {
+pub(super) fn launch_from_desktop(
+    executable: &std::path::Path,
+    arguments: &str,
+) -> windows::core::Result<()> {
     use windows::{Win32::System::Variant::VARIANT, core::BSTR};
     let empty = VARIANT::default();
     let file = BSTR::from_wide(&executable.as_os_str().encode_wide().collect::<Vec<_>>());

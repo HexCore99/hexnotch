@@ -181,7 +181,7 @@ pub(super) fn volume_icon(volume: Volume) -> &'static str {
     }
 }
 
-pub(super) fn volume_bar(frame: VolumeFrame) -> Div {
+pub(super) fn volume_bar(theme: super::palette::Palette, frame: VolumeFrame) -> Div {
     div()
         .flex()
         .items_center()
@@ -191,7 +191,7 @@ pub(super) fn volume_bar(frame: VolumeFrame) -> Div {
                 .path(volume_icon(frame.volume))
                 .size(px(18.0))
                 .flex_none()
-                .text_color(rgb(0xffffff)),
+                .text_color(rgb(theme.ink())),
         )
         .child(
             div()
@@ -200,13 +200,13 @@ pub(super) fn volume_bar(frame: VolumeFrame) -> Div {
                 .h(px(6.0))
                 .rounded_full()
                 .overflow_hidden()
-                .bg(rgb(0x454545))
+                .bg(rgb(theme.border))
                 .child(
                     div()
                         .w(relative(frame.fill))
                         .h_full()
                         .rounded_full()
-                        .bg(rgb(0xffffff)),
+                        .bg(rgb(theme.ink())),
                 ),
         )
 }

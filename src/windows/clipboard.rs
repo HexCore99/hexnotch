@@ -436,7 +436,7 @@ fn wide_bytes(units: impl IntoIterator<Item = u16>) -> Vec<u8> {
     units.into_iter().flat_map(u16::to_le_bytes).collect()
 }
 
-fn dropfiles_bytes(paths: &[PathBuf]) -> Vec<u8> {
+pub(super) fn dropfiles_bytes(paths: &[PathBuf]) -> Vec<u8> {
     let mut data = vec![0; 20];
     data[0] = 20; // DROPFILES.pFiles points to the list after the header.
     data[16] = 1; // DROPFILES.fWide
@@ -447,10 +447,14 @@ fn dropfiles_bytes(paths: &[PathBuf]) -> Vec<u8> {
     data
 }
 
-struct ClipboardMemory(HGLOBAL);
+pub(super) struct ClipboardMemory(pub(super) HGLOBAL);
+
+// SAFETY: This uniquely owns an unlocked, process-global allocation. It can
+// be freed on another thread. Publication consumes the owner.
+unsafe impl Send for ClipboardMemory {}
 
 impl ClipboardMemory {
-    fn new(data: &[u8]) -> Result<Self> {
+    pub(super) fn new(data: &[u8]) -> Result<Self> {
         unsafe {
             let memory = Self(GlobalAlloc(GMEM_MOVEABLE, data.len())?);
             let ptr = GlobalLock(memory.0);

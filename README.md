@@ -36,6 +36,14 @@ Search indexes names and watches selected locations for changes. You can search 
 
 Search copied text, links, images, and files in a three-column grid. Filter by type, pin useful items, or click an entry to paste it into the previous app. **Pause** stops capture. Click **Clear** twice to remove unpinned items.
 
+Drag a card into a compatible app to copy its full contents without changing the Windows clipboard. Press **Esc** to cancel. Files and folders always copy, even when File Shelf is set to **Move**. If any path in a group is unavailable, the whole drag is cancelled.
+
+Some apps, including WhatsApp Desktop, accept files but ignore text dropped into the message box. Hold **Ctrl** as you start dragging text or a link to attach it as a UTF-8 `.txt` file. For inline text, click the card to paste into the previously focused field.
+
+Image drags offer PNG data and a temporary PNG file. After a successful drop, wi-notch keeps temporary attachments for five minutes or until it quits. Apps that read attachments later may need a saved file instead.
+
+When wi-notch runs as administrator, it asks Explorer to start a short-lived copy at standard permissions for Clipboard file and image drags. This lets desktop apps accept attachments without changing your administrator setting.
+
 In **Settings → Clipboard**, choose a limit of 5–50 items and whether to keep history across restarts. By default, wi-notch saves up to 50 items locally across restarts.
 
 ### File Shelf

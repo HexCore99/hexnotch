@@ -73,7 +73,7 @@ impl Notch {
     }
 
     pub(super) fn navigation(&self, cx: &Context<Self>) -> Div {
-        let theme = self.appearance.read(cx).background;
+        let theme = self.palette;
         let active = self.active_destination();
         let destinations = destinations(self.appearance.read(cx)).chain([Destination::Settings]);
         div()
@@ -91,7 +91,7 @@ impl Notch {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgba(0xffffff20)))
+                    .hover(|style| style.bg(rgba(theme.overlay(0x20))))
                     .child(
                         svg()
                             .path(dest.icon())

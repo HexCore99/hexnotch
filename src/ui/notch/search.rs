@@ -108,8 +108,10 @@ pub(super) struct Search {
 
 impl Search {
     pub(super) fn new(cx: &mut Context<Notch>) -> Self {
+        let owner = cx.weak_entity();
         let input = cx.new(|cx| {
             TextInput::new("search-query", "Search apps, files and folders", cx)
+                .in_notch(owner)
                 .select_words_on_click()
         });
         cx.subscribe(&input, |n, _, _: &TextChanged, cx| {
@@ -410,6 +412,7 @@ impl Notch {
             .search_favorites
             .contains(&hit.path);
         let folder = hit.kind == Kind::Folder;
+        let theme = self.palette;
         let (title, symbol, color, second) = match hit.kind {
             Kind::App => (
                 "Application",
@@ -476,9 +479,9 @@ impl Notch {
             .shadow_lg()
             .rounded(px(12.))
             .border_1()
-            .border_color(rgb(0x45494e))
-            .bg(rgb(0x262a2d))
-            .text_color(rgb(0xf5f6fa))
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.card))
+            .text_color(rgb(theme.ink()))
             .flex()
             .flex_col()
             .p(px(5.))
@@ -515,7 +518,11 @@ impl Notch {
                                 div()
                                     .when(matches!(i, 0 | 3 | 6), |d| {
                                         d.child(
-                                            div().mx(px(7.)).my(px(2.)).h(px(1.)).bg(rgb(0x44494d)),
+                                            div()
+                                                .mx(px(7.))
+                                                .my(px(2.))
+                                                .h(px(1.))
+                                                .bg(rgb(theme.border)),
                                         )
                                     })
                                     .child(
@@ -528,12 +535,12 @@ impl Notch {
                                             .px(px(8.))
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .hover(|d| d.bg(rgb(0x40474d)))
+                                            .hover(|d| d.bg(rgb(theme.hover)))
                                             .child(
                                                 svg()
                                                     .path(icon)
                                                     .size(px(13.))
-                                                    .text_color(rgb(0xc3c9ce)),
+                                                    .text_color(rgb(theme.muted())),
                                             )
                                             .child(label)
                                             .on_press(cx.listener(move |n, _, window, cx| {
@@ -583,7 +590,7 @@ impl Notch {
     }
 
     pub(super) fn search_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
-        let theme = self.appearance.read(cx).background;
+        let theme = self.palette;
         let muted = theme.muted();
 
         let s = &self.search;
@@ -607,7 +614,7 @@ impl Notch {
                 .cursor_pointer()
                 .text_color(tint)
                 .when(active, |d| d.bg(rgba((theme.accent() << 8) | 0x24)))
-                .hover(|d| d.bg(rgba(0xffffff20)))
+                .hover(|d| d.bg(rgba(theme.overlay(0x20))))
                 .child(svg().path(icon).size(px(13.)).text_color(tint))
                 .when(body >= 380., |d| d.child(label))
                 .on_press(cx.listener(move |n, _, _, cx| {
@@ -630,9 +637,9 @@ impl Notch {
                     .cursor_pointer()
                     .text_color(rgb(muted))
                     .when(s.kind == kind, |d| {
-                        d.bg(rgb(0x143c40)).text_color(rgb(0x69e5df))
+                        d.bg(rgb(theme.selected)).text_color(rgb(theme.ink()))
                     })
-                    .hover(|d| d.bg(rgba(0xffffff24)))
+                    .hover(|d| d.bg(rgba(theme.overlay(0x24))))
                     .child(label)
                     .on_press(cx.listener(move |n, _, _, cx| {
                         if n.search.kind == kind {
@@ -691,7 +698,7 @@ impl Notch {
                                     .justify_center()
                                     .gap(px(4.))
                                     .px(px(4.))
-                                    .bg(rgba(0xffffff0c))
+                                    .bg(rgba(theme.overlay(0x0c)))
                             })
                             .when(!grid, |row| row.w_full().h(px(43.)).px(px(8.)).gap(px(10.)))
                             .items_center()
@@ -699,9 +706,9 @@ impl Notch {
                             .cursor_pointer()
                             .when(
                                 s.selected == i && (!grid || s.navigated || s.menu.is_some()),
-                                |d| d.bg(rgba(0x75dadc27)),
+                                |d| d.bg(rgb(theme.selected)),
                             )
-                            .hover(|d| d.bg(rgba(0xffffff20)))
+                            .hover(|d| d.bg(rgba(theme.overlay(0x20))))
                             .child(
                                 div()
                                     .size(px(if grid { 28. } else { 23. }))
@@ -826,7 +833,7 @@ impl Notch {
                         .collect()
                 },
             );
-            with_scrollbar("search-bar", rows, &s.scroll)
+            with_scrollbar(theme, "search-bar", rows, &s.scroll)
         };
         div()
             .w(px(body))
@@ -878,8 +885,8 @@ impl Notch {
                             .px(px(9.))
                             .py(px(6.))
                             .rounded_md()
-                            .bg(rgba(0xffffff16))
-                            .hover(|d| d.bg(rgba(0xffffff2a)))
+                            .bg(rgba(theme.overlay(0x16)))
+                            .hover(|d| d.bg(rgba(theme.overlay(0x2a))))
                             .cursor_pointer()
                             .text_size(px(12.))
                             .child("Locations")
