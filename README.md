@@ -2,7 +2,7 @@
 
 **A customizable desktop notch for Windows 11.** Hover at the top of your display to launch an app, move files, control music, or check your next task. Move away and the notch shrinks back to a clock or a minimal strip.
 
-[Download for Windows x64](https://github.com/HexCore99/wi-notch/releases/latest) · [Features](#features) · [Settings](#settings) · [Build from source](#build-from-source) · [Report an issue](https://github.com/HexCore99/wi-notch/issues)
+[Download for Windows x64](https://github.com/HexCore99/wi-notch/releases/latest) · [Features and behaviour](#features-and-behaviour) · [Settings](#settings) · [Build from source](#build-from-source) · [Report an issue](https://github.com/HexCore99/wi-notch/issues)
 
 | Search · Recent and Favorites | Music · Playback and volume |
 | :---: | :---: |
@@ -19,7 +19,32 @@
 
 Click or right-click the wi-notch icon in the Windows system tray to open **Settings** or **Quit**. If the icon is hidden, expand the tray beside the Windows clock.
 
-## Features
+## Features and behaviour
+
+Hover to return to the last page you were using, including an open calendar or notification list. The arrows cycle through visible pages in your chosen order, then Calendar and Notifications, and wrap around. The gear opens Settings in a separate window.
+
+| Feature | How it behaves |
+| --- | --- |
+| [Music](#music) | Control the active player. Drag the waveform to seek on supported tracks, or use the volume slider to change Windows output volume. |
+| [Search](#search) | Start with recent apps and favorites. Type a name to search, then use **Tab** or **Shift+Tab** to cycle through filters without clearing the query. |
+| [Clipboard](#clipboard) | Click a card to paste into the previous app, or drag it to copy without changing the Windows clipboard. Pinned items survive **Clear**. |
+| [File Shelf](#file-shelf) | Stage files and folders, then drag them out to copy or move them. Clearing the shelf leaves the originals in place. |
+| [Screen Time](#screen-time) | Review seven days of app usage. Only foreground time counts toward the total. Hiding the page pauses tracking. |
+| [Task Manager](#task-manager) | Monitor resource usage while the page is open. Leaving pauses sampling and preserves the graphs for your return. |
+| [Pomodoro](#pomodoro) | Run focus rounds with timed breaks. The timer prompts you before each new phase, and only focus time counts toward your history. |
+| [Prayer Times](#prayer-times) | Choose a city offline and get reminders ten minutes before a prayer or when it starts. |
+| [Calendar and tasks](#calendar-and-tasks) | Select a date to add or complete tasks. Dots mark dates with tasks, and **Today** jumps back to the current date. |
+| [Notifications and popups](#notifications-and-popups) | Click an alert to try its original action. Turn off notification popups to keep the bell history without interrupting your work. |
+| [Themes and wallpaper](#themes-and-wallpaper) | Cards, controls, and text follow the notch theme. **Wallpaper** refreshes its colors when Windows updates the desktop image. |
+| [Global shortcuts](#global-shortcuts) | Toggle a tool from another app or use **Alt+Left** and **Alt+Right** to switch pages while keeping the notch open. |
+
+### Themes and wallpaper
+
+Open **Settings → Appearance** to preview ten themes. **Wallpaper** takes its background and accent colors from the desktop image. **Glass** lets the desktop show through. Choose **Light** for dark text on pale cards or a fixed color such as **Ocean** to keep the same look when the wallpaper changes.
+
+The notch, cards, buttons, search fields, and scrollbars change colors together over 220 ms. Switching themes again mid-transition starts from the colors currently on screen. With reduced motion enabled, the new colors appear immediately.
+
+For the compact clock, choose **Ribbon**, **Glint**, or **Fan** as the ambient indicator, or select **None** to hide it.
 
 ### Search
 
@@ -30,7 +55,11 @@ Find **Apps**, **Files**, or **Folders** by name. **Apps** includes installed ap
 - Right-click a result to pin it, copy its path, or inspect its properties. You can also run an app as administrator, create a desktop shortcut, choose how to open a file, or open a folder in a terminal.
 - Choose **Locations** or **Settings → Search** to add folders or whole drives. The defaults are Desktop, Documents, Downloads, and all fixed drives. Removing a location leaves the files untouched.
 
-Search indexes names and watches selected locations for changes. You can search during indexing, though results may be incomplete on large drives. The scanner rotates between locations and skips links and junctions to avoid loops. If a game library points to another drive, add its target folder in **Settings → Search**. Switching pages keeps the index ready. Disabling Search releases it, and enabling Search builds it again.
+Search indexes names and watches selected locations for changes. You can search during indexing, though results may be incomplete on large drives. Switching pages keeps the index ready. Disabling Search releases it, and enabling Search builds it again.
+
+If a result is missing, open **Settings → Search** and choose **Re-scan**. Expand **Skipped items · Access denied** to see which paths Windows blocked. The scanner skips links and junctions to avoid loops, so add the target folder directly if a game library points to another drive.
+
+**Always run as administrator** applies to the entire app on its next launch. Choose **Restart now** to apply the change immediately. Windows may ask for approval, and some folders may still deny access.
 
 ### Clipboard
 
@@ -98,7 +127,7 @@ In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, bri
 | --- | --- |
 | **General** | Choose **Open on startup** where supported, **Auto minimal notch** with an idle delay, **Always minimal** for a hoverable strip, and **Sync visualizer**. |
 | **Appearance** | Preview ten themes, including Wallpaper and Glass. Choose Hanging for curved shoulders at the screen edge or Floating for an adjustable top gap. Set open and closed widths, heights, and corner radii independently. |
-| **Animation** | Adjust hover delay, close delay, and popup duration. Defaults are 250 ms, 1 second, and 1.5 seconds respectively. |
+| **Animation** | Adjust the hover delay (250 ms), close delay (1 second), and popup duration (2.65 seconds). |
 | **Display** | Choose a monitor, follow the Windows primary display, or select **Follow Mouse**. |
 | **Notifications** | Enable, preview, or replace the built-in sounds for Windows notifications, prayer reminders, and Pomodoro with custom WAV files. |
 
