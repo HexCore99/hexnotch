@@ -30,7 +30,7 @@ use super::volume::{VOLUME_HUD_SIZE, VolumeFeedback, volume_bar};
 use crate::appearance::{AlertSound, AmbientStyle, AppearanceSettings, NotchPage as Page};
 use crate::notch_geometry::{
     CHROME_HEIGHT, COLLAPSED_SIZE, EXPANDED_SIZE, FOOTER_HEIGHT, HEADER_HEIGHT, MAX_OPEN_HEIGHT,
-    MAX_OPEN_WIDTH,
+    MAX_OPEN_WIDTH, resting_hover_bounds,
 };
 use crate::prayer::{PrayerCalculation, PrayerReminder, PrayerReminders, Schedule, city};
 use crate::ui::clock::Clock;
@@ -1885,11 +1885,13 @@ impl Notch {
             && update_banner.is_none()
             && window_hovered
             && resting_size.is_none_or(|(width, height)| {
-                // During a resize, only the centered resting area should open the player.
-                let width = width.min(self.width);
-                let height = height.min(self.height);
-                let inset = (surface.width - px(width)) / 2.0;
-                let bounds = Bounds::new(point(inset, px(0.0)), size(px(width), px(height)));
+                // Include the visible shoulders, while keeping the resting target during resize.
+                let bounds = resting_hover_bounds(
+                    surface.width,
+                    (width, height),
+                    (self.width, self.height),
+                    self.appearance.read(cx).layout.floating,
+                );
                 crate::windows::window::cursor_in_client_bounds(window, bounds)
             });
         if hovered {
