@@ -20,8 +20,8 @@ use super::animation::{PageDirection, SizeAnimation, page_transition_frame};
 use super::calendar::{self, Calendar};
 use super::music_player::MusicPlayer;
 use super::notifications::{
-    MAX_LIST_HEIGHT, Notifications, PREVIEW_HEIGHT, TOOLBAR_HEIGHT, render_artwork, render_icon,
-    render_icon_pixels,
+    MAX_LIST_HEIGHT, Notifications, PREVIEW_HEIGHT, TOOLBAR_HEIGHT, render_artwork,
+    render_icon_pixels, render_notification_icon, render_notification_icon_pixels,
 };
 use super::prayer_times;
 use super::settings::{Page as SettingsPage, SettingsView};
@@ -1493,7 +1493,7 @@ impl Notch {
                 return true;
             }
             if let Some(image) = icon.take() {
-                cx.drop_image(image, None);
+                cx.drop_image(image.image, None);
             }
             false
         });
@@ -1513,9 +1513,9 @@ impl Notch {
                     .spawn(async move {
                         let icon = logo
                             .as_deref()
-                            .and_then(render_icon)
-                            .or_else(|| render_icon(&read_registered_icon(&id)?))
-                            .or_else(|| render_icon_pixels(&read_shell_icon(&id)?));
+                            .and_then(render_notification_icon)
+                            .or_else(|| render_notification_icon(&read_registered_icon(&id)?))
+                            .or_else(|| render_notification_icon_pixels(&read_shell_icon(&id)?));
                         (id, icon)
                     })
                     .await;
