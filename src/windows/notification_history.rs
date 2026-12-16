@@ -15,9 +15,17 @@ pub(super) fn open_history() -> Option<Connection> {
 }
 
 pub(super) fn find_payload(db: &Connection, toast: &Toast) -> Option<(String, Vec<u8>)> {
+    payload_for(db, toast.key, &toast.app_id)
+}
+
+pub(super) fn payload_for(
+    db: &Connection,
+    key: super::notifications::ToastKey,
+    app_id: &str,
+) -> Option<(String, Vec<u8>)> {
     // The listener can return Edge's main app ID for a toast stored under a site-specific ID.
-    let edge_family = (toast.app_id == "MSEdge"
-        || toast.app_id.strip_prefix(EDGE_STABLE_PACKAGE) == Some("App"))
+    let edge_family = (app_id == "MSEdge"
+        || app_id.strip_prefix(EDGE_STABLE_PACKAGE) == Some("App"))
     .then_some(EDGE_STABLE_PACKAGE);
     let mut statement = db
         .prepare(
@@ -30,10 +38,9 @@ pub(super) fn find_payload(db: &Connection, toast: &Toast) -> Option<(String, Ve
         )
         .ok()?;
     let mut rows = statement
-        .query_map(
-            params![toast.key.id, toast.key.created, toast.app_id, edge_family],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .query_map(params![key.id, key.created, app_id, edge_family], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .ok()?;
     let result = rows.next()?.ok()?;
     // Never pick the first of multiple possible handler identities.

@@ -153,7 +153,6 @@ impl Notch {
     ) {
         self.sync_search(cx);
         if self.search.live.is_some() && !self.search.locations.is_empty() {
-            self.scan_issues.write(cx, Default::default());
             self.search.scan_id += 1;
             self.search.rescan = Some(done);
             self.run_search(cx);
@@ -171,7 +170,6 @@ impl Notch {
                 for image in state.icons.drain().filter_map(|(_, image)| image) {
                     cx.drop_image(image, None);
                 }
-                self.scan_issues.write(cx, Default::default());
                 *state = Search::new(cx);
             }
             return;
@@ -182,7 +180,6 @@ impl Notch {
         }
         state.rescan = None;
         state.locations = roots.clone();
-        self.scan_issues.write(cx, Default::default());
         if state.live.is_none() {
             let (send, requests) = crossbeam_channel::unbounded();
             let (results, receive) = async_channel::unbounded::<Results>();
@@ -199,9 +196,6 @@ impl Notch {
                     let _ = this.update(cx, |n, cx| {
                         if result.id != n.search.generation {
                             return;
-                        }
-                        if !Arc::ptr_eq(n.scan_issues.read(cx), &result.issues) {
-                            n.scan_issues.write(cx, result.issues);
                         }
                         let s = &mut n.search;
                         if result.scan_finished

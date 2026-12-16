@@ -1,3 +1,4 @@
+pub(super) mod desktop;
 use std::{
     sync::{
         Arc, Mutex,
@@ -216,6 +217,14 @@ fn body_action(app_id: String, payload: &[u8]) -> Option<BodyAction> {
     let document = roxmltree::Document::parse(xml).ok()?;
     let root = document.root_element();
     if let Some(link) = protocol_link(root) {
+        // NVIDIA's Rewards URI can be accepted without bringing up the app.
+        if app_id.eq_ignore_ascii_case(super::notifications::NVIDIA_APP_ID)
+            && link
+                .split_once(':')
+                .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("nvidiaapp"))
+        {
+            return None;
+        }
         let target = root
             .attribute("protocolActivationTargetApplicationPfn")
             .filter(|s| !s.is_empty())
@@ -248,7 +257,14 @@ fn dispatch(toast: &Toast, claimed: &AtomicBool) -> Result<Activation> {
         Some(BodyAction::Callback { app_id, args }) => (app_id, args),
         None => return Ok(Activation::AppOnly),
     };
-    let Some(activator) = app_activator(&app_id, claimed) else {
+    let deliver: Box<dyn FnOnce() -> Result<bool>> = if super::startup::is_administrator() {
+        let Some(worker) = desktop::prepare(toast.key, &original, claimed) else {
+            return Ok(Activation::AppOnly);
+        };
+        Box::new(move || worker.deliver())
+    } else if let Some(activator) = app_activator(&app_id, claimed) {
+        Box::new(move || Ok(invoke(&activator, &app_id, &args)))
+    } else {
         return Ok(Activation::AppOnly);
     };
     // Resolving a shortcut or starting a COM server can take time.
@@ -262,15 +278,20 @@ fn dispatch(toast: &Toast, claimed: &AtomicBool) -> Result<Activation> {
     {
         return Ok(Activation::Finished(OpenOutcome::Stale));
     }
-    let delivered = unsafe {
-        let _ = CoAllowSetForegroundWindow(&activator, None);
-        activator.Activate(&HSTRING::from(app_id), &HSTRING::from(args), &[])
-    };
-    if delivered.is_err() {
+    if !deliver()? {
         return Ok(Activation::AppOnly);
     }
     dismiss_after_delivery(toast, &original);
     Ok(Activation::Finished(OpenOutcome::CallbackAccepted))
+}
+
+fn invoke(activator: &INotificationActivationCallback, app_id: &str, args: &str) -> bool {
+    unsafe {
+        let _ = CoAllowSetForegroundWindow(activator, None);
+        activator
+            .Activate(&HSTRING::from(app_id), &HSTRING::from(args), &[])
+            .is_ok()
+    }
 }
 
 fn launch_arguments<'a>(root: roxmltree::Node<'a, '_>, app_id: &str) -> Option<&'a str> {
@@ -455,6 +476,20 @@ fn registered_activator(app_id: &str) -> Option<GUID> {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[ignore = "connects to installed notification handlers without delivering clicks"]
+    fn installed_desktop_callbacks() {
+        use super::*;
+        let ids = std::env::var("WINOTCH_TEST_APP_IDS").unwrap();
+        in_apartment(|| {
+            for id in ids.split(';') {
+                assert!(app_activator(id, &AtomicBool::new(false)).is_some(), "{id}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     #[ignore = "requires the Windows GPUI executor and a simulated slow server"]
     fn late_handler_cannot_activate_after_fallback() {
         use super::*;
@@ -472,6 +507,17 @@ mod tests {
         assert!(matches!(result, Activation::AppOnly));
         release.send(()).unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+    }
+
+    #[test]
+    fn nvidia_rewards_uses_the_source_app() {
+        let xml =
+            br#"<toast activationType="protocol" launch="nvidiaapp://route/#nvapp/rewards"/>"#;
+        assert!(super::body_action("com.nvidia.nvapp".into(), xml).is_none());
+        assert!(matches!(
+            super::body_action("other".into(), xml),
+            Some(super::BodyAction::Protocol { .. })
+        ));
     }
 
     #[test]
@@ -564,13 +610,13 @@ mod tests {
 
     #[test]
     fn desktop_click_preserves_message_identity_and_ignores_buttons() {
-        let xml = r#"<toast launch='{"messageId":124,"folder":"a&amp;b"}'>
+        let xml = r#"<toast launch='{"messagePk":124,"type":"test&amp;mail"}'>
             <actions><action arguments="archive"/></actions>
         </toast>"#;
         let doc = roxmltree::Document::parse(xml).unwrap();
         assert_eq!(
             launch_arguments(doc.root_element(), "com.readdle.SparkDesktop"),
-            Some(r#"{"messageId":124,"folder":"a&b"}"#)
+            Some(r#"{"messagePk":124,"type":"test&mail"}"#)
         );
     }
 

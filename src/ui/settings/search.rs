@@ -4,16 +4,13 @@ use super::{
 };
 use crate::appearance::NotchPage;
 use crate::ui::{button::PressFeedback, notch::Notch};
-use crate::windows::search::{ScanIssues, defaults, drives};
+use crate::windows::search::{defaults, drives};
 use gpui::{prelude::*, *};
 use std::path::PathBuf;
 
 pub(super) struct SearchPage {
     settings: Entity<AppearanceSettings>,
     notch: WeakEntity<Notch>,
-    issues: Entity<ScanIssues>,
-    issue_page: usize,
-    issues_expanded: bool,
     scan: Option<Task<()>>,
     status: Option<&'static str>,
     save_failed: bool,
@@ -23,26 +20,10 @@ pub(super) struct SearchPage {
 }
 
 impl SearchPage {
-    pub(super) fn new(
-        settings: Entity<AppearanceSettings>,
-        notch: WeakEntity<Notch>,
-        issues: Entity<ScanIssues>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        cx.observe(&issues, |page, issues, cx| {
-            if issues.read(cx).is_empty() {
-                page.issue_page = 0;
-                page.issues_expanded = false;
-            }
-            cx.notify();
-        })
-        .detach();
+    pub(super) fn new(settings: Entity<AppearanceSettings>, notch: WeakEntity<Notch>) -> Self {
         Self {
             settings,
             notch,
-            issues,
-            issue_page: 0,
-            issues_expanded: false,
             scan: None,
             status: None,
             save_failed: false,
@@ -108,11 +89,6 @@ impl SearchPage {
             },
         ));
         let elevated = crate::windows::startup::is_administrator();
-        let status = if elevated {
-            "Currently running as administrator."
-        } else {
-            "Currently running with standard permissions."
-        };
         let controls = div()
             .flex()
             .items_center()
@@ -125,81 +101,27 @@ impl SearchPage {
                 )
             })
             .child(toggle);
-        setting_group("Permissions", [setting_row("Always run as administrator", controls)])
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT))
-                .child(format!("{status} Changes apply on next launch. Windows may ask for approval for the entire app. Some folders may still deny access.")))
-            .when_some(self.restart_error.clone(), |group, error| group.child(
-                div().text_size(px(12.)).text_color(rgb(0xff9287)).child(error)
-            ))
-    }
-
-    fn issue_list(&self, cx: &Context<Self>) -> Div {
-        const PER_PAGE: usize = 6;
-        let issues = self.issues.read(cx);
-        let pages = issues.len().div_ceil(PER_PAGE);
-        let page = self.issue_page.min(pages.saturating_sub(1));
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(
+        setting_group(
+            "Permissions",
+            [setting_row("Always run as administrator", controls)],
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED_TEXT))
+                .child("Lets Search scan folders that require administrator access.")
+                .when(enabled != elevated && !self.restarting, |d| {
+                    d.child(" Restart to apply this change.")
+                }),
+        )
+        .when_some(self.restart_error.clone(), |group, error| {
+            group.child(
                 div()
-                    .id("toggle-scan-issues")
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .text_color(rgb(0xffc478))
-                    .hover(|d| d.text_color(rgb(0xffdfaf)))
-                    .child(if self.issues_expanded { "▾" } else { "▸" })
-                    .child(format!("Skipped items · Access denied ({})", issues.len()))
-                    .on_press(cx.listener(|p, _, _, cx| {
-                        p.issues_expanded = !p.issues_expanded;
-                        cx.notify();
-                    })),
+                    .text_size(px(12.))
+                    .text_color(rgb(0xff9287))
+                    .child(error),
             )
-            .when(self.issues_expanded && pages > 1, |d| {
-                d.when(page > 0, |d| {
-                    d.child(button("Previous").on_press(cx.listener(move |p, _, _, cx| {
-                        p.issue_page = page - 1;
-                        cx.notify();
-                    })))
-                })
-                .child(format!("{} / {pages}", page + 1))
-                .when(page + 1 < pages, |d| {
-                    d.child(button("Next").on_press(cx.listener(move |p, _, _, cx| {
-                        p.issue_page = page + 1;
-                        cx.notify();
-                    })))
-                })
-            });
-        let section = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .p(px(10.))
-            .rounded_md()
-            .bg(rgb(0x28282a))
-            .text_size(px(12.))
-            .child(header);
-        if !self.issues_expanded {
-            return section;
-        }
-        section.children(issues.iter().skip(page * PER_PAGE).take(PER_PAGE).map(
-            |(path, reason)| {
-                let label = if path.as_os_str().is_empty() {
-                    "Search index".to_owned()
-                } else {
-                    path.display().to_string()
-                };
-                div()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(div().child(label))
-                    .child(div().text_color(rgb(MUTED_TEXT)).child(reason.clone()))
-            },
-        ))
+        })
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
@@ -340,7 +262,6 @@ impl Render for SearchPage {
                 .when_some(self.status, |d, text| d.child(div().text_size(px(12.)).child(text)))
                 .when(!enabled, |d| d.child("Enable the Search page to re-scan locations."))
                 .child(self.administrator_setting(cx))
-                .when(!self.issues.read(cx).is_empty(), |d| d.child(self.issue_list(cx)))
                 .when(self.save_failed,|d|d.child(save_error()))
                 .when(self.picker_failed,|d|d.child("Couldn’t open the picker."))
                 .when(roots.is_empty(),|d|d.child("Only apps are searchable."))

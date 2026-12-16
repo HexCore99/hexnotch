@@ -1,11 +1,9 @@
 # TODO
 
 - [] Add GIF and Emoji Picker
-- [] Items should be dragged from the clipboard
 
 <!--- [] Next buttons are not clickable in the Music Page-->
 
-- [] When new songs starts, duration disappears and progressbar uses fallback animation.I have to pause and play to see the actual progressbar animation.
 -
 - [] ADD notification Grouping
 - [] add functionality for hide WHEN FullScreen
@@ -14,6 +12,7 @@
 
 # Pending for Verification
 
+- [] Items should be dragged from the clipboard
 - [] Add Default Settings
 - [] Add a Re-Scan Button in the search settings section
 - [] hovering out and then hovering in should not close the notification section
@@ -22,6 +21,7 @@
 - [] shortcut key should be toggleable
 - [] task manager dont open.
 - [] fixes: some files/folder dont show up in search
+- [] When new songs starts, duration disappears and progressbar uses fallback animation.I have to pause and play to see the actual progressbar animation.
 
 # Done
 

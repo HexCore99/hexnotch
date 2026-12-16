@@ -19,7 +19,7 @@ fn main() {
         let _ = windows::task_manager::run_worker();
         return;
     }
-    if windows::file_drag::run_desktop_worker() {
+    if windows::file_drag::run_desktop_worker() || windows::notifications::run_click_worker() {
         return;
     }
     let _instance = match windows::startup::claim_instance() {

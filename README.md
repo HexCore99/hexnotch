@@ -61,9 +61,9 @@ Find **Apps**, **Files**, or **Folders** by name. **Apps** includes installed ap
 
 Search indexes names and watches selected locations for changes. You can search during indexing, though results may be incomplete on large drives. Switching pages keeps the index ready. Disabling Search releases it, and enabling Search builds it again.
 
-If a result is missing, open **Settings → Search** and choose **Re-scan**. Expand **Skipped items · Access denied** to see which paths Windows blocked. The scanner skips links and junctions to avoid loops, so add the target folder directly if a game library points to another drive.
+If a result is missing, open **Settings → Search** and choose **Re-scan**. The scanner skips links and junctions to avoid loops, so add the target folder directly if a game library points to another drive.
 
-**Always run as administrator** applies to the entire app on its next launch. Choose **Restart now** to apply the change immediately. Windows may ask for approval, and some folders may still deny access.
+Enable **Always run as administrator** to search folders that require administrator access. This applies to the whole app on its next launch. Choose **Restart now** to apply the change immediately. Windows may ask for approval, and some folders may still deny access.
 
 ### Clipboard
 
@@ -121,7 +121,9 @@ Open the bell, select **Enable Windows notifications** if prompted, and approve 
 
 wi-notch keeps notification text in memory. Click a popup or a notification in the list to try its original action. wi-notch checks that the alert is still current, then looks up its original link or launch arguments in local Windows notification history. This read-only lookup depends on an undocumented Windows storage format. Windows may ask for confirmation before opening a custom link.
 
-The receiving app decides which message or page opens. If the action is unavailable or its handler takes more than three seconds to connect, wi-notch tries to focus or open the source app and leaves the notification in Windows Notification Center. Click it there to try Windows’ own activation path. Removed or expired notifications are ignored.
+The receiving app decides which message or page opens. When wi-notch runs as administrator, a short-lived copy at normal desktop permissions delivers notification callbacks to apps such as Spark. The helper reads the original action from Windows history. Its temporary request contains the app ID, notification ID, timestamp and a payload hash.
+
+If the action is unavailable or its handler takes more than three seconds to connect, wi-notch tries to focus or open the source app and leaves the notification in Windows Notification Center. NVIDIA App notifications with an `nvidiaapp:` link open the app directly. Click the notification in Windows Notification Center to try Windows’ own activation path. Removed or expired notifications are ignored.
 
 In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, brightness, Bluetooth connection and notification popups independently. Brightness depends on Windows reporting the change. Turning off notification popups keeps notification history and sound preferences intact. The built-in notification sound is “Long Pop” by [Mixkit](https://mixkit.co/license/).
 
