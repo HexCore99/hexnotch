@@ -32,7 +32,7 @@ use crate::notch_geometry::{
     CHROME_HEIGHT, COLLAPSED_SIZE, EXPANDED_SIZE, FOOTER_HEIGHT, HEADER_HEIGHT, MAX_OPEN_HEIGHT,
     MAX_OPEN_WIDTH,
 };
-use crate::prayer::{PrayerReminder, PrayerReminders, Schedule, city};
+use crate::prayer::{PrayerCalculation, PrayerReminder, PrayerReminders, Schedule, city};
 use crate::ui::clock::Clock;
 use crate::windows::app_icons::{read_registered_icon, read_shell_icon};
 use crate::windows::audio::{VolumeKeyWatch, play_alert_sound, read_default_output};
@@ -1019,13 +1019,18 @@ impl Notch {
         });
     }
 
-    fn update_prayer_schedule(&mut self, city_id: u32, now: DateTime<Utc>) {
+    fn update_prayer_schedule(
+        &mut self,
+        city_id: u32,
+        calculation: PrayerCalculation,
+        now: DateTime<Utc>,
+    ) {
         if !self
             .prayer_schedule
             .as_ref()
-            .is_some_and(|schedule| schedule.is_current(city_id, now))
+            .is_some_and(|schedule| schedule.is_current(city_id, calculation, now))
         {
-            self.prayer_schedule = Some(Schedule::new(city(city_id), now));
+            self.prayer_schedule = Some(Schedule::new(city(city_id), calculation, now));
         }
     }
 
@@ -1040,7 +1045,7 @@ impl Notch {
 
         let settings = self.appearance.read(cx);
         if settings.prayer_reminders.enabled() {
-            self.update_prayer_schedule(settings.prayer_city_id, now);
+            self.update_prayer_schedule(settings.prayer_city_id, settings.prayer_calculation, now);
             if let Some(schedule) = &self.prayer_schedule
                 && let Some(reminder) = self.prayer_reminders.check(schedule, now)
             {
@@ -1941,6 +1946,7 @@ impl Notch {
         let previous_mark = self.ambient.take();
         let sync_visualizer = settings.sync_visualizer;
         let prayer_city_id = settings.prayer_city_id;
+        let prayer_calculation = settings.prayer_calculation;
         let clear_opacity = self.notifications.clear_opacity(now);
         let show_notification_toolbar = self.notifications.can_clear() || clear_opacity.is_some();
         let toolbar_height = if show_notification_toolbar {
@@ -2074,7 +2080,7 @@ impl Notch {
         self.hold_preview(preview_duration, cx);
         let prayer = if prayer_visible || self.mode == Mode::Expanded(Some(Page::PrayerTimes)) {
             let now = Utc::now();
-            self.update_prayer_schedule(prayer_city_id, now);
+            self.update_prayer_schedule(prayer_city_id, prayer_calculation, now);
             self.prayer_schedule
                 .as_ref()
                 .filter(|_| prayer_visible)

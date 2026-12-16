@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::prayer::{DHAKA_ID, ReminderSettings};
+use crate::prayer::{DHAKA_ID, PrayerCalculation, ReminderSettings};
 
 pub const MIN_IDLE_COLLAPSE_DELAY_SECS: u32 = 5;
 pub const MAX_IDLE_COLLAPSE_DELAY_SECS: u32 = 300;
@@ -402,6 +402,8 @@ pub struct AppearanceSettings {
     hidden_pages: Vec<NotchPage>,
     pub idle_collapse_delay_secs: u32,
     pub prayer_city_id: u32,
+    #[serde(deserialize_with = "PrayerCalculation::deserialize_lenient")]
+    pub prayer_calculation: PrayerCalculation,
     pub prayer_reminders: ReminderSettings,
     pub pomodoro_session_names: Vec<String>,
     pub pomodoro_repeat_sound: bool,
@@ -434,6 +436,7 @@ impl Default for AppearanceSettings {
             hidden_pages: vec![NotchPage::PrayerTimes, NotchPage::Pomodoro],
             idle_collapse_delay_secs: 5,
             prayer_city_id: DHAKA_ID,
+            prayer_calculation: PrayerCalculation::default(),
             prayer_reminders: ReminderSettings {
                 before: true,
                 at_start: true,
@@ -701,6 +704,7 @@ mod tests {
             hidden_pages: vec![NotchPage::PrayerTimes, NotchPage::Pomodoro],
             idle_collapse_delay_secs: 5,
             prayer_city_id: DHAKA_ID,
+            prayer_calculation: PrayerCalculation::default(),
             prayer_reminders: ReminderSettings {
                 before: true,
                 at_start: true,
@@ -767,6 +771,7 @@ mod tests {
         );
         assert_eq!(settings.idle_collapse_seconds(), 5);
         assert_eq!(settings.prayer_city_id, DHAKA_ID);
+        assert_eq!(settings.prayer_calculation, PrayerCalculation::default());
         assert!(settings.prayer_reminders.before && settings.prayer_reminders.at_start);
         assert!(settings.pomodoro_session_names.is_empty());
         assert!(settings.pomodoro_repeat_sound);
@@ -972,6 +977,11 @@ mod tests {
             hidden_pages: vec![NotchPage::Music],
             idle_collapse_delay_secs: 45,
             prayer_city_id: 5_128_581,
+            prayer_calculation: PrayerCalculation {
+                method: crate::prayer::CalculationMethod::NorthAmerica,
+                asr: crate::prayer::AsrMadhab::Standard,
+                high_latitude: crate::prayer::HighLatitude::SeventhOfTheNight,
+            },
             prayer_reminders: ReminderSettings {
                 before: true,
                 at_start: false,
