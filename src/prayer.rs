@@ -1,8 +1,9 @@
 mod reminders;
 
-use adhan::{Madhab, Method, Parameters, Prayer, prayer_times};
+use adhan::{HighLatitudeRule, Madhab, Method, Parameters, Prayer, prayer_times};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub use reminders::{PrayerReminder, PrayerReminders, ReminderSettings};
 
@@ -115,6 +116,191 @@ pub fn search_cities(query: &str, limit: usize) -> Vec<City> {
         .collect()
 }
 
+/// The authority whose twilight angles define Fajr and Isha.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalculationMethod {
+    MuslimWorldLeague,
+    Egyptian,
+    #[default]
+    Karachi,
+    UmmAlQura,
+    Dubai,
+    MoonsightingCommittee,
+    NorthAmerica,
+    Kuwait,
+    Qatar,
+    Singapore,
+    Tehran,
+    Turkey,
+}
+
+impl CalculationMethod {
+    pub const ALL: [Self; 12] = [
+        Self::MuslimWorldLeague,
+        Self::Egyptian,
+        Self::Karachi,
+        Self::UmmAlQura,
+        Self::Dubai,
+        Self::MoonsightingCommittee,
+        Self::NorthAmerica,
+        Self::Kuwait,
+        Self::Qatar,
+        Self::Singapore,
+        Self::Tehran,
+        Self::Turkey,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MuslimWorldLeague => "Muslim World League",
+            Self::Egyptian => "Egyptian",
+            Self::Karachi => "Karachi",
+            Self::UmmAlQura => "Umm al-Qura",
+            Self::Dubai => "Dubai",
+            Self::MoonsightingCommittee => "Moonsighting Committee",
+            Self::NorthAmerica => "ISNA",
+            Self::Kuwait => "Kuwait",
+            Self::Qatar => "Qatar",
+            Self::Singapore => "Singapore",
+            Self::Tehran => "Tehran",
+            Self::Turkey => "Diyanet",
+        }
+    }
+
+    /// Where the method is commonly followed, shown under its name.
+    pub fn region(self) -> &'static str {
+        match self {
+            Self::MuslimWorldLeague => "Europe, Far East",
+            Self::Egyptian => "Africa, Syria, Lebanon",
+            Self::Karachi => "Pakistan, Bangladesh, India",
+            Self::UmmAlQura => "Saudi Arabia",
+            Self::Dubai => "United Arab Emirates",
+            Self::MoonsightingCommittee => "North America, United Kingdom",
+            Self::NorthAmerica => "North America",
+            Self::Kuwait => "Kuwait",
+            Self::Qatar => "Qatar",
+            Self::Singapore => "Singapore, Malaysia, Indonesia",
+            Self::Tehran => "Iran",
+            Self::Turkey => "Turkey",
+        }
+    }
+
+    fn adhan(self) -> Method {
+        match self {
+            Self::MuslimWorldLeague => Method::MuslimWorldLeague,
+            Self::Egyptian => Method::Egyptian,
+            Self::Karachi => Method::Karachi,
+            Self::UmmAlQura => Method::UmmAlQura,
+            Self::Dubai => Method::Dubai,
+            Self::MoonsightingCommittee => Method::MoonsightingCommittee,
+            Self::NorthAmerica => Method::NorthAmerica,
+            Self::Kuwait => Method::Kuwait,
+            Self::Qatar => Method::Qatar,
+            Self::Singapore => Method::Singapore,
+            Self::Tehran => Method::Tehran,
+            Self::Turkey => Method::Turkey,
+        }
+    }
+}
+
+/// The school that defines when Asr begins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AsrMadhab {
+    /// Shafi'i, Maliki and Hanbali: an object's shadow equals its length.
+    Standard,
+    /// Hanafi: an object's shadow is twice its length.
+    #[default]
+    Hanafi,
+}
+
+impl AsrMadhab {
+    pub const ALL: [Self; 2] = [Self::Standard, Self::Hanafi];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Hanafi => "Hanafi",
+        }
+    }
+}
+
+/// How Fajr and Isha are bounded where twilight lasts all night.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighLatitude {
+    #[default]
+    MiddleOfTheNight,
+    SeventhOfTheNight,
+    TwilightAngle,
+}
+
+impl HighLatitude {
+    pub const ALL: [Self; 3] = [
+        Self::MiddleOfTheNight,
+        Self::SeventhOfTheNight,
+        Self::TwilightAngle,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MiddleOfTheNight => "Middle of the night",
+            Self::SeventhOfTheNight => "Seventh of the night",
+            Self::TwilightAngle => "Twilight angle",
+        }
+    }
+
+    /// A short explanation, shown under the name.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::MiddleOfTheNight => "Limit to half of the night",
+            Self::SeventhOfTheNight => "Limit to a seventh of the night",
+            Self::TwilightAngle => "Scale with the twilight angle",
+        }
+    }
+}
+
+/// The user's choice of prayer time calculation. The default matches the
+/// times WiNotch has always shown, so existing settings keep their schedule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PrayerCalculation {
+    pub method: CalculationMethod,
+    pub asr: AsrMadhab,
+    pub high_latitude: HighLatitude,
+}
+
+impl PrayerCalculation {
+    fn parameters(self) -> Parameters {
+        Parameters::for_method(self.method.adhan())
+            .with_madhab(match self.asr {
+                AsrMadhab::Standard => Madhab::Shafi,
+                AsrMadhab::Hanafi => Madhab::Hanafi,
+            })
+            .with_high_latitude_rule(match self.high_latitude {
+                HighLatitude::MiddleOfTheNight => HighLatitudeRule::MiddleOfTheNight,
+                HighLatitude::SeventhOfTheNight => HighLatitudeRule::SeventhOfTheNight,
+                HighLatitude::TwilightAngle => HighLatitudeRule::TwilightAngle,
+            })
+    }
+
+    /// Reads each choice on its own, so an unknown value (for example one
+    /// written by a newer version) falls back to its default instead of
+    /// discarding the rest of the settings file.
+    pub fn deserialize_lenient<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let field = |name| value.get(name).cloned().unwrap_or_default();
+        Ok(Self {
+            method: serde_json::from_value(field("method")).unwrap_or_default(),
+            asr: serde_json::from_value(field("asr")).unwrap_or_default(),
+            high_latitude: serde_json::from_value(field("high_latitude")).unwrap_or_default(),
+        })
+    }
+}
+
 pub const PRAYERS: [Prayer; 5] = [
     Prayer::Fajr,
     Prayer::Dhuhr,
@@ -132,14 +318,14 @@ pub struct DaySchedule {
 }
 
 impl DaySchedule {
-    fn calculate(city: &City, date: NaiveDate) -> Option<Self> {
+    fn calculate(city: &City, parameters: &Parameters, date: NaiveDate) -> Option<Self> {
         let prayers = prayer_times(
             date.year(),
             date.month(),
             date.day(),
             city.latitude,
             city.longitude,
-            &Parameters::for_method(Method::Karachi).with_madhab(Madhab::Hanafi),
+            parameters,
         );
 
         // Adhan wraps its UTC clock readings at midnight. Put Dhuhr back on
@@ -178,6 +364,7 @@ fn seconds((hours, minutes, seconds): (i64, u32, u32)) -> i64 {
 
 pub struct Schedule {
     pub city: City,
+    calculation: PrayerCalculation,
     date: NaiveDate,
     days: Vec<DaySchedule>,
 }
@@ -195,20 +382,33 @@ pub struct Waqt<'a> {
 }
 
 impl Schedule {
-    pub fn new(city: City, now: DateTime<Utc>) -> Self {
+    pub fn new(city: City, calculation: PrayerCalculation, now: DateTime<Utc>) -> Self {
+        let parameters = calculation.parameters();
         let date = now.with_timezone(&city.zone).date_naive();
         // At the date line, a solar day's starting date can be a day away
         // from the civil date. Keep yesterday's schedule for Isha after midnight.
         let days = (-2..=2)
             .filter_map(|offset| date.checked_add_signed(TimeDelta::days(offset)))
-            .filter_map(|date| DaySchedule::calculate(&city, date))
+            .filter_map(|date| DaySchedule::calculate(&city, &parameters, date))
             .filter(|day| (day.date - date).num_days().abs() <= 1)
             .collect();
-        Self { city, date, days }
+        Self {
+            city,
+            calculation,
+            date,
+            days,
+        }
     }
 
-    pub fn is_current(&self, city_id: u32, now: DateTime<Utc>) -> bool {
-        self.city.id == city_id && self.date == now.with_timezone(&self.city.zone).date_naive()
+    pub fn is_current(
+        &self,
+        city_id: u32,
+        calculation: PrayerCalculation,
+        now: DateTime<Utc>,
+    ) -> bool {
+        self.city.id == city_id
+            && self.calculation == calculation
+            && self.date == now.with_timezone(&self.city.zone).date_naive()
     }
 
     pub fn today(&self) -> Option<&DaySchedule> {
@@ -280,7 +480,7 @@ mod tests {
     fn transitions_at_prayer_time_and_uses_tomorrow_after_isha() {
         let city = city(DHAKA_ID);
         let now = utc(2026, 11, 23, 0);
-        let schedule = Schedule::new(city, now);
+        let schedule = Schedule::new(city, PrayerCalculation::default(), now);
         let today = schedule.today().unwrap();
         let times = today.times.map(Option::unwrap);
         assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
@@ -301,9 +501,12 @@ mod tests {
         assert_eq!(next.index, 0);
         assert_eq!(next.day.date, today.date.succ_opt().unwrap());
         let midnight = utc(2026, 11, 23, 18);
-        assert!(!schedule.is_current(city.id, midnight));
+        assert!(!schedule.is_current(city.id, PrayerCalculation::default(), midnight));
         assert_eq!(
-            Schedule::new(city, midnight).next(midnight).unwrap().time,
+            Schedule::new(city, PrayerCalculation::default(), midnight)
+                .next(midnight)
+                .unwrap()
+                .time,
             next.time
         );
     }
@@ -314,7 +517,7 @@ mod tests {
         let before = utc(2026, 3, 7, 12);
         let after = utc(2026, 3, 8, 12);
         for (now, offset) in [(before, -5), (after, -4)] {
-            let day = Schedule::new(city, now);
+            let day = Schedule::new(city, PrayerCalculation::default(), now);
             let times = day.today().unwrap().times.map(Option::unwrap);
             assert_eq!(
                 times[0]
@@ -328,7 +531,10 @@ mod tests {
             assert!(times[4] > times[0]);
         }
         assert_eq!(
-            Schedule::new(city, after).today().unwrap().times[4]
+            Schedule::new(city, PrayerCalculation::default(), after)
+                .today()
+                .unwrap()
+                .times[4]
                 .unwrap()
                 .date_naive(),
             after.date_naive().succ_opt().unwrap()
@@ -339,7 +545,7 @@ mod tests {
     fn a_late_isha_is_still_upcoming_after_local_midnight() {
         let city = city(DHAKA_ID);
         let now = utc(2026, 11, 23, 18);
-        let mut schedule = Schedule::new(city, now);
+        let mut schedule = Schedule::new(city, PrayerCalculation::default(), now);
         let late_isha = now + TimeDelta::minutes(15);
         let previous_date = schedule.date.pred_opt().unwrap();
         let previous = schedule
@@ -354,7 +560,11 @@ mod tests {
 
     #[test]
     fn waqt_starts_at_prayer_time_and_fajr_ends_at_sunrise() {
-        let schedule = Schedule::new(city(DHAKA_ID), utc(2026, 11, 23, 0));
+        let schedule = Schedule::new(
+            city(DHAKA_ID),
+            PrayerCalculation::default(),
+            utc(2026, 11, 23, 0),
+        );
         let day = schedule.today().unwrap();
         let [fajr, dhuhr, asr, maghrib, isha] = day.times.map(Option::unwrap);
         let sunrise = day.sunrise.unwrap();
@@ -386,7 +596,7 @@ mod tests {
     fn isha_stays_active_across_midnight_until_the_next_fajr() {
         let city = city(DHAKA_ID);
         let midnight = utc(2026, 11, 23, 18);
-        let schedule = Schedule::new(city, midnight);
+        let schedule = Schedule::new(city, PrayerCalculation::default(), midnight);
         let waqt = schedule.active_waqt(midnight).unwrap();
         let fajr = schedule.today().unwrap().start(Prayer::Fajr).unwrap();
         assert_eq!(PRAYERS[waqt.prayer.index], Prayer::Isha);
@@ -403,7 +613,7 @@ mod tests {
         let city = city(4_035_413); // Apia, Samoa
         assert_eq!(city.name, "Apia");
         let now = utc(2026, 12, 31, 12);
-        let schedule = Schedule::new(city, now);
+        let schedule = Schedule::new(city, PrayerCalculation::default(), now);
         let day = schedule.today().unwrap();
         assert_eq!(day.date, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
         let fajr = day.times[0].unwrap();
@@ -413,10 +623,124 @@ mod tests {
     }
 
     #[test]
+    fn default_calculation_matches_the_previous_karachi_hanafi_schedule() {
+        let city = city(DHAKA_ID);
+        let parameters = Parameters::for_method(Method::Karachi).with_madhab(Madhab::Hanafi);
+        let date = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+        let before = DaySchedule::calculate(&city, &parameters, date).unwrap();
+        let after = DaySchedule::calculate(&city, &PrayerCalculation::default().parameters(), date)
+            .unwrap();
+        assert_eq!(before.times, after.times);
+    }
+
+    #[test]
+    fn standard_asr_starts_before_hanafi_asr() {
+        let now = utc(2026, 11, 23, 0);
+        let asr = |asr| {
+            let calculation = PrayerCalculation {
+                asr,
+                ..Default::default()
+            };
+            Schedule::new(city(DHAKA_ID), calculation, now)
+                .today()
+                .unwrap()
+                .times[2]
+                .unwrap()
+        };
+        let (standard, hanafi) = (asr(AsrMadhab::Standard), asr(AsrMadhab::Hanafi));
+        assert!(standard < hanafi);
+        assert!(hanafi - standard > TimeDelta::minutes(30));
+    }
+
+    #[test]
+    fn method_changes_fajr_and_the_schedule_is_recalculated() {
+        let city = city(5_128_581);
+        let now = utc(2026, 3, 8, 12);
+        let karachi = PrayerCalculation::default();
+        let isna = PrayerCalculation {
+            method: CalculationMethod::NorthAmerica,
+            ..karachi
+        };
+        let fajr =
+            |calculation| Schedule::new(city, calculation, now).today().unwrap().times[0].unwrap();
+        // ISNA uses a shallower 15° angle, so its Fajr starts later.
+        assert!(fajr(isna) > fajr(karachi));
+        let schedule = Schedule::new(city, karachi, now);
+        assert!(schedule.is_current(city.id, karachi, now));
+        assert!(!schedule.is_current(city.id, isna, now));
+    }
+
+    #[test]
+    fn every_method_produces_ordered_times_for_dhaka() {
+        let now = utc(2026, 11, 23, 0);
+        for method in CalculationMethod::ALL {
+            for high_latitude in HighLatitude::ALL {
+                let calculation = PrayerCalculation {
+                    method,
+                    high_latitude,
+                    ..Default::default()
+                };
+                let schedule = Schedule::new(city(DHAKA_ID), calculation, now);
+                let times = schedule.today().unwrap().times.map(Option::unwrap);
+                assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "{method:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn high_latitude_rule_changes_winter_fajr_in_the_far_north() {
+        let city = search_cities("Tromso", 1)[0];
+        let now = utc(2026, 3, 1, 12);
+        let fajr = |high_latitude| {
+            let calculation = PrayerCalculation {
+                high_latitude,
+                ..Default::default()
+            };
+            Schedule::new(city, calculation, now).today().unwrap().times[0]
+        };
+        let middle = fajr(HighLatitude::MiddleOfTheNight);
+        let seventh = fajr(HighLatitude::SeventhOfTheNight);
+        assert!(middle.is_some() && seventh.is_some());
+        assert_ne!(middle, seventh);
+    }
+
+    #[test]
+    fn saved_calculation_round_trips_and_unknown_values_fall_back() {
+        let calculation = PrayerCalculation {
+            method: CalculationMethod::UmmAlQura,
+            asr: AsrMadhab::Standard,
+            high_latitude: HighLatitude::TwilightAngle,
+        };
+        let json = serde_json::to_value(calculation).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "method": "umm_al_qura",
+                "asr": "standard",
+                "high_latitude": "twilight_angle",
+            })
+        );
+        let read =
+            |value: serde_json::Value| PrayerCalculation::deserialize_lenient(value).unwrap();
+        assert_eq!(read(json), calculation);
+        assert_eq!(
+            read(serde_json::json!({"method": "future_method", "asr": "standard"})),
+            PrayerCalculation {
+                asr: AsrMadhab::Standard,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            read(serde_json::json!("garbage")),
+            PrayerCalculation::default()
+        );
+    }
+
+    #[test]
     fn missing_polar_prayers_leave_available_times_intact() {
         let city = search_cities("Tromso", 1)[0];
         let now = utc(2026, 6, 21, 7);
-        let schedule = Schedule::new(city, now);
+        let schedule = Schedule::new(city, PrayerCalculation::default(), now);
         let day = schedule.today().unwrap();
         assert!(day.times[0].is_none());
         assert!(day.times[3].is_none());

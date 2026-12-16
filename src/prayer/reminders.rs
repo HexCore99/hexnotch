@@ -144,6 +144,7 @@ mod tests {
         let date = midnight().with_timezone(&city.zone).date_naive();
         Schedule {
             city,
+            calculation: Default::default(),
             date,
             days: vec![DaySchedule {
                 date,
