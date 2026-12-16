@@ -158,13 +158,31 @@ impl CalculationMethod {
             Self::Karachi => "Karachi",
             Self::UmmAlQura => "Umm al-Qura",
             Self::Dubai => "Dubai",
-            Self::MoonsightingCommittee => "Moonsighting",
+            Self::MoonsightingCommittee => "Moonsighting Committee",
             Self::NorthAmerica => "ISNA",
             Self::Kuwait => "Kuwait",
             Self::Qatar => "Qatar",
             Self::Singapore => "Singapore",
             Self::Tehran => "Tehran",
             Self::Turkey => "Diyanet",
+        }
+    }
+
+    /// Where the method is commonly followed, shown under its name.
+    pub fn region(self) -> &'static str {
+        match self {
+            Self::MuslimWorldLeague => "Europe, Far East",
+            Self::Egyptian => "Africa, Syria, Lebanon",
+            Self::Karachi => "Pakistan, Bangladesh, India",
+            Self::UmmAlQura => "Saudi Arabia",
+            Self::Dubai => "United Arab Emirates",
+            Self::MoonsightingCommittee => "North America, United Kingdom",
+            Self::NorthAmerica => "North America",
+            Self::Kuwait => "Kuwait",
+            Self::Qatar => "Qatar",
+            Self::Singapore => "Singapore, Malaysia, Indonesia",
+            Self::Tehran => "Iran",
+            Self::Turkey => "Turkey",
         }
     }
 
@@ -230,6 +248,15 @@ impl HighLatitude {
             Self::MiddleOfTheNight => "Middle of the night",
             Self::SeventhOfTheNight => "Seventh of the night",
             Self::TwilightAngle => "Twilight angle",
+        }
+    }
+
+    /// A short explanation, shown under the name.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::MiddleOfTheNight => "Limit to half of the night",
+            Self::SeventhOfTheNight => "Limit to a seventh of the night",
+            Self::TwilightAngle => "Scale with the twilight angle",
         }
     }
 }
