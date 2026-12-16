@@ -88,7 +88,13 @@ pub struct Hit {
 
 impl Hit {
     pub fn is_system_setting(&self) -> bool {
-        self.kind == Kind::App && settings::target(&self.path).is_some()
+        self.system_setting_label().is_some()
+    }
+
+    pub fn system_setting_label(&self) -> Option<&'static str> {
+        (self.kind == Kind::App)
+            .then(|| settings::label(&self.path))
+            .flatten()
     }
 }
 
@@ -125,7 +131,7 @@ fn applications() -> windows::core::Result<Vec<Hit>> {
 pub fn app_icons(paths: Vec<PathBuf>) -> impl Iterator<Item = (PathBuf, Option<image::RgbaImage>)> {
     let mut shortcuts = None;
     paths.into_iter().map(move |path| {
-        if settings::target(&path).is_some() {
+        if settings::label(&path).is_some() {
             return (path, None);
         }
         // AppsFolder can return a generic document icon for a URL shortcut.
@@ -341,12 +347,6 @@ impl Request {
             }) else {
                 return false;
             };
-            // Direct Windows settings should precede similarly named files/folders.
-            let cost = if matches!(&source, Source::Existing(hit) if hit.is_system_setting()) {
-                cost.saturating_sub(500)
-            } else {
-                cost
-            };
             let depth = source.depth();
             let rank = cost + depth.min(24) * 4;
             let priority = kind.search_order();
@@ -381,7 +381,7 @@ impl Request {
                 }
                 found |= include(
                     hit.kind,
-                    &query::fold(&settings::search_name(hit)),
+                    &settings::search_name(hit),
                     Source::Existing(hit),
                     false,
                 );
@@ -468,6 +468,7 @@ impl Request {
                 .chain(&index.roots)
                 .find(|h| &h.path == path)
                 .cloned()
+                .or_else(|| settings::saved_hit(path))
                 .or_else(|| index.dirs.favorite(path))?;
             hit.kind = self.result_kind(hit.kind, &hit.name);
             Some(hit)
@@ -750,6 +751,7 @@ pub fn worker(
         unsafe { CoUninitialize() };
     }
     let mut current: Option<Request> = None;
+    let mut settings_updates = settings::start();
     let mut index = Index::default();
     let mut updates = crossbeam_channel::never();
     let mut _stop = None;
@@ -765,6 +767,7 @@ pub fn worker(
         };
         enum Input {
             Query(Request),
+            Settings(Option<Vec<Hit>>),
             Change(Option<Update>),
             Refresh,
         }
@@ -774,9 +777,17 @@ pub fn worker(
                 Err(_) => return,
             },
             recv(timeout) -> _ => Input::Refresh,
+            recv(settings_updates) -> entries => Input::Settings(entries.ok()),
             recv(updates) -> change => Input::Change(change.ok()),
         };
         match input {
+            Input::Settings(entries) => {
+                settings_updates = crossbeam_channel::never();
+                if let Some(entries) = entries.filter(|entries| !entries.is_empty()) {
+                    apps.retain(|hit| !hit.is_system_setting());
+                    apps.extend(entries);
+                }
+            }
             Input::Query(req) => {
                 if current
                     .as_ref()
@@ -1323,6 +1334,12 @@ mod tests {
         request.favorites.push(apps[0].path.clone());
         assert_eq!(
             request.search(&apps, &index, || false).unwrap().hits,
+            apps[..1]
+        );
+        // Old environment-variable pins still resolve after the full catalogue
+        // replaces the initial two fallback rows.
+        assert_eq!(
+            request.search(&[], &index, || false).unwrap().hits,
             apps[..1]
         );
         request.query = "environment variable".into();

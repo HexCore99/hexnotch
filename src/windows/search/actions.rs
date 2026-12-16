@@ -51,7 +51,7 @@ fn execute(target: &Path, verb: PCWSTR) -> Result<()> {
     execute_with_parameters(target, verb, None)
 }
 
-fn execute_with_parameters(
+pub(super) fn execute_with_parameters(
     target: &Path,
     verb: PCWSTR,
     parameters: Option<&HSTRING>,
@@ -174,34 +174,18 @@ impl Hit {
     }
 
     fn perform_sta(&self, action: Action) -> Result<Option<String>> {
-        if let Some(system) = super::settings::target(&self.path).filter(|_| self.kind == Kind::App)
+        if let Some(target) = super::settings::target(&self.path).filter(|_| self.kind == Kind::App)
         {
-            let verb = match action {
-                Action::Open => PCWSTR::null(),
-                Action::Admin => w!("runas"),
+            let admin = match action {
+                Action::Open => false,
+                Action::Admin => true,
                 _ => {
                     return Err(Error::from_hresult(
                         windows::Win32::Foundation::E_INVALIDARG,
                     ));
                 }
             };
-            let root = std::env::var_os("SystemRoot").ok_or_else(Error::from_win32)?;
-            let directory = PathBuf::from(root).join("System32");
-            let parameters = (!system).then(|| {
-                HSTRING::from(format!(
-                    "\"{}\",EditEnvironmentVariables",
-                    directory.join("sysdm.cpl").display()
-                ))
-            });
-            execute_with_parameters(
-                &directory.join(if system {
-                    "SystemPropertiesAdvanced.exe"
-                } else {
-                    "rundll32.exe"
-                }),
-                verb,
-                parameters.as_ref(),
-            )?;
+            super::settings::open(target, admin)?;
             return Ok(None);
         }
         match action {
