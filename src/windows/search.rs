@@ -23,6 +23,7 @@ use windows::{
 };
 
 mod actions;
+mod settings;
 use super::app_icons::{read_file_icon, read_icon_resource};
 pub use actions::Action;
 
@@ -67,11 +68,28 @@ pub enum Kind {
     Folder,
 }
 
+impl Kind {
+    fn search_order(self) -> u8 {
+        match self {
+            Self::App => 0,
+            Self::Folder => 1,
+            Self::File => 2,
+            Self::All => 3,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub kind: Kind,
     pub name: String,
     pub path: PathBuf,
+}
+
+impl Hit {
+    pub fn is_system_setting(&self) -> bool {
+        self.kind == Kind::App && settings::target(&self.path).is_some()
+    }
 }
 
 fn applications() -> windows::core::Result<Vec<Hit>> {
@@ -107,6 +125,9 @@ fn applications() -> windows::core::Result<Vec<Hit>> {
 pub fn app_icons(paths: Vec<PathBuf>) -> impl Iterator<Item = (PathBuf, Option<image::RgbaImage>)> {
     let mut shortcuts = None;
     paths.into_iter().map(move |path| {
+        if settings::target(&path).is_some() {
+            return (path, None);
+        }
         // AppsFolder can return a generic document icon for a URL shortcut.
         let shortcut_icon = path
             .to_str()
@@ -320,17 +341,27 @@ impl Request {
             }) else {
                 return false;
             };
+            // Direct Windows settings should precede similarly named files/folders.
+            let cost = if matches!(&source, Source::Existing(hit) if hit.is_system_setting()) {
+                cost.saturating_sub(500)
+            } else {
+                cost
+            };
             let depth = source.depth();
             let rank = cost + depth.min(24) * 4;
+            let priority = kind.search_order();
             if best.len() == LIMIT {
-                let ((r, k, n, _, _), _) = best.last_key_value().unwrap();
-                if (rank, kind, lower) > (*r, *k, String::as_str(n)) {
+                let ((p, r, n, _, _), _) = best.last_key_value().unwrap();
+                if (priority, rank, lower) > (*p, *r, String::as_str(n)) {
                     return true;
                 }
             }
             let hit = source.hit(kind);
 
-            best.insert((rank, kind, lower.to_owned(), depth, hit.path.clone()), hit);
+            best.insert(
+                (priority, rank, lower.to_owned(), depth, hit.path.clone()),
+                hit,
+            );
             if best.len() > LIMIT {
                 best.pop_last();
             }
@@ -350,7 +381,7 @@ impl Request {
                 }
                 found |= include(
                     hit.kind,
-                    &query::fold(&hit.name),
+                    &query::fold(&settings::search_name(hit)),
                     Source::Existing(hit),
                     false,
                 );
@@ -410,7 +441,7 @@ impl Request {
             // provide a preference signal without logging file usage or queries.
             let mut ordered = best.into_iter().collect::<Vec<_>>();
             if !self.recent.is_empty() || !self.favorites.is_empty() {
-                ordered.sort_by_cached_key(|((cost, ..), hit)| {
+                ordered.sort_by_cached_key(|((priority, cost, ..), hit)| {
                     let bonus = if let Some(i) = self.recent.iter().position(|p| p == &hit.path) {
                         72 - 4 * i.min(11)
                     } else if self.favorites.contains(&hit.path) {
@@ -418,7 +449,7 @@ impl Request {
                     } else {
                         0
                     };
-                    *cost as isize - bonus as isize
+                    (*priority, *cost as isize - bonus as isize)
                 });
             }
             return Some(Results {
@@ -711,8 +742,10 @@ pub fn worker(
     results: async_channel::Sender<Results>,
 ) {
     let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    let apps =
-        applications().inspect_err(|error| eprintln!("Could not list installed apps: {error}"));
+    let mut apps = applications()
+        .inspect_err(|error| eprintln!("Could not list installed apps: {error}"))
+        .unwrap_or_default();
+    apps.extend(settings::entries());
     if initialized {
         unsafe { CoUninitialize() };
     }
@@ -809,7 +842,7 @@ pub fn worker(
         let Some(req) = &current else {
             continue;
         };
-        if let Some(result) = req.search(apps.as_deref().unwrap_or_default(), &index, || {
+        if let Some(result) = req.search(&apps, &index, || {
             !requests.is_empty() || results.is_closed()
         }) && results.try_send(result).is_err()
         {
@@ -1261,6 +1294,96 @@ mod tests {
         request.query.clear();
         request.kind = Kind::Folder;
         assert!(results(&request).is_empty());
+    }
+
+    #[test]
+    fn environment_settings_rank_above_files_and_resolve_as_favorites() {
+        let apps = settings::entries();
+        let mut index = Index::default();
+        let mut dir = Directory::default();
+        dir.add("EnvironmentVariables".into(), Kind::Folder);
+        dir.add("Environment.Variables.dll".into(), Kind::File);
+        index.dirs.insert(r"C:\test".into(), dir).unwrap();
+        let mut request = Request {
+            scan_id: 0,
+            id: 1,
+            query: "enviro".into(),
+            kind: Kind::All,
+            roots: vec![],
+            recent: vec![],
+            favorites: vec![],
+        };
+        for query in ["enviro", "environment variable", "env vars", "path"] {
+            request.query = query.into();
+            let hits = request.search(&apps, &index, || false).unwrap().hits;
+            assert!(hits.len() >= 2, "{query}");
+            assert!(hits[..2].iter().all(Hit::is_system_setting), "{query}");
+        }
+        request.query.clear();
+        request.favorites.push(apps[0].path.clone());
+        assert_eq!(
+            request.search(&apps, &index, || false).unwrap().hits,
+            apps[..1]
+        );
+        request.query = "environment variable".into();
+        request.kind = Kind::File;
+        assert!(
+            request
+                .search(&apps, &index, || false)
+                .unwrap()
+                .hits
+                .iter()
+                .all(|h| !h.is_system_setting())
+        );
+    }
+
+    #[test]
+    fn type_groups_survive_shortlisting_and_recent_file_bonuses() {
+        let apps = [Hit {
+            kind: Kind::App,
+            name: "Monthly report helper".into(),
+            path: r"shell:AppsFolder\ReportHelper".into(),
+        }];
+        let root = PathBuf::from(r"C:\test");
+        let mut dir = Directory::default();
+        dir.add("ReportTool.exe".into(), Kind::File);
+        dir.add("Report".into(), Kind::Folder);
+        dir.add("Monthly report folder".into(), Kind::Folder);
+        for i in 0..LIMIT + 20 {
+            dir.add(format!("Report-{i:03}.txt").into(), Kind::File);
+        }
+        let mut index = Index::default();
+        index.dirs.insert(root.clone(), dir).unwrap();
+        let mut request = Request {
+            scan_id: 0,
+            id: 1,
+            query: "report".into(),
+            kind: Kind::All,
+            roots: vec![],
+            recent: vec![root.join("Report-000.txt")],
+            favorites: vec![root.join("Report-001.txt")],
+        };
+        let hits = request.search(&apps, &index, || false).unwrap().hits;
+        assert_eq!(hits.len(), LIMIT);
+        assert!(hits[..2].iter().all(|h| h.kind == Kind::App));
+        assert!(hits[2..4].iter().all(|h| h.kind == Kind::Folder));
+        assert!(hits[4..].iter().all(|h| h.kind == Kind::File));
+        assert_eq!(hits[2].name, "Report", "relevance stays within each group");
+        assert_eq!(
+            hits[4].name, "Report-000.txt",
+            "recent preference stays within files"
+        );
+        for kind in [Kind::App, Kind::Folder, Kind::File] {
+            request.kind = kind;
+            assert!(
+                request
+                    .search(&apps, &index, || false)
+                    .unwrap()
+                    .hits
+                    .iter()
+                    .all(|h| h.kind == kind)
+            );
+        }
     }
 
     #[test]

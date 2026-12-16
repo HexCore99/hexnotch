@@ -1,16 +1,22 @@
 use serde::{Deserialize, Serialize};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{
-            HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
-            RegisterHotKey, UnregisterHotKey,
+            GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+            MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
+            VK_RWIN, VK_SHIFT,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, WM_HOTKEY,
-            WM_NCDESTROY,
+            CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION, HHOOK,
+            KBDLLHOOKSTRUCT, SetForegroundWindow, SetWindowsHookExW, UnhookWindowsHookEx,
+            WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_NCDESTROY,
         },
     },
 };
@@ -25,6 +31,59 @@ pub enum Action {
     Clipboard,
     Calendar,
     Music,
+}
+
+pub enum Event {
+    Shortcut(Action),
+    Escape,
+}
+
+thread_local! {
+    static ESCAPE: RefCell<Option<(bool, async_channel::Sender<Event>)>> = const { RefCell::new(None) };
+}
+
+struct EscapeWatch(HHOOK);
+
+impl EscapeWatch {
+    fn install(sender: async_channel::Sender<Event>) -> windows::core::Result<Self> {
+        let module = unsafe { GetModuleHandleW(None) }?;
+        let hook =
+            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_escape), Some(module.into()), 0) }?;
+        ESCAPE.with_borrow_mut(|state| *state = Some((false, sender)));
+        Ok(Self(hook))
+    }
+}
+
+impl Drop for EscapeWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWindowsHookEx(self.0);
+        }
+        ESCAPE.with_borrow_mut(|state| *state = None);
+    }
+}
+
+unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && message.0 as u32 == WM_KEYDOWN {
+        let key = unsafe { &*(data.0 as *const KBDLLHOOKSTRUCT) };
+        if key.vkCode == u32::from(VK_ESCAPE.0)
+            && ![VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+                .iter()
+                .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
+        {
+            ESCAPE.with_borrow_mut(|state| {
+                if let Some((enabled, sender)) = state
+                    && *enabled
+                {
+                    *enabled = false;
+                    let _ = sender.try_send(Event::Escape);
+                }
+            });
+        }
+    }
+    // Hovering does not activate the notch. Observe Escape without taking it
+    // away from the focused application or installing a global Escape hotkey.
+    unsafe { CallNextHookEx(None, code, message, data) }
 }
 pub const ACTIONS: [Action; 8] = [
     Action::Expand,
@@ -135,6 +194,7 @@ impl Chord {
 }
 
 pub struct Hotkeys {
+    _escape_watch: Option<EscapeWatch>,
     hwnd: Option<HWND>,
     active: Cell<Bindings>,
     previous: Cell<Option<(HWND, u32)>>,
@@ -144,8 +204,11 @@ impl Hotkeys {
     pub fn install(
         window: &gpui::Window,
         bindings: Bindings,
-    ) -> (Rc<Self>, async_channel::Receiver<Action>) {
+    ) -> (Rc<Self>, async_channel::Receiver<Event>) {
         let (send, receive) = async_channel::unbounded();
+        let escape_watch = EscapeWatch::install(send.clone())
+            .inspect_err(|error| eprintln!("Could not watch Escape: {error}"))
+            .ok();
         let hwnd = super::window::window_hwnd(window).ok().filter(|hwnd| {
             let sender = Box::into_raw(Box::new(send));
             unsafe {
@@ -158,6 +221,7 @@ impl Hotkeys {
             }
         });
         let hotkeys = Rc::new(Self {
+            _escape_watch: escape_watch,
             hwnd,
             active: Cell::default(),
             previous: Cell::default(),
@@ -178,6 +242,14 @@ impl Hotkeys {
                 self.previous.set((thread != 0).then_some((hwnd, thread)));
             }
         }
+    }
+
+    pub fn set_escape_enabled(&self, enabled: bool) {
+        ESCAPE.with_borrow_mut(|state| {
+            if let Some((active, _)) = state {
+                *active = enabled;
+            }
+        });
     }
 
     pub fn restore_focus(&self) {
@@ -257,11 +329,11 @@ unsafe extern "system" fn callback(
     id: usize,
     state: usize,
 ) -> LRESULT {
-    let ptr = state as *mut async_channel::Sender<Action>;
+    let ptr = state as *mut async_channel::Sender<Event>;
     if msg == WM_HOTKEY
         && let Some(&action) = ACTIONS.get(w.0.wrapping_sub(BASE as usize))
     {
-        let _ = unsafe { &*ptr }.try_send(action);
+        let _ = unsafe { &*ptr }.try_send(Event::Shortcut(action));
         return LRESULT(0);
     }
     if msg == WM_NCDESTROY {

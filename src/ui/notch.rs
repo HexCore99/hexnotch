@@ -38,7 +38,7 @@ use crate::windows::app_icons::{read_registered_icon, read_shell_icon};
 use crate::windows::audio::{VolumeKeyWatch, play_alert_sound, read_default_output};
 use crate::windows::display::{Monitor, cursor_monitor, monitors, placement_monitor};
 use crate::windows::file_drag::{self, DropState};
-use crate::windows::hotkeys::{Action as Shortcut, Hotkeys};
+use crate::windows::hotkeys::{Action as Shortcut, Event as KeyEvent, Hotkeys};
 use crate::windows::media::SessionManager;
 use crate::windows::notifications::{
     Access, Listener, OpenOutcome, Snapshot, Toast, ToastKey, open_notification, read_artwork,
@@ -655,7 +655,10 @@ impl Notch {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(key) = keys.recv().await {
                 if this
-                    .update_in(cx, |n, window, cx| n.shortcut(key, window, cx))
+                    .update_in(cx, |n, window, cx| match key {
+                        KeyEvent::Shortcut(key) => n.shortcut(key, window, cx),
+                        KeyEvent::Escape => n.dismiss_notch(window, cx),
+                    })
                     .is_err()
                 {
                     break;
@@ -780,15 +783,7 @@ impl Notch {
             return;
         }
         if self.mode.closes_with_shortcut(key, self.calendar.is_some()) {
-            self.keyboard_open = false;
-            self.suppress_hover = true;
-            self.hovered = false;
-            self.hover_timer = None;
-            self.page_switch = None;
-            window.blur(cx);
-            self.hotkeys.restore_focus();
-            self.set_mode(self.hover_mode(), cx);
-            cx.notify();
+            self.dismiss_notch(window, cx);
             return;
         }
         if let Some(page) = shortcut_page(key) {
@@ -836,6 +831,28 @@ impl Notch {
                 .update(cx, |input, cx| input.focus_field(window, cx)),
             _ => window.blur(cx),
         }
+        cx.notify();
+    }
+
+    fn dismiss_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .mode
+            .closes_with_shortcut(Shortcut::Shrink, self.calendar.is_some())
+            || self.shelf.incoming.is_some()
+            || self.shelf.dragging
+            || self.clipboard.dragging.is_some()
+        {
+            return;
+        }
+        self.keyboard_open = false;
+        self.suppress_hover = true;
+        self.hovered = false;
+        self.hover_timer = None;
+        self.page_switch = None;
+        self.hotkeys.set_escape_enabled(false);
+        window.blur(cx);
+        self.hotkeys.restore_focus();
+        self.set_mode(self.hover_mode(), cx);
         cx.notify();
     }
 
@@ -1961,6 +1978,15 @@ impl Notch {
             }
             self.update_idle_start(cx);
         }
+
+        self.hotkeys.set_escape_enabled(
+            self.mode
+                .closes_with_shortcut(Shortcut::Shrink, self.calendar.is_some())
+                && (window_hovered || window.is_window_active() || self.keyboard_open)
+                && self.shelf.incoming.is_none()
+                && !self.shelf.dragging
+                && self.clipboard.dragging.is_none(),
+        );
 
         self.sync_task_manager(window, cx);
         self.sync_search(cx);
