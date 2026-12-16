@@ -449,7 +449,7 @@ impl Notch {
         let theme = self.palette;
         let (title, symbol, color, second) = match hit.kind {
             Kind::App if hit.is_system_setting() => (
-                "Control Panel",
+                hit.system_setting_label().unwrap_or("Settings"),
                 "settings.svg",
                 theme.accent(),
                 (Admin, "Run as administrator", "menu-shield.svg"),
@@ -508,7 +508,10 @@ impl Notch {
         }
         items.push((Properties, "Properties", "menu-info.svg"));
         if hit.is_system_setting() {
-            items.retain(|(action, _, _)| matches!(action, Open | Admin | Favorite));
+            items.retain(|(action, _, _)| {
+                matches!(action, Open | Favorite)
+                    || (*action == Admin && hit.system_setting_label() == Some("Control Panel"))
+            });
         }
         let h = height.min(220.);
         div()
@@ -739,9 +742,11 @@ impl Notch {
                     let item = |(i, hit): (usize, &Hit)| {
                         let icon = s.icons.get(&hit.path).cloned().flatten();
                         let (symbol, kind, color) = match hit.kind {
-                            Kind::App if hit.is_system_setting() => {
-                                ("settings.svg", "Control Panel", theme.accent())
-                            }
+                            Kind::App if hit.is_system_setting() => (
+                                "settings.svg",
+                                hit.system_setting_label().unwrap_or("Settings"),
+                                theme.accent(),
+                            ),
                             Kind::Folder => ("search-folder.svg", "Folder", 0xf2c15a),
                             Kind::File => ("search-file.svg", "File", 0x8ebffb),
                             _ => ("display-fill.svg", "App", 0x70e7d1),
