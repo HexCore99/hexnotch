@@ -222,11 +222,44 @@ impl Listener {
         Ok(())
     }
 
-    pub fn clear_all(&self) -> ::windows::core::Result<()> {
-        if self.access() != Access::Allowed {
-            return Err(Error::from_hresult(E_ACCESSDENIED));
-        }
-        self.0.ClearNotifications()
+    // Run on a background worker: only remove the snapshot the user chose to clear.
+    // One rejected system notification must not prevent clearing other apps' toasts.
+    pub fn clear_all(keys: Vec<ToastKey>) -> ::windows::core::Result<Vec<ToastKey>> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
+        let result = (|| {
+            let listener = Self::connect().map_err(|_| Error::from_hresult(E_FAIL))?;
+            if listener.access() != Access::Allowed {
+                return Err(Error::from_hresult(E_ACCESSDENIED));
+            }
+            for key in &keys {
+                if let Err(error) = listener.dismiss(*key) {
+                    eprintln!("Failed to dismiss notification {}: {error}", key.id);
+                }
+            }
+            // Some Windows notifications cannot be dismissed, even if a removal call
+            // succeeds. Confirm disappearance before removing anything from our list.
+            let notifications = listener
+                .0
+                .GetNotificationsAsync(NotificationKinds::Toast)?
+                .get()?;
+            let mut remaining = std::collections::HashSet::new();
+            for index in 0..notifications.Size()? {
+                let notification = notifications.GetAt(index)?;
+                remaining.insert(ToastKey {
+                    id: notification.Id()?,
+                    created: notification.CreationTime()?.UniversalTime,
+                });
+            }
+            if listener.access() != Access::Allowed {
+                return Err(Error::from_hresult(E_ACCESSDENIED));
+            }
+            Ok(keys
+                .into_iter()
+                .filter(|key| !remaining.contains(key))
+                .collect())
+        })();
+        unsafe { CoUninitialize() };
+        result
     }
 
     // Call this from the GPUI foreground task started by the Enable button.

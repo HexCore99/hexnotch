@@ -110,6 +110,7 @@ pub struct Notifications {
     pub artwork: HashMap<ToastKey, Option<Arc<RenderImage>>>,
     pub action_error: Option<(ToastKey, &'static str)>,
     pub clear_failed: bool,
+    pub clearing: bool,
     cleared_at: Option<Instant>,
     clearing_rows: Option<ClearingRows>,
     scroll: ScrollAnimation,
@@ -129,6 +130,7 @@ impl Notifications {
             artwork: HashMap::new(),
             action_error: None,
             clear_failed: false,
+            clearing: false,
             cleared_at: None,
             clearing_rows: None,
             scroll: ScrollAnimation::default(),
@@ -249,6 +251,27 @@ impl Notifications {
         self.scroll = ScrollAnimation::default();
     }
 
+    pub fn begin_clear(&mut self) -> Vec<ToastKey> {
+        self.clearing = true;
+        self.clear_failed = false;
+        self.items.iter().map(|toast| toast.key).collect()
+    }
+
+    pub fn finish_clear(&mut self, requested: &[ToastKey], cleared: &[ToastKey], now: Instant) {
+        self.clearing = false;
+        let failed = requested.iter().any(|key| !cleared.contains(key));
+        if !failed && self.items.iter().all(|toast| cleared.contains(&toast.key)) {
+            self.clear_all(now);
+        } else {
+            // Keep notifications arriving while Windows was clearing the snapshot.
+            for key in cleared {
+                self.dismiss(*key);
+            }
+            self.cleared_at = Some(now);
+        }
+        self.clear_failed = failed;
+    }
+
     pub fn is_clearing(&self) -> bool {
         self.clearing_rows.is_some()
     }
@@ -270,7 +293,10 @@ impl Notifications {
     }
 
     pub fn can_clear(&self) -> bool {
-        self.access == Access::Allowed && !self.is_clearing() && !self.items.is_empty()
+        self.access == Access::Allowed
+            && !self.clearing
+            && !self.is_clearing()
+            && !self.items.is_empty()
     }
 
     pub fn list_height(&self) -> f32 {
@@ -320,7 +346,7 @@ impl Notifications {
                 toolbar.child(
                     div()
                         .text_color(rgb(theme.warning()))
-                        .child("Windows couldn’t clear notifications."),
+                        .child("Some notifications couldn’t be cleared."),
                 )
             })
             .child(
@@ -334,10 +360,17 @@ impl Notifications {
                     .rounded_md()
                     .bg(rgb(theme.control))
                     .text_color(rgb(theme.ink()))
-                    .cursor_pointer()
-                    .hover(|button| button.bg(rgb(theme.hover)))
-                    .child("Clear all")
-                    .on_press(clear),
+                    .child(if self.clearing {
+                        "Clearing…"
+                    } else {
+                        "Clear all"
+                    })
+                    .when(!self.clearing, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|button| button.bg(rgb(theme.hover)))
+                            .on_press(clear)
+                    }),
             )
     }
 
@@ -999,6 +1032,39 @@ mod tests {
         assert_eq!(list.items.len(), 8);
         list.open();
         assert!(list.unread.is_empty());
+    }
+
+    #[test]
+    fn partial_clear_keeps_rejected_notifications_and_new_arrivals() {
+        let mut list = Notifications::new(Access::Allowed);
+        let rejected = toast(1, 10);
+        let removed = toast(2, 20);
+        let fresh = toast(2, 30); // Windows reused the ID during the operation.
+        list.sync(vec![rejected.clone(), removed.clone()], true);
+        let requested = list.begin_clear();
+        assert!(!list.can_clear());
+        list.sync(vec![fresh.clone(), rejected.clone(), removed.clone()], true);
+        let now = Instant::now();
+        list.finish_clear(&requested, &[removed.key], now);
+        assert_eq!(list.items, [fresh, rejected]);
+        assert!(list.clear_failed);
+        assert!(list.can_clear());
+        assert!(!list.is_clearing());
+        assert!(list.was_cleared_since(now));
+    }
+
+    #[test]
+    fn successful_async_clear_preserves_new_notifications() {
+        let mut list = Notifications::new(Access::Allowed);
+        let old = toast(1, 10);
+        list.sync(vec![old.clone()], true);
+        let requested = list.begin_clear();
+        let fresh = toast(2, 20);
+        list.sync(vec![fresh.clone(), old], true);
+        list.finish_clear(&requested, &requested, Instant::now());
+        assert_eq!(list.items, [fresh]);
+        assert!(!list.clear_failed);
+        assert!(list.can_clear());
     }
 
     #[test]
