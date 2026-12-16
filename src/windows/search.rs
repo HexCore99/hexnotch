@@ -12,15 +12,11 @@ use windows::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
             WindowsProgramming::{DRIVE_FIXED, GetPrivateProfileStringW},
         },
-        UI::{
-            Shell::{
-                BHID_EnumItems, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Documents,
-                FOLDERID_Downloads, FOLDERID_Programs, IEnumShellItems, IShellItem,
-                KF_FLAG_DONT_VERIFY, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
-                SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetKnownFolderPath, SIGDN,
-                SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
-            },
-            WindowsAndMessaging::SW_SHOWNORMAL,
+        UI::Shell::{
+            BHID_EnumItems, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Documents,
+            FOLDERID_Downloads, FOLDERID_Programs, IEnumShellItems, IShellItem,
+            KF_FLAG_DONT_VERIFY, SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN,
+            SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
         },
     },
     core::{GUID, HSTRING, PCWSTR, PWSTR, w},
@@ -76,29 +72,6 @@ pub struct Hit {
     pub kind: Kind,
     pub name: String,
     pub path: PathBuf,
-}
-
-impl Hit {
-    fn launch(&self) -> windows::core::Result<()> {
-        if self.kind == Kind::Folder {
-            let root =
-                std::env::var_os("SystemRoot").ok_or_else(windows::core::Error::from_win32)?;
-            std::process::Command::new(PathBuf::from(root).join("explorer.exe"))
-                .arg(&self.path)
-                .spawn()
-                .map_err(|_| windows::core::Error::from_win32())?;
-            return Ok(());
-        }
-        let path = HSTRING::from(self.path.as_path());
-        let mut launch = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
-            lpFile: windows::core::PCWSTR(path.as_ptr()),
-            nShow: SW_SHOWNORMAL.0,
-            ..Default::default()
-        };
-        unsafe { ShellExecuteExW(&mut launch) }
-    }
 }
 
 fn applications() -> windows::core::Result<Vec<Hit>> {
@@ -235,14 +208,23 @@ use catalog::{Catalog, Source};
 #[derive(Default)]
 struct Directory {
     names: String,
-    items: Vec<(usize, Box<std::ffi::OsStr>, Kind)>,
+    items: Vec<(usize, Option<Box<std::ffi::OsStr>>, Kind)>,
 }
 
 impl Directory {
     fn add(&mut self, name: std::ffi::OsString, kind: Kind) {
         let offset = self.names.len();
-        self.names.push_str(&name.to_string_lossy().to_lowercase());
-        self.items.push((offset, name.into_boxed_os_str(), kind));
+        let text = name.to_string_lossy();
+        let spelling = if text.is_ascii() {
+            self.names.push_str(&text);
+            self.names[offset..].make_ascii_lowercase();
+            self.names[offset..] != *text
+        } else {
+            query::append_folded(&mut self.names, text.chars());
+            self.names[offset..] != *text || matches!(text, std::borrow::Cow::Owned(_))
+        };
+        self.items
+            .push((offset, spelling.then(|| name.into_boxed_os_str()), kind));
         self.names.push('\0');
     }
 }
@@ -291,6 +273,9 @@ impl Index {
     }
 }
 
+mod query;
+use query::{Query, matches_parent};
+
 impl Request {
     // Store executable names once as files. All and Apps expose launch actions,
     // while Files still offers file operations on the same path.
@@ -308,47 +293,104 @@ impl Request {
     }
 
     fn search(&self, apps: &[Hit], index: &Index, cancelled: impl Fn() -> bool) -> Option<Results> {
+        if cancelled() {
+            return None;
+        }
         let files = !self.query.is_empty();
-        let terms = self.query.split_whitespace().collect::<Vec<_>>();
+        let query = Query::parse(&self.query);
+        let parent = query.parent.as_deref();
+        let mut terms = query.text.split_whitespace().collect::<Vec<_>>();
+        if !query.glob {
+            index.dirs.select_probe(&mut terms);
+        }
+        let probe = query.probe(&terms);
         let mut best = BTreeMap::new();
-        let mut include = |kind: Kind, lower: &str, source: Source| {
-            let kind = self.result_kind(kind, lower);
-            if self.kind != Kind::All && self.kind != kind {
-                return;
-            }
-            let rank = if lower == self.query {
-                0
-            } else if lower.starts_with(&self.query) {
-                1
-            } else if (terms.len() == 1 && matches!(source, Source::Indexed(..)))
-                || terms.iter().all(|part| lower.contains(part))
-            {
-                2
-            } else {
-                return;
+        let mut include = |kind: Kind, lower: &str, source: Source, path_match: bool| {
+            let kind = match self.result_kind(kind, lower) {
+                Kind::App if kind == Kind::File && !source.executable_spelling() => Kind::File,
+                classified => classified,
             };
+            if self.kind != Kind::All && self.kind != kind {
+                return false;
+            }
+            let Some(cost) = (if path_match {
+                query.accepts(lower, kind).then_some(950)
+            } else {
+                query.rank(lower, &terms, matches!(source, Source::Indexed(..)), kind)
+            }) else {
+                return false;
+            };
+            let depth = source.depth();
+            let rank = cost + depth.min(24) * 4;
             if best.len() == LIMIT {
-                let ((r, k, n, _), _) = best.last_key_value().unwrap();
+                let ((r, k, n, _, _), _) = best.last_key_value().unwrap();
                 if (rank, kind, lower) > (*r, *k, String::as_str(n)) {
-                    return;
+                    return true;
                 }
             }
             let hit = source.hit(kind);
-            best.insert((rank, kind, lower.to_owned(), hit.path.clone()), hit);
+
+            best.insert((rank, kind, lower.to_owned(), depth, hit.path.clone()), hit);
             if best.len() > LIMIT {
                 best.pop_last();
             }
+            true
         };
-        if !self.query.is_empty() && matches!(self.kind, Kind::App | Kind::All) {
+        let mut found = false;
+        if parent.is_none()
+            && !query.folders_only
+            && !query.filtered()
+            && !query.glob
+            && !terms.is_empty()
+            && matches!(self.kind, Kind::App | Kind::All)
+        {
             for hit in apps {
-                include(hit.kind, &hit.name.to_lowercase(), Source::Existing(hit));
+                if cancelled() {
+                    return None;
+                }
+                found |= include(
+                    hit.kind,
+                    &query::fold(&hit.name),
+                    Source::Existing(hit),
+                    false,
+                );
             }
         }
-        if files && !terms.is_empty() {
+        if files && (!terms.is_empty() || query.filtered()) && !self.query.contains('\0') {
             for hit in &index.roots {
-                include(hit.kind, &hit.name.to_lowercase(), Source::Existing(hit));
+                if let Some(filter) = parent
+                    && !hit
+                        .path
+                        .parent()
+                        .is_some_and(|p| matches_parent(&p.to_string_lossy(), filter))
+                {
+                    continue;
+                }
+                found |= include(
+                    hit.kind,
+                    &query::fold(&hit.name),
+                    Source::Existing(hit),
+                    false,
+                );
             }
-            match index.dirs.search(terms[0], cancelled, &mut include) {
+            let mut outcome = index
+                .dirs
+                .search(probe, parent, &cancelled, |kind, name, source| {
+                    found |= include(kind, name, source, false);
+                });
+            if matches!(outcome, Ok(true))
+                && !found
+                && parent.is_none()
+                && !query.glob
+                && terms.len() > 1
+            {
+                outcome = index
+                    .dirs
+                    .search_paths(&terms, cancelled, |kind, name, source| {
+                        include(kind, name, source, true);
+                    });
+            }
+            match outcome {
                 Ok(false) => return None,
                 Ok(true) => {}
                 Err(error) => {
@@ -363,13 +405,28 @@ impl Request {
                 }
             }
         }
-        if !self.query.is_empty() {
+        if files {
+            // Re-rank only the bounded shortlist. Existing recents and pins
+            // provide a preference signal without logging file usage or queries.
+            let mut ordered = best.into_iter().collect::<Vec<_>>();
+            if !self.recent.is_empty() || !self.favorites.is_empty() {
+                ordered.sort_by_cached_key(|((cost, ..), hit)| {
+                    let bonus = if let Some(i) = self.recent.iter().position(|p| p == &hit.path) {
+                        72 - 4 * i.min(11)
+                    } else if self.favorites.contains(&hit.path) {
+                        24
+                    } else {
+                        0
+                    };
+                    *cost as isize - bonus as isize
+                });
+            }
             return Some(Results {
                 scan_finished: !index.building,
                 recent_count: 0,
                 id: self.id,
-                hits: best.into_values().collect(),
-                busy: files && index.building,
+                hits: ordered.into_iter().map(|(_, hit)| hit).collect(),
+                busy: index.building,
             });
         }
         // Resolve disk launches against the current index so removed locations
@@ -435,7 +492,13 @@ fn descend(path: &Path, metadata: &fs::Metadata) -> bool {
     data.dwReserved0 & NAME_SURROGATE == 0
 }
 
-fn scan(roots: &[PathBuf], changes: &Updates, pending: VecDeque<PathBuf>, recursive: bool) -> bool {
+fn scan(
+    roots: &[PathBuf],
+    changes: &Updates,
+    pending: VecDeque<PathBuf>,
+    recursive: bool,
+    stop: &crossbeam_channel::Receiver<()>,
+) -> bool {
     // Visit each selected location, then rotate between top-level branches.
     // A large Windows or Steam tree cannot monopolize the initial scan.
     // Inside each branch keep a depth-first stack to limit memory use.
@@ -465,7 +528,12 @@ fn scan(roots: &[PathBuf], changes: &Updates, pending: VecDeque<PathBuf>, recurs
             }
         };
         let mut items = Directory::default();
-        for entry in entries.flatten() {
+        for (i, entry) in entries.flatten().enumerate() {
+            if i.is_multiple_of(256)
+                && !matches!(stop.try_recv(), Err(crossbeam_channel::TryRecvError::Empty))
+            {
+                return false;
+            }
             let Ok(m) = entry.metadata() else { continue };
             if recursive && m.is_dir() {
                 let child = entry.path();
@@ -495,6 +563,13 @@ fn scan(roots: &[PathBuf], changes: &Updates, pending: VecDeque<PathBuf>, recurs
 }
 
 fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Receiver<()>) {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    // This thread only walks and refreshes directories. Queries keep normal priority.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
     use notify::{EventKind, RecursiveMode, Watcher, event::ModifyKind};
     // Bound change bursts while an initial scan is still running. If events
     // overflow, request one fresh snapshot rather than silently losing changes.
@@ -531,12 +606,23 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
         if !root.is_dir() {
             continue;
         }
-        if let Ok(w) = &mut watcher
-            && let Err(error) = w.watch(&root, RecursiveMode::Recursive)
-        {
-            eprintln!("Live updates unavailable: {error}");
-        }
         selected.push(root);
+    }
+    // Retain explicitly selected nested roots for scan priority and direct
+    // access, but avoid duplicate recursive notifications on the same tree.
+    let mut watched: Vec<&Path> = Vec::new();
+    let mut candidates = selected.iter().collect::<Vec<_>>();
+    candidates.sort_by_key(|p| p.components().count());
+    for root in candidates {
+        if watched.iter().any(|parent| root.starts_with(parent)) {
+            continue;
+        }
+        if let Ok(w) = &mut watcher {
+            match w.watch(root, RecursiveMode::Recursive) {
+                Ok(()) => watched.push(root),
+                Err(error) => eprintln!("Live updates unavailable: {error}"),
+            }
+        }
     }
     'refresh: loop {
         for root in &selected {
@@ -548,7 +634,7 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
                 }));
             }
         }
-        if !scan(&selected, &changes, selected.clone().into(), true)
+        if !scan(&selected, &changes, selected.clone().into(), true, &stop)
             || changes.send(Update::Ready).is_err()
         {
             return;
@@ -558,29 +644,32 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
                 recv(stop) -> _ => return,
                 recv(events) -> result => match result {Ok(event)=>event,Err(_)=>return},
             };
-            std::thread::sleep(Duration::from_millis(75));
+            if !matches!(
+                stop.recv_timeout(Duration::from_millis(40)),
+                Err(crossbeam_channel::RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
             let mut paths = HashSet::new();
+            let mut refresh = false;
             for event in std::iter::once(first).chain(events.try_iter().take(8192)) {
-                let event = match event {
-                    Ok(event) => event,
-                    Err(error) => {
-                        eprintln!("Live update failed: {error}");
-                        continue;
+                match event {
+                    Ok(event) if !event.need_rescan() && event.kind != EventKind::Any => {
+                        paths.extend(event.paths)
                     }
-                };
-                if overflow.swap(false, Ordering::AcqRel)
-                    || event.need_rescan()
-                    || event.kind == EventKind::Any
-                {
-                    if changes.send(Update::Reset).is_err() {
-                        return;
-                    }
-                    continue 'refresh;
+                    _ => refresh = true,
                 }
-                paths.extend(event.paths);
+            }
+            // Consume the entire burst before restarting, including events
+            // that preceded an overflow during the initial scan.
+            if overflow.swap(false, Ordering::AcqRel) || refresh {
+                if changes.send(Update::Reset).is_err() {
+                    return;
+                }
+                continue 'refresh;
             }
             let mut parents = HashSet::new();
-            let mut added = VecDeque::new();
+            let mut added = HashSet::new();
             for path in paths {
                 if !selected.iter().any(|r| path.starts_with(r) && path != *r) {
                     continue;
@@ -589,13 +678,27 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
                     parents.insert(parent.to_owned());
                 }
                 if fs::symlink_metadata(&path).is_ok_and(|m| descend(&path, &m)) {
-                    added.push_back(path);
+                    added.insert(path);
                 } else if changes.send(Update::Removed(path)).is_err() {
                     return;
                 }
             }
-            if !scan(&selected, &changes, parents.into_iter().collect(), false)
-                || !scan(&selected, &changes, added, true)
+            // A copied tree can generate an event for every descendant.
+            // Rescan only its topmost directory and the changed parents outside it.
+            let covered = |p: &Path| p.ancestors().any(|a| added.contains(a));
+            parents.retain(|p| !covered(p));
+            let trees = added
+                .iter()
+                .filter(|p| !p.ancestors().skip(1).any(|a| added.contains(a)))
+                .cloned()
+                .collect();
+            if !scan(
+                &selected,
+                &changes,
+                parents.into_iter().collect(),
+                false,
+                &stop,
+            ) || !scan(&selected, &changes, trees, true, &stop)
             {
                 return;
             }
@@ -673,10 +776,12 @@ pub fn worker(
                 let ready = matches!(update, Some(Update::Ready) | None);
                 if let Some(update) = update {
                     index.apply(update);
-                    if !index.building && updates.is_empty() && requests.is_empty() {
-                        if let Err(error) = index.dirs.compact_if_needed() {
-                            eprintln!("Could not compact index: {error}");
-                        }
+                    if !index.building
+                        && updates.is_empty()
+                        && requests.is_empty()
+                        && let Err(error) = index.dirs.compact_if_needed(|| !requests.is_empty())
+                    {
+                        eprintln!("Could not compact index: {error}");
                     }
                 } else {
                     updates = crossbeam_channel::never();
@@ -705,11 +810,10 @@ pub fn worker(
             continue;
         };
         if let Some(result) = req.search(apps.as_deref().unwrap_or_default(), &index, || {
-            !requests.is_empty()
-        }) {
-            if results.try_send(result).is_err() {
-                return;
-            }
+            !requests.is_empty() || results.is_closed()
+        }) && results.try_send(result).is_err()
+        {
+            return;
         }
         last = Instant::now();
     }
@@ -746,7 +850,13 @@ mod tests {
         fs::create_dir(game.join("APlagueTale.exe"))?;
         let roots = vec![drive.path().to_owned()];
         let (tx, rx) = crossbeam_channel::unbounded();
-        assert!(scan(&roots, &tx, roots.clone().into(), true));
+        assert!(scan(
+            &roots,
+            &tx,
+            roots.clone().into(),
+            true,
+            &crossbeam_channel::never()
+        ));
         let mut index = Index::default();
         for change in rx.try_iter() {
             index.apply(change);
@@ -905,6 +1015,188 @@ mod tests {
         }
         drop(tx);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn indexed_filters_wildcards_and_app_initials() {
+        let mut index = Index::default();
+        let mut dir = Directory::default();
+        for name in [
+            "Résumé 1.PDF",
+            "Résumé 12.pdf",
+            "resume 1.txt",
+            "Spring.jpg",
+            "a.mp4",
+            "photo.png",
+            "Şarkı.mp3",
+            "setup.exé",
+            "Game.EXE",
+        ] {
+            dir.add(name.into(), Kind::File);
+        }
+        index.apply(Update::Directory(r"C:\Work\Notes".into(), dir));
+        let apps = [Hit {
+            kind: Kind::App,
+            path: r"shell:AppsFolder\Editor".into(),
+            name: "Visual Studio Code".into(),
+        }];
+        let find = |query: &str, kind| {
+            let request = Request {
+                kind,
+                query: query.into(),
+                id: 1,
+                scan_id: 0,
+                roots: vec![],
+                favorites: vec![],
+                recent: vec![],
+            };
+            let mut names = request
+                .search(&apps, &index, || false)
+                .unwrap()
+                .hits
+                .into_iter()
+                .map(|hit| hit.name)
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        assert_eq!(find(r"Notes\RESUME ?.pdf", Kind::File), ["Résumé 1.PDF"]);
+        assert_eq!(
+            find("resume ext:pdf,txt -ext:txt", Kind::All),
+            ["Résumé 1.PDF", "Résumé 12.pdf"]
+        );
+        assert_eq!(find("ext:jpg;png", Kind::File), ["Spring.jpg", "photo.png"]);
+        assert_eq!(find("kind:video", Kind::All), ["a.mp4"]);
+        assert_eq!(find("notes game", Kind::App), ["Game.EXE"]);
+        assert_eq!(
+            find("work notes spring ext:jpg", Kind::File),
+            ["Spring.jpg"]
+        );
+        assert!(find("notes spring -ext:jpg", Kind::File).is_empty());
+        assert!(find("work notes", Kind::File).is_empty());
+        assert_eq!(find("sarki", Kind::All), ["Şarkı.mp3"]);
+        assert_eq!(find("vsc", Kind::App), ["Visual Studio Code"]);
+        assert_eq!(find("*", Kind::App), ["Game.EXE"]);
+        assert_eq!(find("-ext:pdf", Kind::File).len(), 7);
+        assert_eq!(find("???.???", Kind::File).len(), 0);
+        assert_eq!(find("*.exe", Kind::App), ["Game.EXE"]);
+        assert_eq!(find("*", Kind::File).len(), 9);
+        assert!(find("*.jpg", Kind::Folder).is_empty());
+    }
+
+    #[test]
+    fn qualified_paths_unicode_and_ranking() {
+        let mut index = Index::default();
+        let folder = PathBuf::from(r"C:\Work\Résumé 资料");
+        for root in [folder.clone(), r"D:\OtherRésumé 资料".into()] {
+            let mut dir = Directory::default();
+            for name in [
+                "report",
+                "Report.PDF",
+                "report draft.txt",
+                "aReport.txt",
+                "MY Report.txt",
+                "📁 বাংলা 01.txt",
+            ] {
+                dir.add(name.into(), Kind::File);
+            }
+            dir.add("Report".into(), Kind::Folder);
+            index.apply(Update::Directory(root, dir));
+        }
+        let results = |query: &str, kind| {
+            Request {
+                scan_id: 0,
+                id: 1,
+                roots: vec![],
+                recent: vec![],
+                favorites: vec![],
+                kind,
+                query: query.to_lowercase(),
+            }
+            .search(&[], &index, || false)
+            .unwrap()
+            .hits
+        };
+        let hits = results("RÉSUMÉ 资料/report", Kind::File);
+        assert_eq!(
+            hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            [
+                "report",
+                "Report.PDF",
+                "report draft.txt",
+                "MY Report.txt",
+                "aReport.txt"
+            ]
+        );
+        assert!(hits.iter().all(|h| h.path.parent() == Some(&folder)));
+        assert_eq!(
+            results(r"c:\Work\Résumé 资料\01 বাংলা", Kind::All)[0].path,
+            folder.join("📁 বাংলা 01.txt")
+        );
+        let folders = results(r"report\", Kind::All);
+        assert_eq!(folders.len(), 2);
+        assert!(folders.iter().all(|h| h.kind == Kind::Folder));
+        assert!(results("report\0", Kind::All).is_empty());
+    }
+
+    #[test]
+    fn live_subtree_moves_and_deletion_with_overlapping_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("selected");
+        fs::create_dir(&root).unwrap();
+        let roots = vec![root.clone(), temp.path().to_owned()];
+        let (tx, rx) = crossbeam_channel::bounded(16);
+        let (shutdown, stop) = crossbeam_channel::bounded(0);
+        let handle = std::thread::spawn(move || maintain(roots, tx, stop));
+        let mut index = Index {
+            building: true,
+            ..Default::default()
+        };
+        let mut wait_for = |predicate: &dyn Fn(&Index) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let update = rx.recv_deadline(deadline).unwrap();
+                index.apply(update);
+                if predicate(&index) {
+                    break;
+                }
+            }
+        };
+        wait_for(&|i| !i.building);
+        let old = root.join("old");
+        let new = root.join("new");
+        let file = Path::new("nested/資料.txt");
+        fs::create_dir_all(old.join("nested")).unwrap();
+        fs::write(old.join(file), []).unwrap();
+        wait_for(&|i| i.dirs.favorite(&old.join(file)).is_some());
+        fs::rename(&old, &new).unwrap();
+        wait_for(&|i| {
+            i.dirs.favorite(&old.join(file)).is_none() && i.dirs.favorite(&new.join(file)).is_some()
+        });
+        fs::remove_file(new.join(file)).unwrap();
+        fs::remove_dir(new.join("nested")).unwrap();
+        fs::remove_dir(&new).unwrap();
+        wait_for(&|i| i.dirs.favorite(&new.join(file)).is_none());
+        drop(shutdown);
+        drop(rx);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_interrupts_a_large_scan() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("one"), []).unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (shutdown, stop) = crossbeam_channel::bounded(0);
+        drop(shutdown);
+        assert!(!scan(
+            &[],
+            &tx,
+            VecDeque::from([root.path().to_owned()]),
+            true,
+            &stop
+        ));
+        assert!(rx.is_empty());
     }
 
     #[test]

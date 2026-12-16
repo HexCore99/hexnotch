@@ -67,6 +67,21 @@ Find **Apps**, **Files**, or **Folders** by name. **Apps** includes installed ap
 - Right-click a result to pin it, copy its path, or inspect its properties. You can also run an app as administrator, create a desktop shortcut, choose how to open a file, or open a folder in a terminal.
 - Choose **Locations** or **Settings → Search** to add folders or whole drives. The defaults are Desktop, Documents, Downloads, and all fixed drives. Removing a location leaves the files untouched.
 
+Use **Up** and **Down** to wrap through results. **Ctrl+Enter** reveals the selected file or folder in Explorer. **Tab** and **Shift+Tab** still cycle categories.
+
+| Try typing | What it finds |
+| --- | --- |
+| `Reports\march` | Names containing `march` directly in a Reports folder |
+| `march reports` | Both words in any order, with a folder and filename fallback when no names match |
+| `resume` | Matches including `Résumé` |
+| `invoice-??.pdf` | PDF filenames with exactly two characters after the dash |
+| `*.mp4` | Names ending in `.mp4` |
+| `budget ext:pdf,xlsx` | Budget PDFs and Excel workbooks |
+| `kind:image -ext:gif` | Common image formats except GIF |
+| `vsc` | Installed apps such as Visual Studio Code by initials |
+
+A trailing slash limits matches to folders. Ranking considers exact names, filename stems, prefixes, word boundaries, name length and folder depth. Recent apps and favorites get a boost among the best matches.
+
 Search indexes names and watches selected locations for changes. You can search during indexing, though results may be incomplete on large drives. Switching pages keeps the index ready. Disabling Search releases it, and enabling Search builds it again.
 
 If a result is missing, open **Settings → Search** and choose **Re-scan**. The scanner skips links and junctions to avoid loops, so add the target folder directly if a game library points to another drive.
