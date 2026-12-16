@@ -586,6 +586,12 @@ impl Notch {
         .detach();
         match Tray::register(window) {
             Ok((tray, commands)) => {
+                tray.set_monitor(appearance.read(cx).monitor.clone());
+                let display_tray = tray.clone();
+                cx.observe(&appearance, move |_, appearance, cx| {
+                    display_tray.set_monitor(appearance.read(cx).monitor.clone());
+                })
+                .detach();
                 cx.on_app_quit(move |_, _| {
                     tray.remove();
                     async {}
@@ -596,6 +602,17 @@ impl Notch {
                         if this
                             .update(cx, |notch, cx| match command {
                                 TrayCommand::Settings => notch.open_settings_page(None, cx),
+                                TrayCommand::Display(monitor) => {
+                                    if let Err(error) = super::settings::update_settings(
+                                        &notch.appearance,
+                                        |settings| settings.monitor = monitor,
+                                        cx,
+                                    ) {
+                                        eprintln!(
+                                            "Failed to save the tray display selection: {error}"
+                                        );
+                                    }
+                                }
                                 TrayCommand::Quit => cx.quit(),
                             })
                             .is_err()
@@ -1324,13 +1341,30 @@ impl Notch {
         if self.mode != Mode::Notifications || !self.notifications.can_clear() {
             return;
         }
-        self.notifications.clear_failed = true;
-        if let Ok(listener) = Listener::connect() {
-            match listener.clear_all() {
-                Ok(()) => self.notifications.clear_all(Instant::now()),
-                Err(error) => eprintln!("Failed to clear Windows notifications: {error}"),
-            }
-        }
+        let keys = self.notifications.begin_clear();
+        cx.spawn(async move |this, cx| {
+            let requested = keys.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { Listener::clear_all(keys) })
+                .await;
+            let _ = this.update(cx, |notch, cx| {
+                match result {
+                    Ok(cleared) => {
+                        notch
+                            .notifications
+                            .finish_clear(&requested, &cleared, Instant::now())
+                    }
+                    Err(error) => {
+                        eprintln!("Failed to clear Windows notifications: {error}");
+                        notch.notifications.clearing = false;
+                        notch.notifications.clear_failed = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1950,7 +1984,10 @@ impl Notch {
         let prayer_city_id = settings.prayer_city_id;
         let prayer_calculation = settings.prayer_calculation;
         let clear_opacity = self.notifications.clear_opacity(now);
-        let show_notification_toolbar = self.notifications.can_clear() || clear_opacity.is_some();
+        let show_notification_toolbar = self.notifications.can_clear()
+            || self.notifications.clearing
+            || self.notifications.clear_failed
+            || clear_opacity.is_some();
         let toolbar_height = if show_notification_toolbar {
             TOOLBAR_HEIGHT
         } else {
@@ -2062,10 +2099,8 @@ impl Notch {
         }
         .filter(|page| settings.page_visible(*page));
         // The outgoing page keeps its own geometry until its fade finishes.
-        let top_inset = if shown_calendar.is_some() {
+        let top_inset = if shown_calendar.is_some() || shown_mode == Mode::Notifications {
             0.
-        } else if shown_mode == Mode::Notifications {
-            extra_height * 0.5
         } else {
             match visible_page {
                 Some(Page::PrayerTimes) => {

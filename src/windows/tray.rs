@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -7,22 +7,25 @@ use windows::Win32::UI::Shell::{
     RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu, HICON,
-    LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WM_APP, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+    AppendMenuW, CheckMenuRadioItem, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon,
+    DestroyMenu, HICON, LR_DEFAULTCOLOR, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
+    RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
 };
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
+use super::display::{FOLLOW_MOUSE, monitors, selected_monitor};
 use super::window::{cursor_screen_position, window_hwnd};
 
 const CALLBACK: u32 = WM_APP + 41;
 const SETTINGS: usize = 1;
 const QUIT: usize = 2;
+const DISPLAY_FIRST: usize = 100;
 
 pub enum Command {
     Settings,
     Quit,
+    Display(Option<String>),
 }
 
 fn app_icon() -> windows::core::Result<HICON> {
@@ -75,6 +78,7 @@ pub struct Tray {
     taskbar_created: u32,
     commands: async_channel::Sender<Command>,
     menu_open: Cell<bool>,
+    monitor: RefCell<Option<String>>,
 }
 
 impl Tray {
@@ -91,6 +95,7 @@ impl Tray {
                 commands,
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 menu_open: Cell::new(false),
+                monitor: RefCell::new(None),
             });
             let state = Rc::into_raw(tray.clone());
             if !SetWindowSubclass(hwnd, Some(window_proc), 1, state as usize).as_bool() {
@@ -130,6 +135,11 @@ impl Tray {
         }
     }
 
+    pub fn set_monitor(&self, monitor: Option<String>) {
+        *self.monitor.borrow_mut() = monitor;
+    }
+
+
     fn show_menu(&self) {
         let Some(point) = cursor_screen_position() else {
             return;
@@ -137,10 +147,58 @@ impl Tray {
         if self.menu_open.get() {
             return;
         }
+        // Keep an owned snapshot while TrackPopupMenu pumps nested messages.
+        let selection = self.monitor.borrow().clone();
+        let displays = monitors();
+        let selected = selected_monitor(&displays, selection.as_deref());
+        let mut options = vec![
+            ("Primary display".to_owned(), None, selection.is_none()),
+            (
+                "Follow pointer".to_owned(),
+                Some(FOLLOW_MOUSE.to_owned()),
+                selection.as_deref() == Some(FOLLOW_MOUSE),
+            ),
+        ];
+        options.extend(displays.iter().map(|display| {
+            (
+                display.label(),
+                Some(display.identity().to_owned()),
+                selection.is_some()
+                    && selection.as_deref() != Some(FOLLOW_MOUSE)
+                    && selected == Some(display),
+            )
+        }));
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
             self.menu_open.set(true);
             let _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("&Settings"));
+            if let Ok(display_menu) = CreatePopupMenu() {
+                let result = (|| -> windows::core::Result<()> {
+                    for (index, (label, _, _)) in options.iter().enumerate() {
+                        AppendMenuW(
+                            display_menu,
+                            MF_STRING,
+                            DISPLAY_FIRST + index,
+                            &HSTRING::from(label),
+                        )?;
+                    }
+                    if let Some(index) = options.iter().position(|(_, _, checked)| *checked) {
+                        CheckMenuRadioItem(
+                            display_menu,
+                            DISPLAY_FIRST as u32,
+                            (DISPLAY_FIRST + options.len() - 1) as u32,
+                            (DISPLAY_FIRST + index) as u32,
+                            0,
+                        )?;
+                    }
+                    AppendMenuW(menu, MF_POPUP, display_menu.0 as usize, w!("&Display"))
+                })();
+                if let Err(error) = result {
+                    let _ = DestroyMenu(display_menu);
+                    eprintln!("Could not create the tray display menu: {error}");
+                }
+                // On success, the parent menu owns and destroys the submenu.
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("&Quit"));
             let _ = SetForegroundWindow(self.hwnd);
@@ -159,7 +217,13 @@ impl Tray {
             let command = match selected.0 as usize {
                 SETTINGS => Command::Settings,
                 QUIT => Command::Quit,
-                _ => return,
+                id => match id
+                    .checked_sub(DISPLAY_FIRST)
+                    .and_then(|index| options.get(index))
+                {
+                    Some((_, monitor, _)) => Command::Display(monitor.clone()),
+                    None => return,
+                },
             };
             let _ = self.commands.try_send(command);
         }
