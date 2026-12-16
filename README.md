@@ -1,6 +1,6 @@
 # WiNotch
 
-**A customizable desktop notch for Windows 11.** Hover at the top of your display to launch an app, move files, control music, or check your next task. Move away and the notch shrinks back to a clock or a minimal strip.
+**A customizable desktop notch for Windows.** Hover at the top of your display to launch an app, move files, control music, or check your next task. Move away and the notch shrinks back to a clock or a minimal strip.
 
 [Download for Windows x64](https://github.com/HexCore99/wi-notch/releases/latest) · [Screenshots](#screenshots) · [Features and behaviour](#features-and-behaviour) · [Settings](#settings) · [Build from source](#build-from-source) · [Report an issue](https://github.com/HexCore99/wi-notch/issues)
 
@@ -20,14 +20,16 @@ All eight pages are shown in the Graphite theme with sample content. Choose whic
 
 ## Getting started
 
-1. On **Windows 11 x64**, download **WiNotch-Setup-x64.exe** from the [latest release](https://github.com/HexCore99/wi-notch/releases/latest). Both downloads are unsigned. Releases through v0.9.3 only offer the portable executable.
+This source targets **Windows 11 x64** and **Windows 10 22H2 x64 (build 19045)** with a Direct3D 11 driver. Windows 10 desktop validation is pending. Earlier installers require Windows 11. On Windows 10, use a build that explicitly includes the [compatibility changes](docs/windows-compatibility.md).
+
+1. Download **WiNotch-Setup-x64.exe** from a compatible [release](https://github.com/HexCore99/wi-notch/releases/latest) or use the supplied test installer. Both downloads are unsigned. Releases through v0.9.3 only offer the portable executable.
 2. Quit any older copies from the system tray, run Setup, then open **WiNotch** from Start. Hover over the notch to expand it.
 3. Choose a page from the bottom row or cycle through pages with the top arrows. Click the date or calendar icon for tasks, the bell for notifications, or the gear for Settings.
 4. Open **Settings → Pages** to arrange your tools. Set up **Search** locations and **Shortcuts** to launch them from anywhere in Windows.
 
 Click or right-click the WiNotch icon in the Windows system tray to open **Settings** or **Quit**. If the icon is hidden, expand the tray beside the Windows clock.
 
-Setup installs for your Windows account in `%LOCALAPPDATA%\Programs\WiNotch`. To uninstall, quit WiNotch and go to **Windows Settings → Apps → Installed apps → WiNotch → Uninstall**. Settings and history remain in `%LOCALAPPDATA%\wi-notch`.
+Setup installs for your Windows account in `%LOCALAPPDATA%\Programs\WiNotch`. To uninstall, quit WiNotch and select WiNotch under **Settings → Apps → Installed apps** (**Apps & features** on Windows 10). Settings and history remain in `%LOCALAPPDATA%\wi-notch`.
 
 The versioned file ending in `-windows-x64.exe` runs directly without an uninstall entry. To remove a portable copy, turn off **Open on startup**, quit it and delete that executable. When switching to Setup, launch the installed copy once to apply your existing startup preference to the new location.
 
@@ -144,7 +146,7 @@ Search, Clipboard, Screen Time, and Task Manager show draggable scrollbars when 
 
 Preview incoming notifications, open their source apps, and dismiss individual notifications or clear Windows Notification Center in one action.
 
-Open the bell, select **Enable Windows notifications** if prompted, and approve the Windows permission request. You can manage access in **Windows Settings → Privacy & security → Notifications**.
+Open the bell, select **Enable Windows notifications** if prompted, and approve the Windows permission request. Manage access under **Settings → Privacy & security → Notifications** (**Privacy → Notifications** on Windows 10). Windows may restrict listener access for unpackaged apps. See the [package identity guide](packaging/README.md) if access is unavailable.
 
 WiNotch keeps notification text in memory. Click a popup or a notification in the list to try its original action. WiNotch checks that the alert is still current, then looks up its original link or launch arguments in local Windows notification history. This read-only lookup depends on an undocumented Windows storage format. Windows may ask for confirmation before opening a custom link.
 

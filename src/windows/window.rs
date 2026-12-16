@@ -14,10 +14,11 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     WS_CAPTION, WS_POPUP,
 };
 use ::windows::Win32::{
-    Foundation::{COLORREF, E_FAIL, HWND, RECT},
+    Foundation::{E_FAIL, HWND, RECT},
     Graphics::Dwm::{
         DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
+        DwmSetWindowAttribute,
     },
     Storage::EnhancedStorage::PKEY_AppUserModel_ID,
     System::Com::StructuredStorage::{PropVariantClear, PropVariantToString},
@@ -282,37 +283,51 @@ pub fn place_notch(
 
 pub fn remove_window_border(window: &gpui::Window) -> Result<(), Box<dyn std::error::Error>> {
     let hwnd = window_hwnd(window)?;
-    let color = COLORREF(DWMWA_COLOR_NONE); // Set to DWMWA_COLOR_NONE to remove the border color
-
-    let policy = DWMNCRP_DISABLED; // Disable non-client area rendering
-    let corners = DWMWCP_DONOTROUND; // Disable automatic corner rounding
-
-    unsafe {
-        // Disable native frame rendering.
+    apply_frame_preferences(|attribute, value| unsafe {
         DwmSetWindowAttribute(
             hwnd,
-            DWMWA_NCRENDERING_POLICY, // Set the non-client rendering policy
-            std::ptr::from_ref(&policy).cast(), // Cast the reference to a pointer
-            std::mem::size_of_val(&policy) as u32, // Specify the size of the policy value
-        )?;
-
-        // Suppress the native border color.
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR, // Set the border color attribute
-            std::ptr::from_ref(&color).cast(),
-            std::mem::size_of_val(&color) as u32,
-        )?;
-
-        // Disable Windows' automatic corner rounding.
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE, // Set the window corner preference attribute
-            std::ptr::from_ref(&corners).cast(),
-            std::mem::size_of_val(&corners) as u32,
-        )?;
-    }
+            attribute,
+            std::ptr::from_ref(&value).cast(),
+            size_of_val(&value) as u32,
+        )
+    });
     Ok(())
+}
+
+// Each preference is a DWORD-sized value. Windows 10 has no border color or
+// corner preference. Keep the captionless popup and custom region regardless
+// of which decorations DWM accepts, including when composition is unavailable.
+fn apply_frame_preferences(
+    mut set: impl FnMut(DWMWINDOWATTRIBUTE, u32) -> ::windows::core::Result<()>,
+) {
+    let _ = set(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32);
+    let _ = set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+    let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
+}
+
+#[test]
+fn unsupported_frame_preferences_do_not_interrupt_window_setup() {
+    use ::windows::Win32::Foundation::E_INVALIDARG;
+
+    for supported in 0..=3 {
+        let mut calls = Vec::new();
+        apply_frame_preferences(|attribute, value| {
+            calls.push((attribute, value));
+            if calls.len() <= supported {
+                Ok(())
+            } else {
+                Err(Error::from_hresult(E_INVALIDARG))
+            }
+        });
+        assert_eq!(
+            calls,
+            [
+                (DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0 as u32),
+                (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
+                (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32),
+            ]
+        );
+    }
 }
 
 pub fn configure_window(window: &gpui::Window) -> Result<(), Box<dyn std::error::Error>> {
