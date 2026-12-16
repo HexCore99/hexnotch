@@ -26,7 +26,9 @@ jobs:
         run: rustup toolchain install stable --profile minimal --no-self-update --target x86_64-pc-windows-msvc
 
       - name: Run tests
-        run: cargo +stable test --locked
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber, OSArchitecture
+          cargo +stable test --locked
 
       - name: Build Windows x64 installer and portable executable
         if: github.ref_type == 'tag'
@@ -57,6 +59,30 @@ jobs:
           }
           & $compiler "/DAppVersion=$($package.version)" packaging/wi-notch.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke test release on Windows Server
+        if: github.ref_type == 'tag'
+        env:
+          RELEASE_ASSET: ${{ steps.build.outputs.asset }}
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\WiNotch'
+          $exe = Join-Path $app 'wi-notch.exe'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'WiNotch.lnk'
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          foreach ($phase in 'install', 'reinstall') {
+            $setup = Start-Process target/WiNotch-Setup-x64.exe $flags -Wait -PassThru
+            if ($setup.ExitCode) { throw "$phase failed ($($setup.ExitCode))" }
+            if ((Get-FileHash $exe).Hash -ne (Get-FileHash $env:RELEASE_ASSET).Hash) { throw 'Wrong payload' }
+            if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $exe) { throw 'Wrong shortcut' }
+          }
+          # Exercise the actual release loader without requiring an interactive GPU session.
+          $inputFile = New-TemporaryFile
+          $outputFile = New-TemporaryFile
+          $worker = Start-Process $exe '--task-manager-worker' -PassThru -RedirectStandardInput $inputFile -RedirectStandardOutput $outputFile
+          if (!$worker.WaitForExit(30000)) { throw 'Release worker timed out' }
+          if ($worker.ExitCode -or (Get-Content $outputFile -First 1) -ne 'ready') { throw 'Release worker failed' }
+          $remove = Start-Process (Join-Path $app 'unins000.exe') $flags -Wait -PassThru
+          if ($remove.ExitCode -or (Test-Path $exe) -or (Test-Path $shortcut)) { throw 'Uninstall failed' }
 
       - name: Publish GitHub release
         if: github.ref_type == 'tag'

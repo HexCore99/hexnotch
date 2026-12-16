@@ -1,5 +1,7 @@
 # Test Windows notifications in wi-notch
 
+The installer and package manifest target Windows 10 22H2 (19045) and Windows 11 x64. Follow the [desktop validation checklist](../docs/windows-compatibility.md) on both before claiming support. The release workflow records the actual runner OS. Its Windows Server smoke test cannot validate client rendering or permissions.
+
 Use an x64 Windows PC with Developer Mode enabled for the first registration. From the repository root, run `cargo run --locked`. Cargo builds the app, updates the executable in `%LOCALAPPDATA%\wi-notch\development-package`, and launches it with the same Windows identity as **WiNotch** in Start. The registered folder survives `cargo clean`.
 
 Click the bell, choose **Enable Windows notifications** if prompted, and allow access. Windows remembers the permission for later runs. Move the pointer away from the notch and trigger a toast in a Windows app to test it. Check **Settings → Privacy & security → Notifications** to change permission later.
@@ -30,7 +32,7 @@ This separate build path provides Windows package identity for the notification 
      -SignedPackage .\target\installer\wi-notch-x64.msix
    ```
 
-4. Sign and timestamp `target\installer\wi-notch-setup-x64.exe`. Verify its signature and test installation, launch, and the notification permission prompt on Windows 11 x64 with Developer Mode off before publishing.
+4. Sign and timestamp `target\installer\wi-notch-setup-x64.exe`. Verify its signature and test installation, launch, and the notification permission prompt on both target systems with Developer Mode off before publishing.
 
 ## Publish the Windows installer and portable release
 
