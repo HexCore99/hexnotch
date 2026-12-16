@@ -93,7 +93,7 @@ pub fn is_administrator() -> bool {
 pub fn restart_async(elevated: bool) -> io::Result<async_channel::Receiver<io::Result<()>>> {
     let (send, receive) = async_channel::bounded(1);
     std::thread::Builder::new()
-        .name("Winoch restart".into())
+        .name("WiNotch restart".into())
         .spawn(move || {
             let _ = send.try_send(restart(elevated));
         })?;
@@ -157,7 +157,7 @@ impl PendingRestart {
         }
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "Winoch didn’t confirm the requested permissions. The current instance is still running.",
+            "WiNotch didn’t confirm the requested permissions. The current instance is still running.",
         ))
     }
 }
@@ -205,7 +205,7 @@ fn launch_shortcut(
     }
     let explorer = PathBuf::from(OsString::from_wide(&directory[..length])).join("explorer.exe");
     let shortcut = tempfile::Builder::new()
-        .prefix("Winoch-")
+        .prefix("WiNotch-")
         .suffix(".lnk")
         .tempfile()?
         .into_temp_path();

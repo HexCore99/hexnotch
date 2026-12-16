@@ -116,7 +116,7 @@ impl Tray {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = CALLBACK;
         data.hIcon = self.icon;
-        for (slot, unit) in data.szTip.iter_mut().zip("Winoch".encode_utf16()) {
+        for (slot, unit) in data.szTip.iter_mut().zip("WiNotch".encode_utf16()) {
             *slot = unit;
         }
         if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {

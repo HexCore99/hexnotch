@@ -3,10 +3,7 @@ use std::{fs::File, io::Read, path::Path};
 
 use gpui::{prelude::*, *};
 
-use super::{
-    CONTROL_BACKGROUND, CONTROL_HOVER, MUTED_TEXT, save_error, setting_group, setting_row,
-    setting_switch, update_settings,
-};
+use super::{MUTED_TEXT, save_error, setting_group, setting_row, setting_switch, update_settings};
 use crate::{
     appearance::{AlertSound, AppearanceSettings, SoundSetting},
     windows::audio::preview_alert_sound,
@@ -135,10 +132,7 @@ impl NotificationsPage {
 
 impl Render for NotificationsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
+        super::page_stack()
             .child(self.sound_group(AlertSound::Notification, "Windows notifications", cx))
             .child(self.sound_group(AlertSound::Prayer, "Prayer reminders", cx))
             .child(self.sound_group(AlertSound::Pomodoro, "Pomodoro", cx))
@@ -153,15 +147,7 @@ impl Render for NotificationsPage {
 }
 
 fn sound_button(label: &'static str) -> Stateful<Div> {
-    div()
-        .id(label)
-        .px(px(8.0))
-        .py(px(4.0))
-        .rounded_md()
-        .bg(rgb(CONTROL_BACKGROUND))
-        .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-        .cursor_pointer()
-        .child(label)
+    super::action(label, true)
 }
 
 fn is_wav_file(path: &Path) -> bool {

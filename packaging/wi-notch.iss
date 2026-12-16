@@ -4,7 +4,7 @@
 
 [Setup]
 AppId=HexCore99.WiNotch
-AppName=Winoch
+AppName=WiNotch
 AppVersion={#AppVersion}
 AppPublisher=HexCore99
 AppPublisherURL=https://github.com/HexCore99/wi-notch
@@ -13,27 +13,36 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
-DefaultDirName={localappdata}\Programs\Winoch
+DefaultDirName={localappdata}\Programs\WiNotch
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 SetupIconFile=..\assets\icons\wi-notch.ico
 UninstallDisplayIcon={app}\wi-notch.exe
-UninstallDisplayName=Winoch
+UninstallDisplayName=WiNotch
 OutputDir=..\target
-OutputBaseFilename=Winoch-Setup-x64
+OutputBaseFilename=WiNotch-Setup-x64
 VersionInfoVersion={#AppVersion}.0
 WizardStyle=modern
 
 [Files]
 Source: "..\target\wi-notch-v{#AppVersion}-windows-x64.exe"; DestDir: "{app}"; DestName: "wi-notch.exe"
 
+[InstallDelete]
+; Remove the shortcut created by earlier installers on upgrade.
+Type: files; Name: "{userprograms}\Winoch.lnk"; Check: IsUpgrade
+
 [Icons]
-Name: "{userprograms}\Winoch"; Filename: "{app}\wi-notch.exe"
+Name: "{userprograms}\WiNotch"; Filename: "{app}\wi-notch.exe"
 
 [Run]
-Filename: "{app}\wi-notch.exe"; Description: "Launch Winoch"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\wi-notch.exe"; Description: "Launch WiNotch"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function IsUpgrade: Boolean;
+begin
+  Result := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\HexCore99.WiNotch_is1');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Command: String;

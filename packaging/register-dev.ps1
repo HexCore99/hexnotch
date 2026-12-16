@@ -38,7 +38,7 @@ $running = Get-Process -Name 'wi-notch' -ErrorAction SilentlyContinue |
 if (!(Test-Path -LiteralPath $stagedExe) -or
     (Get-FileHash -LiteralPath $ExecutablePath).Hash -ne (Get-FileHash -LiteralPath $stagedExe).Hash) {
     if ($running) {
-        throw 'Close Winoch before running a newly built copy.'
+        throw 'Close WiNotch before running a newly built copy.'
     }
     Copy-Item -LiteralPath $ExecutablePath -Destination $stagedExe -Force
 }
@@ -83,9 +83,9 @@ if (!$package -or $package.InstallLocation -ne $packageDirectory -or
 }
 
 if (!$Launch) {
-    Write-Output 'Launch Winoch from the Start menu.'
+    Write-Output 'Launch WiNotch from the Start menu.'
 } elseif ($running) {
-    Write-Output 'Winoch is already running.'
+    Write-Output 'WiNotch is already running.'
 } else {
     $appId = "$($package.PackageFamilyName)!$($definition.Package.Applications.Application.Id)"
     Add-Type -TypeDefinition @'
@@ -114,5 +114,5 @@ public static class WiNotchActivation
 }
 '@
     $appProcessId = [WiNotchActivation]::Launch($appId)
-    Write-Output "Launched Winoch, PID $appProcessId."
+    Write-Output "Launched WiNotch, PID $appProcessId."
 }

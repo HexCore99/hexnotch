@@ -5,8 +5,8 @@ fn main() {
         println!("cargo:rerun-if-changed=assets/icons/wi-notch.ico");
         winresource::WindowsResource::new()
             .set_icon("assets/icons/wi-notch.ico")
-            .set("FileDescription", "Winoch")
-            .set("ProductName", "Winoch")
+            .set("FileDescription", "WiNotch")
+            .set("ProductName", "WiNotch")
             .set("OriginalFilename", "wi-notch.exe")
             .compile_for("wi-notch")
             .expect("Could not embed Windows app icon and version information");

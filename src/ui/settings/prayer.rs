@@ -65,10 +65,7 @@ impl Render for PrayerPage {
             results.first().copied()
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
+        super::page_stack()
             .on_key_down(cx.listener(move |page, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "enter"
                     && let Some(city) = first
@@ -96,6 +93,59 @@ impl Render for PrayerPage {
                     ),
                 ],
             ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(super::section_title("Change city"))
+                    .child(self.search.clone())
+                    .child(
+                        div()
+                            .id("prayer-city-results")
+                            .h(px(180.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.results_scroll)
+                            .rounded_xl()
+                            .bg(rgb(0x28282a))
+                            .when(results.is_empty(), |list| {
+                                list.child(
+                                    div()
+                                        .p(px(12.0))
+                                        .text_color(rgb(MUTED_TEXT))
+                                        .child("No cities found"),
+                                )
+                            })
+                            .children(results.iter().copied().map(|city| {
+                                let location = match city.region {
+                                    "" => city.country.to_owned(),
+                                    region => format!("{region}, {}", city.country),
+                                };
+                                div()
+                                    .id(city.id as usize)
+                                    .px(px(12.0))
+                                    .py(px(5.0))
+                                    .min_h(px(42.0))
+                                    .cursor_pointer()
+                                    .rounded_md()
+                                    .when(city.id == selected.id, |row| {
+                                        row.bg(rgb(CONTROL_BACKGROUND))
+                                    })
+                                    .hover(|style| style.bg(rgb(CONTROL_HOVER)))
+                                    .child(div().truncate().child(city.name))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(MUTED_TEXT))
+                                            .child(location),
+                                    )
+                                    .on_press(
+                                        cx.listener(move |page, _, _, cx| page.select(city, cx)),
+                                    )
+                            })),
+                    ),
+            )
             .child(setting_group(
                 "Reminders",
                 [
@@ -129,50 +179,6 @@ impl Render for PrayerPage {
                     ),
                 ],
             ))
-            .child(self.search.clone())
-            .child(
-                div()
-                    .id("prayer-city-results")
-                    .h(px(if self.save_failed { 168.0 } else { 196.0 }))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.results_scroll)
-                    .rounded_xl()
-                    .bg(rgb(0x28282a))
-                    .when(results.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .p(px(12.0))
-                                .text_color(rgb(MUTED_TEXT))
-                                .child("No cities found"),
-                        )
-                    })
-                    .children(results.iter().copied().map(|city| {
-                        let location = match city.region {
-                            "" => city.country.to_owned(),
-                            region => format!("{region}, {}", city.country),
-                        };
-                        div()
-                            .id(city.id as usize)
-                            .px(px(12.0))
-                            .py(px(5.0))
-                            .min_h(px(42.0))
-                            .cursor_pointer()
-                            .rounded_md()
-                            .when(city.id == selected.id, |row| {
-                                row.bg(rgb(CONTROL_BACKGROUND))
-                            })
-                            .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                            .child(div().truncate().child(city.name))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED_TEXT))
-                                    .child(location),
-                            )
-                            .on_press(cx.listener(move |page, _, _, cx| page.select(city, cx)))
-                    })),
-            )
             .when(self.save_failed, |page| page.child(save_error()))
     }
 }

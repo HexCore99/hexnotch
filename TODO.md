@@ -1,6 +1,7 @@
 # TODO
 
 - [] Add GIF and Emoji Picker
+- [] should be able to choose display,pause from the tray
 
 <!--- [] Next buttons are not clickable in the Music Page-->
 

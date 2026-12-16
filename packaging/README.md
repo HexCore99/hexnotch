@@ -1,6 +1,6 @@
 # Test Windows notifications in wi-notch
 
-Use an x64 Windows PC with Developer Mode enabled for the first registration. From the repository root, run `cargo run --locked`. Cargo builds the app, updates the executable in `%LOCALAPPDATA%\wi-notch\development-package`, and launches it with the same Windows identity as **Winoch** in Start. The registered folder survives `cargo clean`.
+Use an x64 Windows PC with Developer Mode enabled for the first registration. From the repository root, run `cargo run --locked`. Cargo builds the app, updates the executable in `%LOCALAPPDATA%\wi-notch\development-package`, and launches it with the same Windows identity as **WiNotch** in Start. The registered folder survives `cargo clean`.
 
 Click the bell, choose **Enable Windows notifications** if prompted, and allow access. Windows remembers the permission for later runs. Move the pointer away from the notch and trigger a toast in a Windows app to test it. Check **Settings → Privacy & security → Notifications** to change permission later.
 
@@ -34,7 +34,7 @@ This separate build path provides Windows package identity for the notification 
 
 ## Publish the Windows installer and portable release
 
-Update the version in `Cargo.toml` and refresh `Cargo.lock`. Push a new stable tag matching the version from the release commit on `main`. The workflow tests the tag and publishes `Winoch-Setup-x64.exe` and `wi-notch-v<version>-windows-x64.exe`. Pushes to `main` run tests.
+Update the version in `Cargo.toml` and refresh `Cargo.lock`. Push a new stable tag matching the version from the release commit on `main`. The workflow tests the tag and publishes `WiNotch-Setup-x64.exe` and `wi-notch-v<version>-windows-x64.exe`. Pushes to `main` run tests.
 
 To build Setup locally, stage the versioned executable in `target` using the release workflow's build flags. Run `ISCC.exe /DAppVersion=0.9.3 packaging/wi-notch.iss` with Inno Setup 6.4 or newer, substituting the Cargo version. The output is in `target`. Keep the AppId stable across upgrades and the AppMutex in sync with `src/windows/startup.rs`.
 

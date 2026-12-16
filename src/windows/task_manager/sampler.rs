@@ -66,7 +66,7 @@ impl Sampler {
 }
 
 // A single outstanding request keeps the pipe bounded. Dropping Sampler wakes
-// recv_timeout immediately. EOF also closes the worker if Winoch itself quits.
+// recv_timeout immediately. EOF also closes the worker if WiNotch itself quits.
 fn bridge(
     tx: async_channel::Sender<SystemSample>,
     rx: std::sync::mpsc::Receiver<Request>,

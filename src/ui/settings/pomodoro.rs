@@ -141,6 +141,7 @@ impl PomodoroPage {
             .child(div().flex_1().min_w(px(0.0)).truncate().child(name.clone()))
             .child(
                 session_control("drag-session")
+                    .tooltip(super::tip("Drag to reorder sessions."))
                     .cursor(CursorStyle::OpenHand)
                     .on_drag(SessionDrag { index, name }, |session, _, _, cx| {
                         cx.new(|_| session.clone())
@@ -149,6 +150,7 @@ impl PomodoroPage {
             )
             .child(
                 session_control("remove-session")
+                    .tooltip(super::tip("Remove this session name."))
                     .cursor_pointer()
                     .on_press(cx.listener(move |page, _, _, cx| page.remove(index, cx)))
                     .child("−"),
@@ -175,10 +177,7 @@ impl Render for PomodoroPage {
         let can_add = !self.input.read(cx).value().trim().is_empty();
         let settings = self.settings.read(cx);
         let names = &settings.pomodoro_session_names;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
+        super::page_stack()
             .on_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "enter" {
                     page.add(cx);
@@ -195,31 +194,22 @@ impl Render for PomodoroPage {
             ))
             .child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(MUTED_TEXT))
-                    .child("Add a session name"),
-            )
-            .child(
-                div()
                     .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(self.input.clone()))
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(super::section_title("New session"))
                     .child(
                         div()
-                            .id("save-pomodoro-name")
-                            .rounded_md()
-                            .px(px(16.0))
-                            .py(px(9.0))
-                            .bg(rgb(if can_add { 0x7941b1 } else { 0x343437 }))
-                            .text_color(rgb(if can_add { 0xffffff } else { MUTED_TEXT }))
-                            .when(can_add, |button| {
-                                button
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(rgb(0x8d50c9)))
-                                    .on_press(cx.listener(|page, _, _, cx| page.add(cx)))
-                            })
-                            .child("Add"),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().flex_1().min_w(px(0.0)).child(self.input.clone()))
+                            .child(super::action("Add", can_add).h(px(36.)).when(
+                                can_add,
+                                |button| {
+                                    button.on_press(cx.listener(|page, _, _, cx| page.add(cx)))
+                                },
+                            )),
                     ),
             )
             .when_some(self.error, |page, error| {
@@ -232,32 +222,32 @@ impl Render for PomodoroPage {
             })
             .child(
                 div()
-                    .mt(px(10.0))
-                    .text_size(px(12.0))
-                    .text_color(rgb(MUTED_TEXT))
-                    .child("Saved sessions"),
-            )
-            .child(
-                div()
-                    .id("saved-pomodoro-sessions")
-                    .max_h(px(280.0))
-                    .overflow_y_scroll()
-                    .rounded_md()
-                    .bg(rgb(0x28282a))
-                    .when(names.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .px(px(12.0))
-                                .py(px(8.0))
-                                .text_color(rgb(MUTED_TEXT))
-                                .child("No saved sessions"),
-                        )
-                    })
-                    .children(
-                        names
-                            .iter()
-                            .enumerate()
-                            .map(|(index, name)| Self::session_row(index, name, cx)),
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .child(super::section_title("Saved sessions"))
+                    .child(
+                        div()
+                            .id("saved-pomodoro-sessions")
+                            .max_h(px(280.0))
+                            .overflow_y_scroll()
+                            .rounded_xl()
+                            .bg(rgb(0x28282a))
+                            .when(names.is_empty(), |list| {
+                                list.child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                        .text_color(rgb(MUTED_TEXT))
+                                        .child("No saved sessions"),
+                                )
+                            })
+                            .children(
+                                names
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, name)| Self::session_row(index, name, cx)),
+                            ),
                     ),
             )
     }
