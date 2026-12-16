@@ -94,6 +94,8 @@ pub(super) struct Search {
     menu: Option<(Hit, f32)>,
     locations: Vec<PathBuf>,
     generation: u64,
+    awaiting: bool,
+    pending: Option<(Action, AnyWindowHandle, std::time::Instant)>,
     scan_id: u64,
     rescan: Option<async_channel::Sender<()>>,
     live: Option<(crossbeam_channel::Sender<Request>, Task<()>)>,
@@ -107,6 +109,37 @@ pub(super) struct Search {
 }
 
 impl Search {
+    // Enter can beat the worker. Consume it once for the first response,
+    // never on a later filesystem refresh or after switching away.
+    fn dispatch_pending(&mut self, cx: &mut Context<Notch>) {
+        let Some((action, handle, pressed)) = self.pending.take() else {
+            return;
+        };
+        let Some(hit) = self.hits.first().cloned() else {
+            return;
+        };
+        let generation = self.generation;
+        let owner = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                if !window.is_window_active()
+                    || pressed.elapsed() >= std::time::Duration::from_secs(1)
+                {
+                    return;
+                }
+                let _ = owner.update(cx, |n, cx| {
+                    if n.search.generation == generation
+                        && n.mode == super::Mode::Expanded(Some(Page::Search))
+                        && n.calendar.is_none()
+                        && n.search.hits.first() == Some(&hit)
+                    {
+                        n.search_action(&hit, action, window, cx);
+                    }
+                });
+            });
+        });
+    }
+
     pub(super) fn new(cx: &mut Context<Notch>) -> Self {
         let owner = cx.weak_entity();
         let input = cx.new(|cx| {
@@ -131,6 +164,8 @@ impl Search {
             menu: None,
             locations: vec![],
             generation: 0,
+            awaiting: false,
+            pending: None,
             scan_id: 0,
             rescan: None,
             live: None,
@@ -163,6 +198,7 @@ impl Notch {
         let state = &mut self.search;
         if self.mode != super::Mode::Expanded(Some(Page::Search)) || self.calendar.is_some() {
             state.menu = None;
+            state.pending = None;
         }
         let settings = self.appearance.read(cx);
         if !settings.page_visible(Page::Search) {
@@ -221,6 +257,8 @@ impl Notch {
                         }
                         s.recent_count = result.recent_count;
                         s.hits = result.hits;
+                        s.awaiting = false;
+                        s.dispatch_pending(cx);
                         // Bound decoded artwork even after many unrelated app queries.
                         if s.icons.len() > search::LIMIT {
                             s.icons.retain(|path, icon| {
@@ -279,6 +317,7 @@ impl Notch {
         let Some((send, _)) = &s.live else { return };
         s.menu = None;
         s.generation += 1;
+        s.pending = None;
         s.hits.clear();
         s.recent_count = 0;
         s.scroll
@@ -294,24 +333,25 @@ impl Notch {
             scan_id: s.scan_id,
             id: s.generation,
             query: if s.view == View::Results {
-                s.input.read(cx).value().trim().to_lowercase()
+                s.input.read(cx).value().trim().to_owned()
             } else {
                 String::new()
             },
-            recent: if matches!(s.view, View::Recent | View::Both) {
+            recent: if s.view != View::Favorites {
                 self.appearance.read(cx).recent_apps.clone()
             } else {
                 vec![]
             },
             kind: s.kind,
             roots: s.locations.clone(),
-            favorites: if matches!(s.view, View::Favorites | View::Both) {
+            favorites: if s.view != View::Recent {
                 self.appearance.read(cx).search_favorites.clone()
             } else {
                 vec![]
             },
         };
-        if send.try_send(request).is_err() {
+        s.awaiting = send.try_send(request).is_ok();
+        if !s.awaiting {
             s.rescan = None;
         }
         cx.notify();
@@ -549,12 +589,32 @@ impl Notch {
     fn search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let width = self.appearance.read(cx).layout.open_width as f32;
         let s = &mut self.search;
+        if event.keystroke.key == "enter" && s.menu.is_none() {
+            cx.stop_propagation();
+            if event.is_held {
+                return;
+            }
+            let action = if event.keystroke.modifiers.control {
+                Action::Location
+            } else {
+                Action::Open
+            };
+            if let Some(hit) = s.hits.get(s.selected).cloned() {
+                self.search_action(&hit, action, window, cx);
+            } else if s.awaiting && s.view == View::Results {
+                s.pending = Some((action, window.window_handle(), std::time::Instant::now()));
+            }
+            return;
+        }
+        s.pending = None;
         let columns = s.view.columns(width - 2. * PAGE_ARROW_WIDTH);
         let cells = s.view.cells(columns, s.recent_count, s.hits.len());
         let Some(pos) = cells.iter().position(|&cell| cell == Some(s.selected)) else {
             return;
         };
         let next = match event.keystroke.key.as_str() {
+            "up" if s.view == View::Results => Some((pos + cells.len() - 1) % cells.len()),
+            "down" if s.view == View::Results => Some((pos + 1) % cells.len()),
             "up" | "down" => {
                 let row = if event.keystroke.key == "up" {
                     (pos / columns).saturating_sub(1)
@@ -567,11 +627,6 @@ impl Notch {
             }
             "left" if columns > 1 => (0..pos).rev().find(|&i| cells[i].is_some()),
             "right" if columns > 1 => (pos + 1..cells.len()).find(|&i| cells[i].is_some()),
-            "enter" => {
-                let hit = s.hits[s.selected].clone();
-                self.search_action(&hit, Action::Open, window, cx);
-                return;
-            }
             _ => return,
         }
         .unwrap_or(pos);
@@ -900,6 +955,30 @@ impl Notch {
     }
 }
 
+fn parent_label(path: &std::path::Path) -> String {
+    let parent = path.parent().unwrap_or(path);
+    let full = parent.display().to_string();
+    if full.chars().count() <= 58 {
+        return full;
+    }
+    let mut tail = PathBuf::new();
+    for part in parent.components().rev() {
+        let mut next = PathBuf::from(part.as_os_str());
+        if !tail.as_os_str().is_empty() {
+            next.push(&tail);
+        }
+        if !tail.as_os_str().is_empty() && next.display().to_string().chars().count() > 48 {
+            break;
+        }
+        tail = next;
+    }
+    format!(
+        "{}…\\{}",
+        full.chars().take(3).collect::<String>(),
+        tail.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Kind, PathBuf, View, next_filter, remember_app};
@@ -941,32 +1020,11 @@ mod tests {
         assert_eq!(paths[0], PathBuf::from("7"));
         assert_eq!(paths[1], PathBuf::from("13"));
         assert_eq!(
-            paths.iter().filter(|p| **p == PathBuf::from("7")).count(),
+            paths
+                .iter()
+                .filter(|p| p.as_path() == std::path::Path::new("7"))
+                .count(),
             1
         );
     }
-}
-
-fn parent_label(path: &std::path::Path) -> String {
-    let parent = path.parent().unwrap_or(path);
-    let full = parent.display().to_string();
-    if full.chars().count() <= 58 {
-        return full;
-    }
-    let mut tail = PathBuf::new();
-    for part in parent.components().rev() {
-        let mut next = PathBuf::from(part.as_os_str());
-        if !tail.as_os_str().is_empty() {
-            next.push(&tail);
-        }
-        if !tail.as_os_str().is_empty() && next.display().to_string().chars().count() > 48 {
-            break;
-        }
-        tail = next;
-    }
-    format!(
-        "{}…\\{}",
-        full.chars().take(3).collect::<String>(),
-        tail.display()
-    )
 }

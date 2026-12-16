@@ -6,6 +6,7 @@ use std::{
 };
 use windows::{
     Win32::{
+        Foundation::{CO_E_APPNOTFOUND, ERROR_NO_ASSOCIATION},
         Storage::EnhancedStorage::PKEY_Link_TargetParsingPath,
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -28,6 +29,95 @@ pub enum Action {
     CopyPath,
     Shortcut,
     Properties,
+}
+
+// Games and portable programs often read assets relative to their working
+// directory. Let the shell handle shortcuts, associations and AppsFolder IDs
+// so existing "Start in" values and launch arguments remain authoritative.
+fn program_directory(target: &Path) -> Option<HSTRING> {
+    let ext = target.extension()?;
+    if target.is_absolute()
+        && ["exe", "com", "bat", "cmd"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    {
+        target.parent().map(HSTRING::from)
+    } else {
+        None
+    }
+}
+
+fn execute(target: &Path, verb: PCWSTR) -> Result<()> {
+    let path = HSTRING::from(target);
+    let directory = program_directory(target);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb,
+        lpFile: PCWSTR(path.as_ptr()),
+        lpDirectory: directory
+            .as_ref()
+            .map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr())),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    if target.is_absolute() || !verb.is_null() {
+        info.fMask |= SEE_MASK_INVOKEIDLIST;
+    }
+    unsafe { ShellExecuteExW(&mut info) }
+}
+
+// A shell class or a packaged app can own an extension without exposing
+// a command. Only bypass the shell's generic unknown-file verb if none
+// of these association mechanisms is present.
+fn needs_chooser(target: &Path) -> bool {
+    if !target.is_absolute() || program_directory(target).is_some() {
+        return false;
+    }
+    let ext = target.extension().unwrap_or_default().to_string_lossy();
+    if ["lnk", "url", "scr", "cpl", "msc", "msi"]
+        .iter()
+        .any(|s| ext.eq_ignore_ascii_case(s))
+    {
+        return false;
+    }
+    let suffix = HSTRING::from(format!(".{ext}"));
+    let registered = [
+        ASSOCSTR_PROGID,
+        ASSOCSTR_COMMAND,
+        ASSOCSTR_DELEGATEEXECUTE,
+        ASSOCSTR_FRIENDLYAPPNAME,
+    ]
+    .into_iter()
+    .any(|field| {
+        let mut len = 0;
+        // A size query returns S_FALSE when the requested string exists.
+        unsafe {
+            AssocQueryStringW(
+                ASSOCF_INIT_IGNOREUNKNOWN,
+                field,
+                &suffix,
+                w!("open"),
+                None,
+                &mut len,
+            )
+        }
+        .is_ok()
+            && len > 1
+    });
+    !registered && target.is_file()
+}
+
+fn missing_handler(error: &Error) -> bool {
+    error.code() == CO_E_APPNOTFOUND || error.code() == ERROR_NO_ASSOCIATION.to_hresult()
+}
+
+fn open_folder(path: &Path) -> Result<()> {
+    let system = std::env::var_os("SystemRoot").ok_or_else(Error::from_win32)?;
+    Command::new(PathBuf::from(system).join("explorer.exe"))
+        .arg(path)
+        .spawn()?;
+    Ok(())
 }
 
 impl Hit {
@@ -76,7 +166,19 @@ impl Hit {
 
     fn perform_sta(&self, action: Action) -> Result<Option<String>> {
         match action {
-            Action::Open => self.launch()?,
+            Action::Open if self.kind == Kind::Folder => open_folder(&self.path)?,
+            Action::Open if self.kind == Kind::File && needs_chooser(&self.path) => {
+                return self.perform_sta(Action::OpenWith);
+            }
+            Action::Open => {
+                if let Err(error) = execute(&self.path, PCWSTR::null()) {
+                    if self.kind == Kind::File && missing_handler(&error) && self.path.is_file() {
+                        return self.perform_sta(Action::OpenWith);
+                    }
+                    return Err(error);
+                }
+            }
+            Action::Admin => execute(&self.target(), w!("runas"))?,
             Action::Shortcut => self.shortcut()?,
             Action::CopyPath => return Ok(Some(self.target().to_string_lossy().into_owned())),
             Action::Terminal => {
@@ -102,37 +204,17 @@ impl Hit {
                     )?
                 };
             }
-            Action::Location if self.kind == Kind::Folder => {
-                let parent = self.path.parent().unwrap_or(&self.path);
-                Hit {
-                    path: parent.into(),
-                    ..self.clone()
-                }
-                .launch()?;
-            }
             Action::Location => with_item(&self.target(), |item| unsafe {
                 SHOpenFolderAndSelectItems(item, None, 0)
             })?,
-            Action::Admin | Action::Properties => {
+            Action::Properties => {
                 let target = self.target();
-                let path = HSTRING::from(target.as_path());
-                if action == Action::Properties && target.is_absolute() {
+                if target.is_absolute() {
+                    let path = HSTRING::from(target.as_path());
                     unsafe { SHObjectProperties(None, SHOP_FILEPATH, &path, None).ok()? };
-                    return Ok(None);
+                } else {
+                    execute(&target, w!("properties"))?;
                 }
-                let mut info = SHELLEXECUTEINFOW {
-                    cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-                    fMask: SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI,
-                    lpVerb: if action == Action::Admin {
-                        w!("runas")
-                    } else {
-                        w!("properties")
-                    },
-                    lpFile: PCWSTR(path.as_ptr()),
-                    nShow: SW_SHOWNORMAL.0,
-                    ..Default::default()
-                };
-                unsafe { ShellExecuteExW(&mut info)? };
             }
             Action::Favorite | Action::Copy => unreachable!("handled by the notch"),
         }
@@ -148,6 +230,11 @@ impl Hit {
         let link: IShellLinkW =
             unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
         with_item(&self.path, |item| unsafe { link.SetIDList(item) })?;
+        if self.kind != Kind::Folder
+            && let Some(dir) = program_directory(&self.path)
+        {
+            unsafe { link.SetWorkingDirectory(&dir)? };
+        }
         let file: IPersistFile = link.cast()?;
         let name = self
             .name
@@ -188,6 +275,122 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "compiles and launches a temporary Windows executable"]
+    fn executable_reads_its_own_relative_assets() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("Test Game 資料");
+        std::fs::create_dir(&game).unwrap();
+        let source = temp.path().join("probe.rs");
+        let exe = game.join("Game.EXE");
+        std::fs::write(game.join("asset.txt"), "loaded").unwrap();
+        std::fs::write(
+            &source,
+            r#"
+            #![windows_subsystem = "windows"]
+            fn main() {
+                let dir = std::env::current_exe().unwrap();
+                let result = std::fs::read_to_string("asset.txt")
+                    .unwrap_or_else(|_| std::env::current_dir().unwrap().display().to_string());
+                std::fs::write(dir.with_extension("result"), result).unwrap();
+            }
+        "#,
+        )
+        .unwrap();
+        assert!(
+            Command::new("rustc")
+                .arg(source)
+                .arg("-o")
+                .arg(&exe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
+        let game_hit = Hit {
+            kind: Kind::App,
+            name: "Launch game".into(),
+            path: exe.clone(),
+        };
+        game_hit.write_shortcut(temp.path()).unwrap();
+        unsafe { CoUninitialize() };
+        for (kind, path) in [
+            (Kind::App, exe.clone()),
+            (Kind::File, exe.clone()),
+            (Kind::File, temp.path().join("Launch game.lnk")),
+        ] {
+            let hit = Hit {
+                kind,
+                name: "Game".into(),
+                path,
+            };
+            hit.perform(Action::Open).recv_blocking().unwrap().unwrap();
+            let output = exe.with_extension("result");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Ok(value) = std::fs::read_to_string(&output)
+                    && !value.is_empty()
+                {
+                    assert_eq!(value, "loaded");
+                    std::fs::remove_file(&output).unwrap();
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_files_use_the_chooser_without_intercepting_programs_or_shortcuts() {
+        let temp = tempfile::tempdir().unwrap();
+        for (file, expected) in [
+            ("test.winotch_unassigned_8ca329", true),
+            ("game.EXE", false),
+            ("Game.lnk", false),
+            ("file.txt", false),
+        ] {
+            let path = temp.path().join(file);
+            std::fs::write(&path, []).unwrap();
+            assert_eq!(needs_chooser(&path), expected, "{file}");
+        }
+        assert!(!needs_chooser(temp.path()));
+    }
+
+    #[test]
+    fn missing_association_is_distinct_from_access_denied_or_cancellation() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_CANCELLED};
+        assert!(missing_handler(&CO_E_APPNOTFOUND.into()));
+        assert!(missing_handler(&ERROR_NO_ASSOCIATION.into()));
+        assert!(!missing_handler(&ERROR_ACCESS_DENIED.into()));
+        assert!(!missing_handler(&ERROR_CANCELLED.into()));
+    }
+
+    #[test]
+    fn only_direct_programs_override_the_working_directory() {
+        for path in [
+            r"shell:AppsFolder\Vendor.Game.exe",
+            r"C:\Links\game.lnk",
+            r"C:\Docs\file.pdf",
+            "game.exe",
+        ] {
+            assert!(program_directory(Path::new(path)).is_none());
+        }
+        for path in [
+            r"C:\Game.EXE",
+            r"C:\run.cmd",
+            r"C:\run.BAT",
+            r"C:\program.com",
+        ] {
+            assert_eq!(
+                program_directory(Path::new(path))
+                    .unwrap()
+                    .to_string_lossy(),
+                r"C:\"
+            );
+        }
+    }
+
+    #[test]
     fn shortcut_preserves_existing_files() {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
         let folder = tempfile::tempdir().unwrap();
@@ -209,6 +412,26 @@ mod tests {
                 .len()
                 > 0
         );
+        {
+            let link: IShellLinkW =
+                unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.unwrap();
+            let file: IPersistFile = link.cast().unwrap();
+            let shortcut = folder.path().join("Notch (2).lnk");
+            let mut dir = [0u16; 1024];
+            unsafe {
+                file.Load(
+                    &HSTRING::from(shortcut.as_path()),
+                    windows::Win32::System::Com::STGM_READ,
+                )
+                .unwrap();
+                link.GetWorkingDirectory(&mut dir).unwrap();
+            }
+            let len = dir.iter().position(|&c| c == 0).unwrap();
+            assert_eq!(
+                Path::new(&String::from_utf16(&dir[..len]).unwrap()),
+                app.path.parent().unwrap()
+            );
+        }
         unsafe { CoUninitialize() };
     }
 }
