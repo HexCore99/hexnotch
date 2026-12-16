@@ -27,6 +27,21 @@ const CLEAR_FADE_DURATION: Duration = Duration::from_millis(220);
 const ICON_SIZE: u32 = 18;
 pub const PREVIEW_HEIGHT: f32 = 64.0;
 
+pub(super) struct NotificationIcon {
+    pub image: Arc<RenderImage>,
+    brightness: u8,
+}
+
+impl NotificationIcon {
+    fn backdrop(&self, theme: super::palette::Palette) -> Option<u32> {
+        match (theme.light(), self.brightness) {
+            (true, 192..) => Some(0x343642),
+            (false, ..=64) => Some(0xe5e6ed),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct ScrollAnimation {
     from: f32,
@@ -91,7 +106,7 @@ struct ClearingRows {
 pub struct Notifications {
     pub access: Access,
     pub requesting: bool,
-    pub icons: HashMap<String, Option<Arc<RenderImage>>>,
+    pub icons: HashMap<String, Option<NotificationIcon>>,
     pub artwork: HashMap<ToastKey, Option<Arc<RenderImage>>>,
     pub action_error: Option<(ToastKey, &'static str)>,
     pub clear_failed: bool,
@@ -145,7 +160,7 @@ impl Notifications {
             self.scroll = ScrollAnimation::default();
             self.visible_since.clear();
             for image in self.icons.drain().filter_map(|(_, image)| image) {
-                drop_image(image);
+                drop_image(image.image);
             }
             for image in self.artwork.drain().filter_map(|(_, image)| image) {
                 drop_image(image);
@@ -566,11 +581,13 @@ impl Notifications {
             .items_center()
             .justify_center();
         match self.icons.get(&toast.app_id).and_then(Option::as_ref) {
-            Some(icon) => tile.child(
-                img(icon.clone())
-                    .size(px(ICON_SIZE as f32))
-                    .object_fit(ObjectFit::Contain),
-            ),
+            Some(icon) => tile
+                .when_some(icon.backdrop(theme), |tile, color| tile.bg(rgb(color)))
+                .child(
+                    img(icon.image.clone())
+                        .size(px(ICON_SIZE as f32))
+                        .object_fit(ObjectFit::Contain),
+                ),
             None => tile
                 .bg(rgb(accent.unwrap_or(theme.control)))
                 .when(accent.is_some(), |tile| tile.text_color(rgb(0x151515)))
@@ -618,13 +635,34 @@ fn app_accent(toast: &Toast) -> u32 {
     COLORS[index]
 }
 
-pub(super) fn render_icon(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    render_icon_pixels(&decode_image(bytes, 2048)?.into_rgba8())
+pub(super) fn render_icon_pixels(pixels: &RgbaImage) -> Option<Arc<RenderImage>> {
+    Some(render_image(resize_icon(trim_transparent_padding(pixels)?)))
 }
 
-pub(super) fn render_icon_pixels(pixels: &RgbaImage) -> Option<Arc<RenderImage>> {
+pub(super) fn render_notification_icon(bytes: &[u8]) -> Option<NotificationIcon> {
+    render_notification_icon_pixels(&decode_image(bytes, 2048)?.into_rgba8())
+}
+
+pub(super) fn render_notification_icon_pixels(pixels: &RgbaImage) -> Option<NotificationIcon> {
     let pixels = trim_transparent_padding(pixels)?;
-    Some(render_image(resize_icon(pixels)))
+    let brightness = icon_brightness(&pixels);
+    Some(NotificationIcon {
+        image: render_image(resize_icon(pixels)),
+        brightness,
+    })
+}
+
+fn icon_brightness(pixels: &RgbaImage) -> u8 {
+    // Ignore transparent padding and weight antialiased edges by coverage.
+    // Compute once during loading, never during rendering or theme transitions.
+    let (mut light, mut coverage) = (0_u64, 0_u64);
+    for pixel in pixels.pixels() {
+        let alpha = u64::from(pixel[3]);
+        light += (54 * u64::from(pixel[0]) + 183 * u64::from(pixel[1]) + 19 * u64::from(pixel[2]))
+            * alpha;
+        coverage += alpha;
+    }
+    (light / (coverage.max(1) * 256)) as u8
 }
 
 pub(super) fn render_artwork(bytes: &[u8]) -> Option<Arc<RenderImage>> {
@@ -730,6 +768,33 @@ fn message(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transparent_logos_get_contrast_only_on_the_theme_that_needs_it() {
+        use super::render_notification_icon_pixels;
+        use crate::appearance::Background;
+        let light = Background::Light.into();
+        let dark = Background::Black.into();
+        let mut pixels = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 0]));
+        pixels.put_pixel(16, 16, Rgba([255, 255, 255, 255]));
+        pixels.put_pixel(17, 16, Rgba([255, 255, 255, 64]));
+        let white = render_notification_icon_pixels(&pixels).unwrap();
+        assert_eq!(white.backdrop(light), Some(0x343642));
+        assert_eq!(white.backdrop(dark), None);
+        pixels.put_pixel(16, 16, Rgba([0, 0, 0, 255]));
+        pixels.put_pixel(17, 16, Rgba([0, 0, 0, 64]));
+        let black = render_notification_icon_pixels(&pixels).unwrap();
+        assert_eq!(black.backdrop(light), None);
+        assert_eq!(black.backdrop(dark), Some(0xe5e6ed));
+        let blue = render_notification_icon_pixels(&RgbaImage::from_pixel(
+            18,
+            18,
+            Rgba([0, 150, 240, 255]),
+        ))
+        .unwrap();
+        assert_eq!(blue.backdrop(light), None);
+        assert_eq!(blue.backdrop(dark), None);
+    }
+
     use super::{
         CLEAR_FADE_DURATION, ICON_SIZE, Notifications, ROW_FADE_DURATION, ROW_HEIGHT, ROW_STRIDE,
         SCROLL_DURATION, ScrollAnimation, fade_in_progress, resize_icon, row_opacity,
