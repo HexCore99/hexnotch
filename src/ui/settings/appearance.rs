@@ -162,16 +162,7 @@ const LINE: u32 = 0x36363b;
 const CLOSED: [usize; 3] = [0, 1, 4];
 const OPEN: [usize; 3] = [2, 3, 5];
 
-fn heading(label: &'static str) -> Div {
-    div()
-        .text_size(px(16.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label)
-}
-
-fn rule() -> Div {
-    div().h(px(1.)).flex_none().bg(rgb(LINE))
-}
+use super::section_title as heading;
 
 fn reset(settings: &mut AppearanceSettings, rows: [usize; 3]) {
     let defaults = values(Layout::default(), 0);
@@ -186,73 +177,82 @@ fn reset(settings: &mut AppearanceSettings, rows: [usize; 3]) {
 }
 
 impl AppearancePage {
-    fn themes(theme: Background, cx: &Context<Self>) -> Div {
+    fn themes(theme: Background, narrow: bool, cx: &Context<Self>) -> Div {
+        let columns = if narrow { 5 } else { Background::THEMES.len() };
         div()
             .flex()
-            .flex_none()
-            .gap(px(10.))
-            .children(Background::THEMES.map(|(bg, label)| {
-                let active = bg == theme;
+            .flex_col()
+            .gap(px(8.))
+            .children(Background::THEMES.chunks(columns).map(|row| {
                 div()
-                    .id(label)
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .child(
+                    .flex_none()
+                    .gap(px(10.))
+                    .children(row.iter().copied().map(|(bg, label)| {
+                        let active = bg == theme;
                         div()
-                            .w_full()
-                            .h(px(44.))
-                            .rounded_lg()
+                            .id(label)
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
-                            .items_center()
-                            .border_2()
-                            .border_color(if active {
-                                rgb(ACCENT)
-                            } else {
-                                rgba(0xffffff20)
-                            })
-                            .bg(rgb(if bg == Background::Glass {
-                                0x364044
-                            } else {
-                                bg.color()
-                            }))
-                            .hover(|d| d.border_color(rgb(if active { ACCENT } else { 0x8a8a92 })))
+                            .gap(px(5.))
+                            .cursor_pointer()
                             .child(
                                 div()
-                                    .w(px(24.))
-                                    .h(px(6.))
-                                    .rounded_b(px(4.))
-                                    .bg(rgb(bg.ink())),
+                                    .w_full()
+                                    .h(px(44.))
+                                    .rounded_lg()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .border_2()
+                                    .border_color(if active {
+                                        rgb(ACCENT)
+                                    } else {
+                                        rgba(0xffffff20)
+                                    })
+                                    .bg(rgb(if bg == Background::Glass {
+                                        0x364044
+                                    } else {
+                                        bg.color()
+                                    }))
+                                    .hover(|d| {
+                                        d.border_color(rgb(if active { ACCENT } else { 0x8a8a92 }))
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(24.))
+                                            .h(px(6.))
+                                            .rounded_b(px(4.))
+                                            .bg(rgb(bg.ink())),
+                                    )
+                                    .when(active, |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(20.))
+                                                .line_height(px(28.))
+                                                .text_color(rgb(if bg == Background::Light {
+                                                    0x006a76
+                                                } else {
+                                                    ACCENT
+                                                }))
+                                                .child("✓"),
+                                        )
+                                    }),
                             )
-                            .when(active, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(20.))
-                                        .line_height(px(28.))
-                                        .text_color(rgb(if bg == Background::Light {
-                                            0x006a76
-                                        } else {
-                                            ACCENT
-                                        }))
-                                        .child("✓"),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_center()
-                            .text_size(px(11.))
-                            .text_color(rgb(if active { ACCENT } else { MUTED }))
-                            .child(label),
-                    )
-                    .on_press(
-                        cx.listener(move |this, _, _, cx| this.apply(|s| s.background = bg, cx)),
-                    )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_center()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(if active { ACCENT } else { MUTED }))
+                                    .child(label),
+                            )
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                this.apply(|s| s.background = bg, cx)
+                            }))
+                    }))
             }))
     }
 
@@ -442,7 +442,7 @@ impl AppearancePage {
             .flex()
             .flex_none()
             .flex_col()
-            .gap(px(3.))
+            .gap(px(1.))
             .child(
                 div()
                     .flex()
@@ -481,7 +481,10 @@ impl AppearancePage {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(6.))
+            .p(px(12.))
+            .rounded_xl()
+            .bg(rgb(0x28282a))
             .child(
                 div()
                     .flex()
@@ -491,6 +494,7 @@ impl AppearancePage {
                     .child(
                         div()
                             .id(title)
+                            .tooltip(super::tip("Restore the default dimensions for this shape."))
                             .size(px(26.))
                             .flex()
                             .items_center()
@@ -511,7 +515,7 @@ impl AppearancePage {
 }
 
 impl Render for AppearancePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.appearance.read(cx);
         let theme = s.background;
         let mut layout = s.layout;
@@ -520,70 +524,64 @@ impl Render for AppearancePage {
             assign(&mut layout, &mut gap, d.row, d.value);
         }
         let v = values(layout, gap);
-        div()
-            .id("appearance-page")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+        super::page_stack()
             .child(Self::track_drag(cx))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(15.))
-                    .pb(px(20.))
-                    .child(
+                    .h(px(90.))
+                    .flex_none()
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .bg(linear_gradient(
+                        125.,
+                        linear_color_stop(rgb(0x46465e), 0.),
+                        linear_color_stop(rgb(0x304951), 1.),
+                    ))
+                    .children([(false, "Closed"), (true, "Open")].map(|(open, label)| {
                         div()
+                            .flex_1()
+                            .relative()
                             .flex()
-                            .h(px(106.))
-                            .flex_none()
-                            .rounded_lg()
-                            .overflow_hidden()
-                            .bg(linear_gradient(
-                                125.,
-                                linear_color_stop(rgb(0x46465e), 0.),
-                                linear_color_stop(rgb(0x304951), 1.),
-                            ))
-                            .children([(false, "Closed"), (true, "Open")].map(|(open, label)| {
+                            .justify_center()
+                            .child(preview(layout, gap, theme, open, s.ambient))
+                            .child(
                                 div()
-                                    .flex_1()
-                                    .relative()
-                                    .flex()
-                                    .justify_center()
-                                    .child(preview(layout, gap, theme, open, s.ambient))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .bottom(px(6.))
-                                            .text_size(px(11.))
-                                            .text_color(rgb(0xe1e2ec))
-                                            .child(label),
-                                    )
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .child(heading("Theme"))
-                            .child(Self::themes(theme, cx)),
-                    )
-                    .child(Self::indicators(theme, s.ambient, self.preview, cx))
-                    .child(Self::shape(layout.floating, cx))
-                    .child(rule())
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(18.))
-                            .child(Self::column("Closed notch", CLOSED, &v, cx))
-                            .child(div().w(px(1.)).bg(rgb(LINE)))
-                            .child(Self::column("Open notch", OPEN, &v, cx)),
-                    )
-                    .when(layout.floating, |d| {
-                        d.child(rule()).child(Self::control(6, gap, cx))
-                    })
-                    .when(self.save_failed, |d| d.child(save_error())),
+                                    .absolute()
+                                    .bottom(px(6.))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(0xe1e2ec))
+                                    .child(label),
+                            )
+                    })),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(heading("Theme"))
+                    .child(Self::themes(
+                        theme,
+                        window.viewport_size().width < px(840.),
+                        cx,
+                    )),
+            )
+            .child(Self::indicators(theme, s.ambient, self.preview, cx))
+            .child(Self::shape(layout.floating, cx))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .child(Self::column("Closed notch", CLOSED, &v, cx))
+                    .child(Self::column("Open notch", OPEN, &v, cx)),
+            )
+            .when(layout.floating, |d| {
+                d.child(super::setting_group(
+                    "Position",
+                    [div().p(px(12.)).child(Self::control(6, gap, cx))],
+                ))
+            })
+            .when(self.save_failed, |d| d.child(save_error()))
     }
 }

@@ -24,7 +24,7 @@ impl SliderPage for AnimationPage {
     const ROWS: &'static [(&'static str, u32, u32)] = &[
         ("Open after hovering", 0, 1000),
         ("Close after leaving", 0, 2000),
-        ("Popup time", 250, 8000),
+        ("Popup duration", 250, 8000),
     ];
     const STEP: u32 = 25;
     const UNIT: &'static str = "ms";
@@ -54,13 +54,10 @@ impl Render for AnimationPage {
         if let Some(d) = self.drag {
             values[d.row] = d.value;
         }
-        div()
+        super::page_stack()
             .child(Self::track_drag(cx))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
             .child(setting_group(
-                "Behaviour",
+                "Delays and duration",
                 values
                     .into_iter()
                     .enumerate()

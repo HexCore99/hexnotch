@@ -1,4 +1,4 @@
-use super::{MUTED_TEXT, save_error, setting_group, setting_row, setting_switch, update_settings};
+use super::{save_error, setting_group, setting_row, setting_switch, update_settings};
 use crate::appearance::{AppearanceSettings, Popups};
 use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
@@ -21,20 +21,8 @@ impl Render for PopupsPage {
         let mut current = self.settings.read(cx).popups;
         let mut row = |label: &'static str, field: fn(&mut Popups) -> &mut bool| {
             let enabled = *field(&mut current);
-            let title = div()
-                .flex()
-                .flex_col()
-                .child(label)
-                .when(label == "Notifications", |d| {
-                    d.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED_TEXT))
-                            .child("Show new notifications in the notch"),
-                    )
-                });
             setting_row(
-                title,
+                label,
                 setting_switch(label, enabled).on_press(cx.listener(move |this, _, _, cx| {
                     this.save_failed = update_settings(
                         &this.settings,
@@ -48,12 +36,8 @@ impl Render for PopupsPage {
                     cx.notify();
                 })),
             )
-            .h(px(54.))
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
+        super::page_stack()
             .child(setting_group(
                 "Show popups for",
                 [
@@ -62,7 +46,7 @@ impl Render for PopupsPage {
                     row("Caps Lock", |p| &mut p.caps_lock),
                     row("Brightness", |p| &mut p.brightness),
                     row("Bluetooth devices", |p| &mut p.bluetooth),
-                    row("Notifications", |p| &mut p.notifications),
+                    row("Windows notifications", |p| &mut p.notifications),
                 ],
             ))
             .when(self.save_failed, |d| d.child(save_error()))

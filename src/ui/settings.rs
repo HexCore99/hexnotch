@@ -56,17 +56,37 @@ impl Page {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
-            Self::Animation => "Animation",
+            Self::Animation => "Timing",
             Self::Popups => "Popups",
             Self::Pages => "Pages",
             Self::Display => "Display",
-            Self::Notifications => "Notifications",
+            Self::Notifications => "Sounds",
             Self::Clipboard => "Clipboard",
             Self::PrayerTimes => "Prayer Times",
             Self::Pomodoro => "Pomodoro",
             Self::Shortcuts => "Shortcuts",
             Self::Search => "Search",
-            Self::Update => "Update",
+            Self::Update => "Updates",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::General => "Set startup, idle behavior and music playback preferences.",
+            Self::Appearance => "Preview the notch and adjust its theme, shape and size.",
+            Self::Pages => "Drag a page to reorder it. Use its switch to show or hide it.",
+            Self::Display => "Choose a monitor or let the notch follow your pointer.",
+            Self::Animation => "Set how long the notch waits to open, close or dismiss a popup.",
+            Self::Popups => "Choose which events briefly appear in the notch.",
+            Self::Notifications => "Preview each alert or choose a custom WAV file.",
+            Self::Clipboard => "Choose how many items to keep and whether to save them on this PC.",
+            Self::Search => "Search includes subfolders. Installed apps are always searchable.",
+            Self::PrayerTimes => "Choose your city and when to receive prayer reminders.",
+            Self::Pomodoro => "Name your focus sessions and customize break reminders.",
+            Self::Shortcuts => {
+                "Select a shortcut and press a key combination. Press Esc to cancel."
+            }
+            Self::Update => "Check for new versions of WiNotch.",
         }
     }
 }
@@ -110,7 +130,7 @@ impl SettingsView {
             WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, dimensions, cx)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Winoch".into()),
+                    title: Some("WiNotch".into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),
@@ -152,7 +172,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn sidebar_item(&self, page: Page, cx: &Context<Self>) -> Stateful<Div> {
+    fn sidebar_item(&self, page: Page, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
         let selected = self.page == page;
         let (icon, badge_color) = match page {
             Page::General => (
@@ -200,10 +220,13 @@ impl SettingsView {
             .items_center()
             .gap(px(8.0))
             .px(px(10.0))
-            .py(px(7.0))
+            .h(px(if compact { 29. } else { 34. }))
+            .flex_none()
             .rounded_md()
             .cursor_pointer()
-            .when(selected, |item| item.bg(rgb(0x2a2a2c)))
+            .when(selected, |item| {
+                item.bg(rgb(0x323238)).font_weight(FontWeight::MEDIUM)
+            })
             .when(!selected, |item| {
                 item.hover(|style| style.bg(rgb(0x1e1e20)))
             })
@@ -225,7 +248,8 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().height < px(644.);
         let content = match self.page {
             Page::General => self.general_page.clone().into_any_element(),
             Page::Appearance => self.appearance_page.clone().into_any_element(),
@@ -261,7 +285,8 @@ impl Render for SettingsView {
                     .bg(rgb(0x151517))
                     .child(
                         div()
-                            .h(px(61.0))
+                            .h(px(60.0))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .px(px(12.0))
@@ -270,19 +295,51 @@ impl Render for SettingsView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Settings"),
                     )
-                    .child(self.sidebar_item(Page::General, cx))
-                    .child(self.sidebar_item(Page::Appearance, cx))
-                    .child(self.sidebar_item(Page::Animation, cx))
-                    .child(self.sidebar_item(Page::Popups, cx))
-                    .child(self.sidebar_item(Page::Display, cx))
-                    .child(self.sidebar_item(Page::Pages, cx))
-                    .child(self.sidebar_item(Page::Notifications, cx))
-                    .child(self.sidebar_item(Page::Clipboard, cx))
-                    .child(self.sidebar_item(Page::PrayerTimes, cx))
-                    .child(self.sidebar_item(Page::Pomodoro, cx))
-                    .child(self.sidebar_item(Page::Search, cx))
-                    .child(self.sidebar_item(Page::Shortcuts, cx))
-                    .child(self.sidebar_item(Page::Update, cx)),
+                    .child(
+                        div()
+                            .id("settings-navigation")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(
+                                [
+                                    ("App", &[Page::General, Page::Shortcuts, Page::Update][..]),
+                                    (
+                                        "Notch",
+                                        &[
+                                            Page::Appearance,
+                                            Page::Pages,
+                                            Page::Display,
+                                            Page::Animation,
+                                            Page::Popups,
+                                        ][..],
+                                    ),
+                                    (
+                                        "Features",
+                                        &[
+                                            Page::Clipboard,
+                                            Page::Search,
+                                            Page::Pomodoro,
+                                            Page::PrayerTimes,
+                                            Page::Notifications,
+                                        ][..],
+                                    ),
+                                ]
+                                .map(|(label, pages)| {
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(if compact { 1. } else { 2. }))
+                                        .pb(px(if compact { 6. } else { 12. }))
+                                        .child(section_title(label).pl(px(10.)).pb(px(3.)))
+                                        .children(
+                                            pages
+                                                .iter()
+                                                .map(|&page| self.sidebar_item(page, compact, cx)),
+                                        )
+                                }),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -295,6 +352,7 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .h(px(60.0))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .child(
@@ -311,6 +369,7 @@ impl Render for SettingsView {
                             .child(
                                 div()
                                     .id("close-settings")
+                                    .tooltip(tip("Close settings"))
                                     .size(px(32.0))
                                     .flex()
                                     .items_center()
@@ -326,7 +385,23 @@ impl Render for SettingsView {
                                     .on_press(|_, window, _| window.remove_window()),
                             ),
                     )
-                    .child(content),
+                    .child(
+                        div()
+                            .mt(px(-10.))
+                            .pb(px(10.))
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED_TEXT))
+                            .child(self.page.description()),
+                    )
+                    .child(
+                        div()
+                            .id(("settings-content", self.page as usize))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(div().pb(px(20.)).child(content)),
+                    ),
             )
     }
 }
@@ -354,18 +429,64 @@ pub(super) fn update_settings(
     })
 }
 
+fn section_title(title: &'static str) -> Div {
+    div()
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(0xc1c1c8))
+        .child(title)
+}
+
+fn page_stack() -> Div {
+    div().flex().flex_col().gap(px(16.))
+}
+
+fn action(label: &'static str, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(label)
+        .flex_none()
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .text_size(px(12.))
+        .bg(rgb(CONTROL_BACKGROUND))
+        .child(label)
+        .when(!enabled, |d| d.opacity(0.45))
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|style| style.bg(rgb(CONTROL_HOVER)))
+        })
+}
+
+struct Tip(SharedString);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(260.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded_md()
+            .shadow_md()
+            .bg(rgb(0x414147))
+            .text_size(px(12.))
+            .text_color(rgb(0xffffff))
+            .child(self.0.clone())
+    }
+}
+
+fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |_, cx| cx.new(|_| Tip(text.into())).into()
+}
+
 fn setting_group(title: &'static str, rows: impl IntoIterator<Item = Div>) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .px(px(6.0))
-                .text_size(px(11.0))
-                .text_color(rgb(MUTED_TEXT))
-                .child(title),
-        )
+        .gap(px(7.0))
+        .child(section_title(title))
         .child(
             div()
                 .flex()
@@ -383,7 +504,8 @@ fn setting_group(title: &'static str, rows: impl IntoIterator<Item = Div>) -> Di
 
 fn setting_row(label: impl IntoElement, control: impl IntoElement) -> Div {
     div()
-        .h(px(44.0))
+        .min_h(px(46.0))
+        .gap(px(10.))
         .px(px(12.0))
         .flex()
         .items_center()
@@ -395,6 +517,7 @@ fn setting_row(label: impl IntoElement, control: impl IntoElement) -> Div {
 fn setting_switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
+        .flex_none()
         .w(px(34.0))
         .h(px(20.0))
         .px(px(3.0))

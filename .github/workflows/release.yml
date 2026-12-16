@@ -66,5 +66,5 @@ jobs:
           RELEASE_ASSET: ${{ steps.build.outputs.asset }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          gh release create $tag target/Winoch-Setup-x64.exe $env:RELEASE_ASSET --verify-tag --title "wi-notch $tag" --generate-notes --notes "Download **Winoch-Setup-x64.exe** to install. The versioned executable is portable. Quit any previous copies from the tray first."
+          gh release create $tag target/WiNotch-Setup-x64.exe $env:RELEASE_ASSET --verify-tag --title "WiNotch $tag" --generate-notes --notes "Download **WiNotch-Setup-x64.exe** to install. The versioned executable is portable. Quit any previous copies from the tray first."
           exit $LASTEXITCODE

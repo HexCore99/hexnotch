@@ -67,7 +67,7 @@ pub(super) trait SliderPage: Sized + 'static {
     fn slider(row: usize, value: u32, enabled: bool, accent: u32, cx: &Context<Self>) -> Div {
         let (name, _, _) = Self::ROWS[row];
         row_box()
-            .h(px(if Self::UNIT == "px" { 31. } else { 48. }))
+            .h(px(46.))
             .opacity(if enabled { 1. } else { 0.48 })
             .child(div().flex_1().child(name))
             .child(
@@ -147,11 +147,5 @@ pub(super) trait SliderPage: Sized + 'static {
 }
 
 pub(super) fn row_box() -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .px(px(12.))
-        .rounded_lg()
-        .bg(rgb(0x2a2a2e))
+    div().flex_none().flex().items_center().px(px(12.))
 }

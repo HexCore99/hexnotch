@@ -165,28 +165,36 @@ impl Render for GeneralPage {
         let always = settings.always_minimal;
         let sync_visualizer = settings.sync_visualizer;
         let seconds = settings.idle_collapse_seconds();
-        let auto_switch =
-            setting_switch("auto-minimal", auto).on_press(cx.listener(|page, _, _, cx| {
+        let auto_switch = setting_switch("auto-minimal", auto)
+            .tooltip(super::tip(
+                "Shrink the notch to a thin strip after the idle delay.",
+            ))
+            .on_press(cx.listener(|page, _, _, cx| {
                 page.update_settings(
                     |settings| settings.auto_minimal = !settings.auto_minimal,
                     cx,
                 );
             }));
-        let always_switch =
-            setting_switch("always-minimal", always).on_press(cx.listener(|page, _, _, cx| {
+        let always_switch = setting_switch("always-minimal", always)
+            .tooltip(super::tip(
+                "Keep the notch as a strip until you hover over it.",
+            ))
+            .on_press(cx.listener(|page, _, _, cx| {
                 page.update_settings(
                     |settings| settings.always_minimal = !settings.always_minimal,
                     cx,
                 );
             }));
-        let sync_switch = setting_switch("sync-visualizer", sync_visualizer).on_press(cx.listener(
-            |page, _, _, cx| {
+        let sync_switch = setting_switch("sync-visualizer", sync_visualizer)
+            .tooltip(super::tip(
+                "Match the music visualizer to the audio playing on this PC.",
+            ))
+            .on_press(cx.listener(|page, _, _, cx| {
                 page.update_settings(
                     |settings| settings.sync_visualizer = !settings.sync_visualizer,
                     cx,
                 );
-            },
-        ));
+            }));
         let delay = div()
             .flex()
             .items_center()
@@ -220,17 +228,13 @@ impl Render for GeneralPage {
                 )
             });
 
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .pb(px(12.0))
+        super::page_stack()
             .child(self.startup_group(cx))
             .child(setting_group(
                 "Notch",
                 [
-                    setting_row("Auto minimal notch", auto_switch),
-                    setting_row("Idle collapse delay", delay),
+                    setting_row("Minimize when idle", auto_switch),
+                    setting_row("Idle delay", delay),
                     setting_row(always_label, always_switch),
                 ],
             ))
@@ -238,12 +242,6 @@ impl Render for GeneralPage {
                 "Playback",
                 [setting_row("Sync visualizer", sync_switch)],
             ))
-            .when(self.save_failed, |page| page.child(save_error()));
-        div()
-            .id("general-settings")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .child(content)
+            .when(self.save_failed, |page| page.child(save_error()))
     }
 }

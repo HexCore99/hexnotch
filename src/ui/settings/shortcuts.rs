@@ -154,7 +154,8 @@ impl SettingsView {
                             .rounded_md()
                             .text_size(px(16.))
                             .when(binding.is_some(), |d| {
-                                d.cursor_pointer()
+                                d.tooltip(super::tip("Clear this shortcut."))
+                                    .cursor_pointer()
                                     .hover(|d| d.bg(rgb(CONTROL_HOVER)))
                                     .child("×")
                                     .on_press(cx.listener(move |v, _, _, cx| {
@@ -165,10 +166,9 @@ impl SettingsView {
             )
         });
         div().id("shortcuts").track_focus(&s.focus).on_key_down(cx.listener(Self::capture_key))
-            .flex().flex_col().gap(px(10.))
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("Shortcuts work across Windows. Next and Previous switch pages on every press. Choose an action and press a combination. Esc cancels and × clears it."))
-            .child(setting_group("Keyboard shortcuts",rows))
-            .when(s.manager.pending(bindings), |d| d.child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Windows couldn’t assign a shortcut. Release it in the other app and wi-notch will retry automatically.")))
+            .flex().flex_col().gap(px(16.))
+            .child(setting_group("System-wide shortcuts",rows))
+            .when(s.manager.pending(bindings), |d| d.child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Windows couldn’t assign a shortcut. Release it in the other app and WiNotch will retry automatically.")))
             .when_some(s.error,|d,msg|d.child(div().text_color(rgb(0xffafa6)).text_size(px(12.)).child(msg)))
     }
 }

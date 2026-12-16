@@ -1,7 +1,7 @@
 use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 
-use super::{CONTROL_BACKGROUND, CONTROL_HOVER, MUTED_TEXT, setting_group, setting_row};
+use super::{MUTED_TEXT, setting_group, setting_row};
 use crate::{
     ui::updates::{Status, Updates},
     update::{CURRENT_VERSION, RELEASES_URL},
@@ -49,10 +49,7 @@ impl Render for UpdatePage {
         } else {
             None
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
+        super::page_stack()
             .child(setting_group(
                 "Software update",
                 [
@@ -89,18 +86,5 @@ fn action_button(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    div()
-        .id(label)
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded_md()
-        .bg(rgb(CONTROL_BACKGROUND))
-        .child(label)
-        .when(!enabled, |button| button.opacity(0.45))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                .on_press(on_click)
-        })
+    super::action(label, enabled).when(enabled, |button| button.on_press(on_click))
 }

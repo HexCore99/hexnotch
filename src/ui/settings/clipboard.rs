@@ -54,11 +54,8 @@ impl Render for ClipboardPage {
                 cx.notify();
             }),
         );
-        div()
+        super::page_stack()
             .child(Self::track_drag(cx))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
             .child(setting_group(
                 "History",
                 [

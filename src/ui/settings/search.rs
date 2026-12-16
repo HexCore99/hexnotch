@@ -1,6 +1,6 @@
 use super::{
-    AppearanceSettings, CONTROL_BACKGROUND, CONTROL_HOVER, MUTED_TEXT, save_error, setting_group,
-    setting_row, setting_switch, update_settings,
+    AppearanceSettings, MUTED_TEXT, save_error, setting_group, setting_row, setting_switch,
+    update_settings,
 };
 use crate::appearance::NotchPage;
 use crate::ui::{button::PressFeedback, notch::Notch};
@@ -96,7 +96,7 @@ impl SearchPage {
             .when(self.restarting, |controls| controls.child("Restarting…"))
             .when(enabled != elevated && !self.restarting, |controls| {
                 controls.child(
-                    button("Restart now")
+                    super::action("Restart now", true)
                         .on_press(cx.listener(move |page, _, _, cx| page.restart(enabled, cx))),
                 )
             })
@@ -186,29 +186,20 @@ impl SearchPage {
     }
 }
 
-fn button(label: &'static str) -> Stateful<Div> {
-    div()
-        .id(label)
-        .px(px(10.))
-        .py(px(5.))
-        .rounded_md()
-        .cursor_pointer()
-        .text_size(px(12.))
-        .bg(rgb(CONTROL_BACKGROUND))
-        .hover(|d| d.bg(rgb(CONTROL_HOVER)))
-        .child(label)
-}
-
 impl Render for SearchPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let roots = &self.settings.read(cx).search_locations;
         let enabled = self.settings.read(cx).page_visible(NotchPage::Search);
         let rescan = if self.scan.is_some() {
-            button("Re-scanning…").cursor_default()
+            super::action("Re-scanning…", false)
         } else if roots.is_empty() || !enabled {
-            button("Re-scan").cursor_default().opacity(0.45)
+            super::action("Re-scan", false)
         } else {
-            button("Re-scan").on_press(cx.listener(|page, _, _, cx| page.rescan(cx)))
+            super::action("Re-scan", true)
+                .tooltip(super::tip(
+                    "Rebuild the search index for all selected locations.",
+                ))
+                .on_press(cx.listener(|page, _, _, cx| page.rescan(cx)))
         };
         let drives = drives();
         let locations = roots
@@ -216,20 +207,29 @@ impl Render for SearchPage {
             .filter(|path| !drives.contains(path))
             .cloned()
             .collect::<Vec<_>>();
+        let has_folders = !locations.is_empty();
         let rows = locations.into_iter().enumerate().map(|(i, path)| {
             let label = path.display().to_string();
-            div()
-                .id(("search-root", i))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .p(px(10.))
-                .rounded_md()
-                .bg(rgb(0x28282a))
-                .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).child(label))
-                .child(button("Remove").on_press(
-                    cx.listener(move |p, _, _, cx| p.change(|v| v.retain(|r| r != &path), cx)),
-                ))
+            div().child(
+                div()
+                    .id(("search-root", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_h(px(46.))
+                    .px(px(12.))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                    .tooltip(move |_, cx| cx.new(|_| super::Tip(label.clone().into())).into())
+                    .child(
+                        super::action("Remove", true)
+                            .tooltip(super::tip(
+                                "Stop searching this folder. Your files stay on disk.",
+                            ))
+                            .on_press(cx.listener(move |p, _, _, cx| {
+                                p.change(|v| v.retain(|r| r != &path), cx)
+                            })),
+                    ),
+            )
         });
         let drives = drives.into_iter().enumerate().map(|(i, drive)| {
             let checked = roots.contains(&drive);
@@ -251,22 +251,19 @@ impl Render for SearchPage {
                 ),
             )
         });
-        div().id("search-settings").flex_1().min_h_0().overflow_y_scroll().child(
-            div().pb(px(16.)).flex().flex_col().gap(px(12.))
-                .child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Choose folders or entire drives. Search includes files and subfolders inside them. Installed apps are always searchable."))
-                .child(div().flex().gap(px(6.)).items_center()
-                    .child(button("Add folders").on_press(cx.listener(|p,_,_,cx|p.pick(cx))))
-                    .child(rescan)
-                    .child(div().flex_1())
-                    .child(button("Restore defaults").on_press(cx.listener(|p,_,_,cx|p.change(|v|*v=defaults(),cx)))))
-                .when_some(self.status, |d, text| d.child(div().text_size(px(12.)).child(text)))
-                .when(!enabled, |d| d.child("Enable the Search page to re-scan locations."))
-                .child(self.administrator_setting(cx))
-                .when(self.save_failed,|d|d.child(save_error()))
-                .when(self.picker_failed,|d|d.child("Couldn’t open the picker."))
-                .when(roots.is_empty(),|d|d.child("Only apps are searchable."))
-                .child(setting_group("Whole drives",drives))
-                .child(div().text_color(rgb(MUTED_TEXT)).text_size(px(11.)).child("Folders"))
-                .children(rows))
+        super::page_stack()
+            .child(setting_group("Search locations", [
+                setting_row("Folders", super::action("Add folders…", true).on_press(cx.listener(|p,_,_,cx|p.pick(cx)))),
+                setting_row("Search index", div().flex().gap(px(6.)).child(rescan)
+                  .child(super::action("Restore defaults", true).tooltip(super::tip("Reset the list of folders and drives to the original selection.")).on_press(cx.listener(|p,_,_,cx|p.change(|v|*v=defaults(),cx))))),
+            ]))
+            .when_some(self.status, |d, text| d.child(div().text_size(px(12.)).child(text)))
+            .when(!enabled, |d| d.child("Enable Search in Pages to re-scan locations."))
+            .when(self.save_failed,|d|d.child(save_error()))
+            .when(self.picker_failed,|d|d.child("Couldn’t open the picker."))
+            .when(roots.is_empty(),|d|d.child("Only apps are searchable."))
+            .when(has_folders,|d|d.child(setting_group("Included folders", rows)))
+            .child(setting_group("Whole drives",drives))
+            .child(self.administrator_setting(cx))
     }
 }

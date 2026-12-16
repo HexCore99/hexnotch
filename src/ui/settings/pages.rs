@@ -11,9 +11,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::{collections::BTreeMap, time::Instant};
-const ROW: f32 = 43.;
+const ROW: f32 = 46.;
 const GAP: f32 = 10.;
-const PAD: f32 = 10.;
+const PAD: f32 = 12.;
 const VALUE_WIDTH: f32 = 48.;
 const SWITCH_WIDTH: f32 = 34.;
 const ACCENT: u32 = 0xb49be2;
@@ -228,13 +228,13 @@ impl Pages {
             .id(page.label())
             .absolute()
             .w_full()
-            .h(px(ROW - 2.))
+            .h(px(ROW))
             .flex()
             .items_center()
             .px(px(PAD))
             .gap(px(GAP))
-            .rounded(px(4.))
-            .bg(rgb(if lifted { 0x494452 } else { 0x2b2b2e }))
+            .when(i > 0, |d| d.border_t_1().border_color(rgb(0x303032)))
+            .bg(rgb(if lifted { 0x494452 } else { 0x28282a }))
             .hover(|d| d.bg(rgb(0x36363a)))
             .when(lifted, |d| d.shadow_lg())
             .child(handle)
@@ -247,12 +247,18 @@ impl Pages {
                     .text_color(rgb(0xcacacf))
                     .child(format!("{value} px")),
             )
-            .child(setting_switch("visible", visible).on_press(cx.listener(
-                move |this, _, _, cx| {
-                    this.positions.clear();
-                    this.change(|s| s.toggle_page_visibility(page), cx);
-                },
-            )))
+            .child(
+                setting_switch("visible", visible)
+                    .tooltip(super::tip(if visible {
+                        "Hide this page."
+                    } else {
+                        "Show this page in the notch."
+                    }))
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        this.positions.clear();
+                        this.change(|s| s.toggle_page_visibility(page), cx);
+                    })),
+            )
     }
     fn group(
         &mut self,
@@ -273,6 +279,7 @@ impl Pages {
         }
         let mut y = 0.;
         let mut rows = Vec::new();
+        let count = pages.len();
         for (i, page) in pages.into_iter().enumerate() {
             let lifted = floating.is_some_and(|(p, _)| p == page);
             let pos = self.positions.entry(page).or_insert(y);
@@ -285,7 +292,13 @@ impl Pages {
                 *pos = y;
             }
             let top = *pos;
-            rows.push((lifted, self.row(page, i, visible, lifted, cx).top(px(top))));
+            rows.push((
+                lifted,
+                self.row(page, i, visible, lifted, cx)
+                    .top(px(top))
+                    .when(i == 0, |row| row.rounded_t_xl())
+                    .when(i + 1 == count, |row| row.rounded_b_xl()),
+            ));
             y += ROW;
         }
         rows.sort_by_key(|(lifted, _)| *lifted);
@@ -302,9 +315,8 @@ impl Pages {
                     .text_size(px(12.))
                     .text_color(rgb(MUTED_TEXT))
                     .child(
-                        div()
-                            .flex_1()
-                            .child(if visible { "In your notch" } else { "Hidden" }),
+                        super::section_title(if visible { "In your notch" } else { "Hidden" })
+                            .flex_1(),
                     )
                     .child(
                         div()
@@ -316,6 +328,7 @@ impl Pages {
                 div()
                     .relative()
                     .h(px(y))
+                    .rounded_xl()
                     .overflow_hidden()
                     .children(rows.into_iter().map(|(_, row)| row)),
             )
@@ -330,45 +343,35 @@ impl Render for Pages {
             .partition(|p| settings.page_visible(*p));
         let blend = 1. - (-self.last_frame.elapsed().as_secs_f32() * 20.).exp();
         self.last_frame = Instant::now();
-        div()
-            .id("pages-list")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+        super::page_stack()
             .child(Self::track_drag(cx))
             .child(Self::track_move(cx))
+            .when(!shown.is_empty(), |d| {
+                d.child(self.group(shown, true, blend, window, cx))
+            })
+            .when(!hidden.is_empty(), |d| {
+                d.child(self.group(hidden, false, blend, window, cx))
+            })
             .child(
                 div()
+                    .id("reset-heights")
                     .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .when(!shown.is_empty(), |d| {
-                        d.child(self.group(shown, true, blend, window, cx))
-                    })
-                    .when(!hidden.is_empty(), |d| {
-                        d.child(self.group(hidden, false, blend, window, cx))
-                    })
-                    .child(
-                        div()
-                            .id("reset-heights")
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(px(32.))
-                            .px(px(6.))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED_TEXT))
-                            .hover(|d| d.bg(rgb(0x303034)).text_color(rgb(0xffffff)))
-                            .child("Reset all heights to default")
-                            .child(div().text_size(px(18.)).text_color(rgb(ACCENT)).child("↺"))
-                            .on_press(cx.listener(|this, _, _, cx| {
-                                this.change(|s| s.page_heights.clear(), cx)
-                            })),
-                    )
-                    .when(self.save_failed, |d| d.child(save_error())),
+                    .items_center()
+                    .justify_between()
+                    .h(px(32.))
+                    .px(px(6.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED_TEXT))
+                    .hover(|d| d.bg(rgb(0x303034)).text_color(rgb(0xffffff)))
+                    .child("Reset all heights to default")
+                    .child(div().text_size(px(18.)).text_color(rgb(ACCENT)).child("↺"))
+                    .on_press(
+                        cx.listener(|this, _, _, cx| this.change(|s| s.page_heights.clear(), cx)),
+                    ),
             )
+            .when(self.save_failed, |d| d.child(save_error()))
     }
 }
 

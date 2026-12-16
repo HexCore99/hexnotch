@@ -30,19 +30,21 @@ impl DisplayPage {
     ) -> Div {
         let label = match (monitor, selection) {
             (None, _) => "No display available".into(),
-            (Some(_), None) => "Follow Windows primary".into(),
-            (Some(_), Some(FOLLOW_MOUSE)) => "Follow Mouse".into(),
+            (Some(_), None) => "Primary display".into(),
+            (Some(_), Some(FOLLOW_MOUSE)) => "Follow pointer".into(),
             (Some(monitor), _) => monitor.label(),
         };
         setting_row(
             "Monitor",
             div()
                 .id("monitor-picker")
+                .tooltip(super::tip("Choose where the notch appears."))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
                 .px(px(9.0))
-                .py(px(5.0))
+                .h(px(28.))
+                .text_size(px(12.))
                 .rounded_md()
                 .bg(rgb(CONTROL_BACKGROUND))
                 .child(label)
@@ -109,13 +111,13 @@ impl Render for DisplayPage {
                     .max_h(px(165.0))
                     .overflow_y_scroll()
                     .child(Self::monitor_option(
-                        "Follow Windows primary",
+                        "Primary display",
                         None,
                         selection.is_none(),
                         cx,
                     ))
                     .child(Self::monitor_option(
-                        "Follow Mouse",
+                        "Follow pointer",
                         Some(FOLLOW_MOUSE),
                         follows_mouse,
                         cx,
@@ -131,12 +133,9 @@ impl Render for DisplayPage {
             )
         });
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
+        super::page_stack()
             .child(setting_group(
-                "Display selection",
+                "Placement",
                 std::iter::once(monitor_picker).chain(monitor_options),
             ))
             .when(self.save_failed, |page| page.child(save_error()))

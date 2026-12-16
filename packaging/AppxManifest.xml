@@ -8,7 +8,7 @@
     IgnorableNamespaces="uap uap3 desktop rescap">
   <Identity Name="HexCore99.WiNotch.Dev" Publisher="CN=wi-notch Development" Version="0.1.0.5" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Winoch</DisplayName>
+    <DisplayName>WiNotch</DisplayName>
     <PublisherDisplayName>wi-notch</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -20,11 +20,11 @@
   </Resources>
   <Applications>
     <Application Id="WiNotch" Executable="wi-notch.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Winoch" Description="A Windows desktop notch"
+      <uap:VisualElements DisplayName="WiNotch" Description="A Windows desktop notch"
           Square150x150Logo="Assets\Logo150.png" Square44x44Logo="Assets\Logo44.png" BackgroundColor="transparent" />
       <Extensions>
         <desktop:Extension Category="windows.startupTask" Executable="wi-notch.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="WiNotchStartup" Enabled="true" DisplayName="Winoch" />
+          <desktop:StartupTask TaskId="WiNotchStartup" Enabled="true" DisplayName="WiNotch" />
         </desktop:Extension>
       </Extensions>
     </Application>
