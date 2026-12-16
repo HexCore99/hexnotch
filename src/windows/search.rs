@@ -1,9 +1,8 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    fs, io,
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    fs,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant},
 };
 use windows::{
@@ -222,16 +221,12 @@ pub struct Request {
     pub favorites: Vec<PathBuf>,
 }
 
-// The OS can report a directory enumeration failure without naming the entry.
-pub type ScanIssues = Arc<BTreeSet<(PathBuf, String)>>;
-
 pub struct Results {
     pub scan_finished: bool,
     pub recent_count: usize,
     pub id: u64,
     pub hits: Vec<Hit>,
     pub busy: bool,
-    pub issues: ScanIssues,
 }
 
 pub const LIMIT: usize = 60;
@@ -256,60 +251,13 @@ impl Directory {
 struct Index {
     dirs: Catalog,
     roots: Vec<Hit>,
-    issues: ScanIssues,
     building: bool,
-}
-
-// Match complete paths relative to the volume, never arbitrary user folder names.
-fn windows_protected(path: &Path) -> bool {
-    use std::path::Component;
-    let mut parts = path.components();
-    if !matches!(parts.next(), Some(Component::Prefix(_)))
-        || parts.next() != Some(Component::RootDir)
-    {
-        return false;
-    }
-    let relative = parts
-        .as_path()
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase();
-    let first = relative.split('\\').next().unwrap_or_default();
-    matches!(
-        first,
-        "system volume information"
-            | "$recycle.bin"
-            | "recovery"
-            | "config.msi"
-            | "$windows.~bt"
-            | "$windows.~ws"
-            | "documents and settings"
-    ) || matches!(
-        relative.as_str(),
-        "pagefile.sys" | "swapfile.sys" | "hiberfil.sys" | "dumpstack.log.tmp"
-    ) || [
-        r"program files\windowsapps",
-        r"program files\modifiablewindowsapps",
-        r"programdata\microsoft\windows defender",
-        r"programdata\microsoft\crypto\rsa\machinekeys",
-        r"windows\system32\config",
-        r"windows\system32\sru",
-        r"windows\system32\logfiles\wmi",
-        r"windows\system32\winevt\logs",
-        r"windows\serviceprofiles",
-        r"windows\security",
-        r"windows\system32\tasks",
-        r"windows\winsxs\temp",
-    ]
-    .iter()
-    .any(|prefix| Path::new(&relative).starts_with(prefix))
 }
 
 enum Update {
     Directory(PathBuf, Directory),
     Root(Hit),
     Removed(PathBuf),
-    Skipped(PathBuf, &'static str, io::Error),
     Ready,
     Reset,
 }
@@ -329,11 +277,6 @@ impl Index {
                 self.roots.retain(|root| root.path != path);
             }
             Update::Root(hit) => self.roots.push(hit),
-            Update::Skipped(path, action, error) => {
-                if error.kind() == io::ErrorKind::PermissionDenied && !windows_protected(&path) {
-                    Arc::make_mut(&mut self.issues).insert((path, format!("{action}: {error}")));
-                }
-            }
             Update::Ready => {
                 self.dirs.finish_scan();
                 self.building = false;
@@ -416,7 +359,6 @@ impl Request {
                         id: self.id,
                         hits: best.into_values().collect(),
                         busy: false,
-                        issues: index.issues.clone(),
                     });
                 }
             }
@@ -428,7 +370,6 @@ impl Request {
                 id: self.id,
                 hits: best.into_values().collect(),
                 busy: files && index.building,
-                issues: index.issues.clone(),
             });
         }
         // Resolve disk launches against the current index so removed locations
@@ -466,7 +407,6 @@ impl Request {
             id: self.id,
             hits,
             busy: false,
-            issues: index.issues.clone(),
         })
     }
 }
@@ -476,7 +416,7 @@ type Updates = crossbeam_channel::Sender<Update>;
 // Cloud-backed and compressed directories can be reparse points without
 // redirecting the path. Skip only name surrogates (links and junctions),
 // which can form cycles or lead outside the selected locations.
-fn descend(path: &Path, metadata: &fs::Metadata, changes: &Updates) -> bool {
+fn descend(path: &Path, metadata: &fs::Metadata) -> bool {
     if !metadata.is_dir() {
         return false;
     }
@@ -487,16 +427,8 @@ fn descend(path: &Path, metadata: &fs::Metadata, changes: &Updates) -> bool {
     const NAME_SURROGATE: u32 = 0x2000_0000;
     let mut data = WIN32_FIND_DATAW::default();
     unsafe {
-        let handle = match FindFirstFileW(&HSTRING::from(path), &mut data) {
-            Ok(handle) => handle,
-            Err(error) => {
-                let _ = changes.send(Update::Skipped(
-                    path.to_owned(),
-                    "Could not inspect folder",
-                    io::Error::from_raw_os_error(error.code().0 & 0xffff),
-                ));
-                return false;
-            }
+        let Ok(handle) = FindFirstFileW(&HSTRING::from(path), &mut data) else {
+            return false;
         };
         let _ = FindClose(handle);
     }
@@ -520,59 +452,24 @@ fn scan(roots: &[PathBuf], changes: &Updates, pending: VecDeque<PathBuf>, recurs
         };
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(error) => {
+            Err(_) => {
                 if let Some(stack) = branch
                     && !stack.is_empty()
                 {
                     branches.push_back(stack);
                 }
-                if changes.send(Update::Removed(dir.clone())).is_err()
-                    || changes
-                        .send(Update::Skipped(dir, "Could not read folder", error))
-                        .is_err()
-                {
+                if changes.send(Update::Removed(dir)).is_err() {
                     return false;
                 }
                 continue;
             }
         };
         let mut items = Directory::default();
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    if changes
-                        .send(Update::Skipped(
-                            dir.clone(),
-                            "Could not list an entry in this folder",
-                            error,
-                        ))
-                        .is_err()
-                    {
-                        return false;
-                    }
-                    continue;
-                }
-            };
-            let m = match entry.metadata() {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    if changes
-                        .send(Update::Skipped(
-                            entry.path(),
-                            "Could not read item details",
-                            error,
-                        ))
-                        .is_err()
-                    {
-                        return false;
-                    }
-                    continue;
-                }
-            };
+        for entry in entries.flatten() {
+            let Ok(m) = entry.metadata() else { continue };
             if recursive && m.is_dir() {
                 let child = entry.path();
-                if !roots.contains(&child) && descend(&child, &m, changes) {
+                if !roots.contains(&child) && descend(&child, &m) {
                     if let Some(stack) = branch.as_mut() {
                         stack.push(child);
                     } else {
@@ -631,13 +528,8 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
         if !root.is_absolute() {
             continue;
         }
-        match fs::metadata(&root) {
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => continue,
-            Err(error) => {
-                let _ = changes.send(Update::Skipped(root, "Could not open location", error));
-                continue;
-            }
+        if !root.is_dir() {
+            continue;
         }
         if let Ok(w) = &mut watcher
             && let Err(error) = w.watch(&root, RecursiveMode::Recursive)
@@ -696,7 +588,7 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
                 if let Some(parent) = path.parent() {
                     parents.insert(parent.to_owned());
                 }
-                if fs::symlink_metadata(&path).is_ok_and(|m| descend(&path, &m, &changes)) {
+                if fs::symlink_metadata(&path).is_ok_and(|m| descend(&path, &m)) {
                     added.push_back(path);
                 } else if changes.send(Update::Removed(path)).is_err() {
                     return;
@@ -779,7 +671,6 @@ pub fn worker(
             Input::Refresh => {}
             Input::Change(update) => {
                 let ready = matches!(update, Some(Update::Ready) | None);
-                let before = index.issues.len();
                 if let Some(update) = update {
                     index.apply(update);
                     if !index.building && updates.is_empty() && requests.is_empty() {
@@ -795,7 +686,6 @@ pub fn worker(
                     index.building = false;
                 }
                 if !ready
-                    && before == index.issues.len()
                     && current.as_ref().is_none_or(|r| {
                         r.query.is_empty()
                             && r.favorites.is_empty()
@@ -898,41 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn only_permission_denials_outside_protected_locations_are_listed() {
-        let mut index = Index::default();
-        for path in [
-            r"C:\System Volume Information\tracking.log",
-            r"D:\$RECYCLE.BIN\private",
-            r"C:\Program Files\WindowsApps\app",
-            r"C:\Windows\System32\CONFIG\SAM",
-            r"C:\pagefile.sys",
-            r"D:\Projects\Recovery\file.txt",
-            r"D:\Projects\private",
-        ] {
-            index.apply(Update::Skipped(
-                path.into(),
-                "Read",
-                io::Error::from_raw_os_error(5),
-            ));
-        }
-        index.apply(Update::Skipped(
-            r"D:\Missing".into(),
-            "Read",
-            io::Error::from_raw_os_error(2),
-        ));
-        assert_eq!(index.issues.len(), 2);
-        assert!(
-            index
-                .issues
-                .iter()
-                .all(|(path, _)| path.starts_with(r"D:\Projects"))
-        );
-        index.apply(Update::Reset);
-        assert!(index.issues.is_empty());
-    }
-
-    #[test]
-    fn unavailable_and_invalid_locations_are_not_permission_warnings() {
+    fn scan_completes_with_unavailable_locations_and_after_recovery() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing");
         let file = dir.path().join("file.txt");
@@ -966,7 +822,6 @@ mod tests {
                 if result.id != id || !result.scan_finished {
                     continue;
                 }
-                assert!(result.issues.is_empty());
                 break;
             }
         }

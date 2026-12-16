@@ -1,0 +1,16 @@
+# Local production assets and isolated test profiles
+/raw/
+/qa/
+/profile/
+/tools/lib/
+/tools/__pycache__/
+/tools/*.exe
+/tools/*.wav
+/tools/*.png
+/intro/
+/posters/
+/features/
+/remotion/public/*.mp4
+/remotion/node_modules/
+
+/receipts/

@@ -1,3 +1,4 @@
+pub use super::toast_activation::desktop::run_click_worker;
 use std::{cmp::Reverse, collections::HashMap};
 
 use ::windows::{
@@ -12,13 +13,17 @@ use ::windows::{
     },
     Win32::{
         Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG, ERROR_FILE_NOT_FOUND},
-        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
         UI::{
-            Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+            Shell::{
+                IShellItem, SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC,
+                SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetIDListFromObject,
+                ShellExecuteExW,
+            },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
-    core::{Error, HRESULT, PCWSTR, w},
+    core::{Error, HRESULT, HSTRING},
 };
 
 use super::{
@@ -97,9 +102,13 @@ pub(super) async fn open_app(app_id: String) -> ::windows::core::Result<OpenOutc
     Ok(OpenOutcome::AppOnly)
 }
 
+pub(super) const NVIDIA_APP_ID: &str = "com.nvidia.nvapp";
+
 fn focus_or_launch(app_id: &str) -> ::windows::core::Result<()> {
     let browser_id = browser_start_app_id(app_id);
-    if focus_app_window(browser_id.unwrap_or(app_id))? {
+    if !app_id.eq_ignore_ascii_case(NVIDIA_APP_ID)
+        && matches!(focus_app_window(browser_id.unwrap_or(app_id)), Ok(true))
+    {
         return Ok(());
     }
     if !valid_start_entry(app_id) {
@@ -145,19 +154,20 @@ pub(super) fn valid_start_entry(id: &str) -> bool {
 }
 
 fn open_start_app(app_id: &str) -> ::windows::core::Result<()> {
-    let target: Vec<u16> = format!("shell:AppsFolder\\{app_id}")
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    // Invoke the resolved AppsFolder item's default action, including for desktop apps.
+    let target = HSTRING::from(format!("shell:AppsFolder\\{app_id}"));
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&target, None)? };
+    let pidl = unsafe { SHGetIDListFromObject(&item)? };
     let mut launch = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
-        lpVerb: w!("open"),
-        lpFile: PCWSTR(target.as_ptr()),
+        fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        lpIDList: pidl.cast(),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    unsafe { ShellExecuteExW(&mut launch) }
+    let result = unsafe { ShellExecuteExW(&mut launch) };
+    unsafe { CoTaskMemFree(Some(pidl.cast())) };
+    result
 }
 
 impl Listener {
@@ -367,6 +377,12 @@ pub fn read_artwork(toasts: &[Toast]) -> Option<impl Iterator<Item = (ToastKey, 
 #[cfg(test)]
 mod tests {
     use super::browser_start_app_id;
+
+    #[test]
+    #[ignore = "opens NVIDIA App on an interactive Windows desktop"]
+    fn opens_nvidia_app() {
+        futures_lite::future::block_on(super::open_app(super::NVIDIA_APP_ID.into())).unwrap();
+    }
 
     #[test]
     fn apps_folder_accepts_desktop_ids_without_accepting_arbitrary_paths() {

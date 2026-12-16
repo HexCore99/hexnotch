@@ -202,7 +202,6 @@ pub struct Notch {
     clipboard: Clipboard,
     screen_time: screen_time::ScreenTime,
     search: search::Search,
-    scan_issues: Entity<crate::windows::search::ScanIssues>,
     task_manager: task_manager::TaskManager,
     list_images: ListImages,
     volume_feedback: VolumeFeedback,
@@ -700,7 +699,6 @@ impl Notch {
             clipboard,
             screen_time: screen_time::ScreenTime::default(),
             search: search::Search::new(cx),
-            scan_issues: cx.new(|_| Default::default()),
             task_manager: task_manager::TaskManager::default(),
             list_images: ListImages::default(),
             volume_feedback: VolumeFeedback::default(),
@@ -1617,7 +1615,6 @@ impl Notch {
 
         self.settings_window = match SettingsView::open(
             cx.weak_entity(),
-            self.scan_issues.clone(),
             self.appearance.clone(),
             self.updates.clone(),
             self.hotkeys.clone(),
