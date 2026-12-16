@@ -113,7 +113,7 @@ Click the date or calendar icon, browse months, and select a day. Type a task an
 
 ### Prayer Times
 
-Look up cities offline and set reminders 10 minutes before a prayer or at its start. Calculation uses the Karachi method and Hanafi Asr, with Dhaka selected by default.
+Look up cities offline and set reminders 10 minutes before a prayer or at its start. Dhaka is selected by default and uses the Karachi method with Hanafi Asr. In **Settings → Prayer Times** you can pick another calculation method (Muslim World League, ISNA, Umm al-Qura, Egyptian, Diyanet and more), switch Asr between Standard (Shafi’i, Maliki, Hanbali) and Hanafi, and choose how Fajr and Isha are estimated at high latitudes.
 
 ### Screen Time
 

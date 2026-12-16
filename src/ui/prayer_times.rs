@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn checkpoints_fill_at_their_start_times_and_stay_filled() {
         let noon = Utc.with_ymd_and_hms(2026, 11, 23, 6, 0, 0).unwrap();
-        let schedule = Schedule::new(city(DHAKA_ID), noon);
+        let schedule = Schedule::new(city(DHAKA_ID), Default::default(), noon);
         let today = schedule.today().unwrap();
         for (index, start) in today.times.map(Option::unwrap).into_iter().enumerate() {
             let before = reached_checkpoints(Some(today), start - TimeDelta::seconds(1));
@@ -321,7 +321,7 @@ mod tests {
     fn marker_moves_between_prayers_and_restarts_at_the_next_fajr() {
         let noon = Utc.with_ymd_and_hms(2026, 11, 23, 6, 0, 0).unwrap();
         let city = city(DHAKA_ID);
-        let schedule = Schedule::new(city, noon);
+        let schedule = Schedule::new(city, Default::default(), noon);
         let times = schedule.today().unwrap().times.map(Option::unwrap);
         let position_at = |schedule: &Schedule, now| {
             progress_position(schedule.previous(now).unwrap(), schedule.next(now), now)
@@ -348,7 +348,7 @@ mod tests {
         );
 
         let before_fajr = next_fajr - TimeDelta::seconds(1);
-        let schedule = Schedule::new(city, before_fajr);
+        let schedule = Schedule::new(city, Default::default(), before_fajr);
         let isha_waqt = schedule.active_waqt(before_fajr).unwrap();
         let fajr_waqt = schedule.active_waqt(next_fajr).unwrap();
         let before_end = position_at(&schedule, before_fajr);
