@@ -48,6 +48,14 @@ fn program_directory(target: &Path) -> Option<HSTRING> {
 }
 
 fn execute(target: &Path, verb: PCWSTR) -> Result<()> {
+    execute_with_parameters(target, verb, None)
+}
+
+fn execute_with_parameters(
+    target: &Path,
+    verb: PCWSTR,
+    parameters: Option<&HSTRING>,
+) -> Result<()> {
     let path = HSTRING::from(target);
     let directory = program_directory(target);
     let mut info = SHELLEXECUTEINFOW {
@@ -55,6 +63,7 @@ fn execute(target: &Path, verb: PCWSTR) -> Result<()> {
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: verb,
         lpFile: PCWSTR(path.as_ptr()),
+        lpParameters: parameters.map_or(PCWSTR::null(), |args| PCWSTR(args.as_ptr())),
         lpDirectory: directory
             .as_ref()
             .map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr())),
@@ -165,6 +174,36 @@ impl Hit {
     }
 
     fn perform_sta(&self, action: Action) -> Result<Option<String>> {
+        if let Some(system) = super::settings::target(&self.path).filter(|_| self.kind == Kind::App)
+        {
+            let verb = match action {
+                Action::Open => PCWSTR::null(),
+                Action::Admin => w!("runas"),
+                _ => {
+                    return Err(Error::from_hresult(
+                        windows::Win32::Foundation::E_INVALIDARG,
+                    ));
+                }
+            };
+            let root = std::env::var_os("SystemRoot").ok_or_else(Error::from_win32)?;
+            let directory = PathBuf::from(root).join("System32");
+            let parameters = (!system).then(|| {
+                HSTRING::from(format!(
+                    "\"{}\",EditEnvironmentVariables",
+                    directory.join("sysdm.cpl").display()
+                ))
+            });
+            execute_with_parameters(
+                &directory.join(if system {
+                    "SystemPropertiesAdvanced.exe"
+                } else {
+                    "rundll32.exe"
+                }),
+                verb,
+                parameters.as_ref(),
+            )?;
+            return Ok(None);
+        }
         match action {
             Action::Open if self.kind == Kind::Folder => open_folder(&self.path)?,
             Action::Open if self.kind == Kind::File && needs_chooser(&self.path) => {
