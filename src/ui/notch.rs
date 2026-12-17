@@ -165,6 +165,7 @@ pub struct Notch {
     compact_size: (f32, f32),
     hovered: bool,
     keyboard_open: bool,
+    height_preview: Option<Page>,
     suppress_hover: bool,
     hotkeys: std::rc::Rc<Hotkeys>,
     shortcut_retry: Option<Task<()>>,
@@ -349,7 +350,7 @@ impl Notch {
             let page = this
                 .selection
                 .page
-                .filter(|page| settings.page_visible(*page))
+                .filter(|page| settings.page_visible(*page) || this.height_preview == Some(*page))
                 .or_else(|| settings.visible_pages().next());
             if this
                 .page_switch
@@ -690,6 +691,7 @@ impl Notch {
             compact_size,
             hovered: false,
             keyboard_open: false,
+            height_preview: None,
             suppress_hover: false,
             hotkeys,
             shortcut_retry: None,
@@ -912,6 +914,36 @@ impl Notch {
         self.selection.hover_mode(self.hovered, self.always_minimal)
     }
 
+    pub(in crate::ui) fn preview_page_height(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.height_preview = Some(page);
+        self.selection.select_page(page);
+        self.calendar = None;
+        self.keyboard_open = true;
+        self.hovered = true;
+        self.suppress_hover = false;
+        self.page_switch = None;
+        self.set_mode(Mode::Expanded(Some(page)), cx);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn end_page_height_preview(&mut self, cx: &mut Context<Self>) {
+        if self.height_preview.take().is_some() {
+            self.keyboard_open = false;
+            self.hovered = false;
+            self.suppress_hover = true;
+            self.hover_timer = None;
+            let settings = self.appearance.read(cx);
+            if self
+                .selection
+                .page
+                .is_some_and(|page| !settings.page_visible(page))
+            {
+                self.selection.page = settings.visible_pages().next();
+            }
+            self.set_mode(self.hover_mode(), cx);
+        }
+    }
+
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let mode = if self.shelf.incoming.is_some() {
             Mode::Expanded(Some(Page::FileShelf))
@@ -922,6 +954,17 @@ impl Notch {
         };
         if self.mode == mode {
             return;
+        }
+        if self
+            .height_preview
+            .is_some_and(|page| mode != Mode::Expanded(Some(page)))
+        {
+            self.height_preview = None;
+        }
+        if mode == Mode::Expanded(Some(Page::Search)) {
+            self.search
+                .input
+                .update(cx, |input, cx| input.select_all(cx));
         }
         if mode != Mode::Expanded(Some(Page::Clipboard)) {
             self.clipboard.gesture = None;
@@ -1981,6 +2024,7 @@ impl Notch {
         let was_hovered = self.hovered;
         self.track_hover(
             self.keyboard_open
+                || self.height_preview.is_some()
                 || self.clipboard.dragging.is_some()
                 || (self.clipboard.gesture.is_some() && file_drag::left_button_pressed())
                 || (hovered && !self.suppress_hover),
@@ -2150,7 +2194,7 @@ impl Notch {
             (Mode::Expanded(page), _) => page,
             _ => None,
         }
-        .filter(|page| settings.page_visible(*page));
+        .filter(|page| settings.page_visible(*page) || self.height_preview == Some(*page));
         // The outgoing page keeps its own geometry until its fade finishes.
         let top_inset = if shown_calendar.is_some() || shown_mode == Mode::Notifications {
             0.

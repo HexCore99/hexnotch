@@ -304,11 +304,11 @@ mod query;
 use query::{Query, matches_parent};
 
 impl Request {
-    // Store executable names once as files. All and Apps expose launch actions,
-    // while Files still offers file operations on the same path.
+    // Installed apps come from the Shell catalogue. Disk copies remain files
+    // in the overview; Apps and saved launches can still expose standalone games.
     fn result_kind(&self, kind: Kind, name: &str) -> Kind {
         if kind == Kind::File
-            && self.kind != Kind::File
+            && (self.kind == Kind::App || self.query.is_empty())
             && name
                 .rsplit_once('.')
                 .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
@@ -331,7 +331,11 @@ impl Request {
             index.dirs.select_probe(&mut terms);
         }
         let probe = query.probe(&terms);
-        let mut best = BTreeMap::new();
+        let overview =
+            self.kind == Kind::All && parent.is_none() && !query.filtered() && !query.glob;
+        // Reserve independent shortlists so a broad app/settings match cannot
+        // evict another section before we render the overview.
+        let mut groups: [BTreeMap<_, _>; 3] = std::array::from_fn(|_| BTreeMap::new());
         let mut include = |kind: Kind, lower: &str, source: Source, path_match: bool| {
             let kind = match self.result_kind(kind, lower) {
                 Kind::App if kind == Kind::File && !source.executable_spelling() => Kind::File,
@@ -354,7 +358,14 @@ impl Request {
             } else {
                 kind.search_order()
             };
-            if best.len() == LIMIT {
+            let group = if overview {
+                priority.min(2) as usize
+            } else {
+                0
+            };
+            let limit = if overview { [4, 4, 8][group] } else { LIMIT };
+            let best = &mut groups[group];
+            if best.len() == limit {
                 let ((p, r, n, _, _), _) = best.last_key_value().unwrap();
                 if (priority, rank, lower) > (*p, *r, String::as_str(n)) {
                     return true;
@@ -366,7 +377,7 @@ impl Request {
                 (priority, rank, lower.to_owned(), depth, hit.path.clone()),
                 hit,
             );
-            if best.len() > LIMIT {
+            if best.len() > limit {
                 best.pop_last();
             }
             true
@@ -434,7 +445,7 @@ impl Request {
                         scan_finished: !index.building,
                         recent_count: 0,
                         id: self.id,
-                        hits: best.into_values().collect(),
+                        hits: groups.into_iter().flat_map(BTreeMap::into_values).collect(),
                         busy: false,
                     });
                 }
@@ -443,7 +454,10 @@ impl Request {
         if files {
             // Re-rank only the bounded shortlist. Existing recents and pins
             // provide a preference signal without logging file usage or queries.
-            let mut ordered = best.into_iter().collect::<Vec<_>>();
+            let mut ordered = groups
+                .into_iter()
+                .flat_map(BTreeMap::into_iter)
+                .collect::<Vec<_>>();
             if !self.recent.is_empty() || !self.favorites.is_empty() {
                 ordered.sort_by_cached_key(|((priority, cost, ..), hit)| {
                     let bonus = if let Some(i) = self.recent.iter().position(|p| p == &hit.path) {
@@ -922,7 +936,7 @@ mod tests {
         for (kind, count, exe_kind) in [
             (Kind::App, 1, Kind::App),
             (Kind::File, 2, Kind::File),
-            (Kind::All, 3, Kind::App),
+            (Kind::All, 3, Kind::File),
         ] {
             request.kind = kind;
             let hits = request.search(&[], &index, || false).unwrap().hits;
@@ -1408,13 +1422,13 @@ mod tests {
             favorites: vec![root.join("Report-001.txt")],
         };
         let hits = request.search(&apps, &index, || false).unwrap().hits;
-        assert_eq!(hits.len(), LIMIT);
-        assert!(hits[..2].iter().all(|h| h.kind == Kind::App));
-        assert!(hits[2..4].iter().all(|h| h.kind == Kind::Folder));
-        assert!(hits[4..].iter().all(|h| h.kind == Kind::File));
-        assert_eq!(hits[2].name, "Report", "relevance stays within each group");
+        assert_eq!(hits.len(), 9);
+        assert_eq!(hits[0].kind, Kind::App);
+        assert!(hits[1..3].iter().all(|h| h.kind == Kind::Folder));
+        assert!(hits[3..].iter().all(|h| h.kind == Kind::File));
+        assert_eq!(hits[1].name, "Report", "relevance stays within each group");
         assert_eq!(
-            hits[4].name, "Report-000.txt",
+            hits[3].name, "Report-000.txt",
             "recent preference stays within files"
         );
         for kind in [Kind::App, Kind::Folder, Kind::File] {
@@ -1427,6 +1441,102 @@ mod tests {
                     .iter()
                     .all(|h| h.kind == kind)
             );
+        }
+    }
+
+    #[test]
+    fn overview_reserves_room_for_settings_and_files_after_many_apps() {
+        let mut apps: Vec<_> = (0..80)
+            .map(|i| Hit {
+                kind: Kind::App,
+                name: format!("Environment helper {i}"),
+                path: format!("shell:AppsFolder\\Helper{i}").into(),
+            })
+            .collect();
+        apps.extend(settings::entries());
+        let mut directory = Directory::default();
+        for i in 0..80 {
+            directory.add(format!("environment-{i}.exe").into(), Kind::File);
+        }
+        directory.add("Environment folder".into(), Kind::Folder);
+        let mut index = Index::default();
+        index.dirs.insert(r"C:\test".into(), directory).unwrap();
+        let mut request = Request {
+            scan_id: 0,
+            id: 1,
+            query: "environment".into(),
+            kind: Kind::All,
+            roots: vec![],
+            recent: vec![],
+            favorites: vec![],
+        };
+        let hits = request.search(&apps, &index, || false).unwrap().hits;
+        assert_eq!(hits.len(), 14);
+        assert!(
+            hits[..4]
+                .iter()
+                .all(|h| h.kind == Kind::App && !h.is_system_setting())
+        );
+        assert!(hits[4..6].iter().all(Hit::is_system_setting));
+        assert_eq!(hits[6].kind, Kind::Folder);
+        assert!(hits[7..].iter().all(|h| h.kind == Kind::File));
+        request.kind = Kind::App;
+        assert_eq!(
+            request.search(&apps, &index, || false).unwrap().hits.len(),
+            LIMIT
+        );
+        request.kind = Kind::File;
+        assert_eq!(
+            request.search(&apps, &index, || false).unwrap().hits.len(),
+            LIMIT
+        );
+    }
+
+    #[test]
+    #[ignore = "Reads installed Windows app and settings catalogues"]
+    fn installed_powershell_overview() {
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let mut apps = applications().unwrap();
+        let names: Vec<_> = apps
+            .iter()
+            .filter(|h| query::fold(&h.name).contains("powershell"))
+            .map(|h| h.name.clone())
+            .collect();
+        eprintln!("Installed PowerShell apps: {names:?}");
+        assert!(!names.is_empty());
+        apps.extend(
+            settings::start()
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap(),
+        );
+        let mut index = Index::default();
+        for i in 0..40 {
+            let mut directory = Directory::default();
+            directory.add("powershell.exe".into(), Kind::File);
+            directory.add("PowerShell".into(), Kind::Folder);
+            index
+                .dirs
+                .insert(PathBuf::from(format!(r"C:\fixture\{i}")), directory)
+                .unwrap();
+        }
+        let req = Request {
+            scan_id: 0,
+            id: 1,
+            query: "powershell".into(),
+            kind: Kind::All,
+            roots: vec![],
+            recent: vec![],
+            favorites: vec![],
+        };
+        let results = req.search(&apps, &index, || false).unwrap();
+        for h in &results.hits {
+            eprintln!("{:?}: {}", h.kind, h.name);
+        }
+        assert!(results.hits.iter().any(Hit::is_system_setting));
+        assert!(results.hits.iter().any(|h| h.kind == Kind::Folder));
+        assert!(results.hits.len() <= 16);
+        if initialized {
+            unsafe { CoUninitialize() };
         }
     }
 

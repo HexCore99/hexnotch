@@ -10,12 +10,14 @@ use crate::{
     notch_geometry::MAX_OPEN_HEIGHT,
 };
 use gpui::{prelude::*, *};
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 const ROW: f32 = 46.;
 const GAP: f32 = 10.;
 const PAD: f32 = 12.;
 const VALUE_WIDTH: f32 = 48.;
-const SWITCH_WIDTH: f32 = 34.;
 const ACCENT: u32 = 0xb49be2;
 
 fn grip() -> Div {
@@ -39,11 +41,13 @@ struct Move {
 
 pub(super) struct Pages {
     settings: Entity<AppearanceSettings>,
+    notch: WeakEntity<crate::ui::notch::Notch>,
     save_failed: bool,
     slider: Option<Drag>,
     moving: Option<Move>,
     positions: BTreeMap<Page, f32>,
     last_frame: Instant,
+    preview_close: Option<Task<()>>,
 }
 
 fn insert(settings: &mut AppearanceSettings, page: Page, to: usize) {
@@ -73,16 +77,26 @@ fn insert(settings: &mut AppearanceSettings, page: Page, to: usize) {
 }
 
 impl SliderPage for Pages {
-    const TRACK: f32 = 86.;
-    const ROWS: &'static [(&'static str, u32, u32)] = &{
-        let mut rows = [("Height", 0, MAX_OPEN_HEIGHT); Page::DEFAULT_ORDER.len()];
-        let mut i = 0;
-        while i < rows.len() {
-            rows[i].1 = Page::DEFAULT_ORDER[i].minimum_height();
-            i += 1;
+    const TRACK: f32 = 144.;
+    const ROWS: &'static [(&'static str, u32, u32)] =
+        &[("Height", 211, MAX_OPEN_HEIGHT); Page::DEFAULT_ORDER.len()];
+    fn clamp_value(row: usize, value: u32) -> u32 {
+        value.clamp(Page::DEFAULT_ORDER[row].minimum_height(), MAX_OPEN_HEIGHT)
+    }
+    fn preview(&mut self, row: usize, value: u32, cx: &mut Context<Self>) {
+        // A new gesture must not be closed by the previous gesture's timeout.
+        self.preview_close = None;
+        let page = Page::DEFAULT_ORDER[row];
+        if self.settings.read(cx).page_height(page) != value {
+            self.settings.update(cx, |settings, cx| {
+                settings.page_heights.insert(page, value);
+                cx.notify();
+            });
         }
-        rows
-    };
+        let _ = self
+            .notch
+            .update(cx, |notch, cx| notch.preview_page_height(page, cx));
+    }
     fn drag(&mut self) -> &mut Option<Drag> {
         &mut self.slider
     }
@@ -94,19 +108,48 @@ impl SliderPage for Pages {
             },
             cx,
         );
+        let animation = self.settings.read(cx).animation;
+        let delay = Duration::from_millis(
+            u64::from(
+                animation
+                    .duration_ms(true)
+                    .max(animation.duration_ms(false)),
+            ) + 750,
+        );
+        self.preview_close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |page, cx| page.end_preview(cx));
+        }));
     }
 }
 
 impl Pages {
-    pub fn new(settings: Entity<AppearanceSettings>) -> Self {
+    pub fn new(
+        settings: Entity<AppearanceSettings>,
+        notch: WeakEntity<crate::ui::notch::Notch>,
+        cx: &Context<Self>,
+    ) -> Self {
+        cx.on_release(|this, cx| {
+            let _ = this
+                .notch
+                .update(cx, |notch, cx| notch.end_page_height_preview(cx));
+        })
+        .detach();
         Self {
             settings,
+            notch,
             save_failed: false,
             slider: None,
             moving: None,
             positions: BTreeMap::new(),
             last_frame: Instant::now(),
+            preview_close: None,
         }
+    }
+    pub(super) fn end_preview(&self, cx: &mut App) {
+        let _ = self
+            .notch
+            .update(cx, |notch, cx| notch.end_page_height_preview(cx));
     }
     fn change(&mut self, change: impl FnOnce(&mut AppearanceSettings), cx: &mut Context<Self>) {
         self.save_failed = update_settings(&self.settings, change, cx).is_err();
@@ -241,23 +284,33 @@ impl Pages {
             .child(Self::slider_track(slider_index, value, true, ACCENT, cx))
             .child(
                 div()
-                    .w(px(VALUE_WIDTH))
-                    .text_center()
-                    .text_size(px(12.))
-                    .text_color(rgb(0xcacacf))
-                    .child(format!("{value} px")),
-            )
-            .child(
-                setting_switch("visible", visible)
-                    .tooltip(super::tip(if visible {
-                        "Hide this page."
-                    } else {
-                        "Show this page in the notch."
-                    }))
-                    .on_press(cx.listener(move |this, _, _, cx| {
-                        this.positions.clear();
-                        this.change(|s| s.toggle_page_visibility(page), cx);
-                    })),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(GAP))
+                    .child(
+                        div()
+                            .w(px(VALUE_WIDTH))
+                            .flex_none()
+                            .text_center()
+                            .text_size(px(12.))
+                            .text_color(rgb(0xcacacf))
+                            .child(format!("{value} px")),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        setting_switch("visible", visible)
+                            .tooltip(super::tip(if visible {
+                                "Hide this page."
+                            } else {
+                                "Show this page in the notch."
+                            }))
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                this.positions.clear();
+                                this.change(|s| s.toggle_page_visibility(page), cx);
+                            })),
+                    ),
             )
     }
     fn group(
@@ -310,7 +363,8 @@ impl Pages {
                 div()
                     .flex()
                     .items_center()
-                    .pr(px(PAD))
+                    .px(px(PAD))
+                    .gap(px(GAP))
                     .h(px(21.))
                     .text_size(px(12.))
                     .text_color(rgb(MUTED_TEXT))
@@ -318,11 +372,8 @@ impl Pages {
                         super::section_title(if visible { "In your notch" } else { "Hidden" })
                             .flex_1(),
                     )
-                    .child(
-                        div()
-                            .w(px(Self::TRACK + VALUE_WIDTH + SWITCH_WIDTH + 2. * GAP))
-                            .child("Page height"),
-                    ),
+                    .child(div().w(px(Self::TRACK)).text_center().child("Page height"))
+                    .child(div().flex_1()),
             )
             .child(
                 div()
