@@ -431,7 +431,7 @@ impl Default for AppearanceSettings {
             sync_visualizer: false,
             shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
-            flyout_search: false,
+            flyout_search: true,
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
@@ -700,7 +700,7 @@ mod tests {
             sync_visualizer: false,
             shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
-            flyout_search: false,
+            flyout_search: true,
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(settings.page_order[0], NotchPage::TaskManager);
         assert_eq!(settings.page_order[7], NotchPage::Search);
         assert!(settings.search_locations.is_empty());
-        assert!(!settings.flyout_search);
+        assert!(settings.flyout_search);
     }
 
     #[test]
@@ -966,7 +966,7 @@ mod tests {
             sync_visualizer: true,
             shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
-            flyout_search: true,
+            flyout_search: false,
             search_favorites: vec![PathBuf::from("D:/Projects/Notes.txt")],
             search_locations: vec![PathBuf::from(r"D:\Projects")],
             page_order: [
