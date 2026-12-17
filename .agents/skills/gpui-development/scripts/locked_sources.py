@@ -1,4 +1,4 @@
-"""Resolve WiNotch dependency aliases and the GPUI backend's Windows binding."""
+"""Resolve HexNotch dependency aliases and the GPUI backend's Windows binding."""
 import json
 from pathlib import Path
 import subprocess

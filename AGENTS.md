@@ -1,4 +1,4 @@
-# AGENTS.md — WiNotch
+# AGENTS.md — HexNotch
 
 ## Permissions
 
@@ -16,7 +16,7 @@
 
 ## Design
 
-- Maintain WiNotch's visual identity.
+- Maintain HexNotch's visual identity.
 - Prioritize intuitive interactions, visual consistency, and purposeful animations.
 - Avoid unnecessary visual complexity.
 - Use independent design judgment rather than blindly following existing layouts.

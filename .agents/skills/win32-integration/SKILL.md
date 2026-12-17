@@ -1,6 +1,6 @@
 ---
 name: win32-integration
-description: Implement or diagnose WiNotch native Windows behavior, including HWND placement, focus, mixed DPI, DWM clipping, WinRT services and COM resource lifetimes.
+description: Implement or diagnose HexNotch native Windows behavior, including HWND placement, focus, mixed DPI, DWM clipping, WinRT services and COM resource lifetimes.
 ---
 
 # Trace the native boundary

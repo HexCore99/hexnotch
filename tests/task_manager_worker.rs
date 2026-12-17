@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn worker_samples_resorts_and_exits_on_eof() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_wi-notch"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_HexNotch"))
         .arg("--task-manager-worker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

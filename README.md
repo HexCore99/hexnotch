@@ -1,8 +1,10 @@
-# WiNotch
+# HexNotch
 
-**A customizable desktop notch for Windows.** Hover at the top of your display to launch an app, move files, control music, or check your next task. Move away and the notch shrinks back to a clock or a minimal strip.
+**HexNotch (formerly WiNotch)** is a customizable desktop notch for Windows.
 
-[Download for Windows x64](https://github.com/HexCore99/wi-notch/releases/latest) · [Screenshots](#screenshots) · [Features and behaviour](#features-and-behaviour) · [Settings](#settings) · [Build from source](#build-from-source) · [Report an issue](https://github.com/HexCore99/wi-notch/issues)
+Hover at the top of your display to launch an app, move files, control music, or check your next task. Move away and the notch shrinks back to a clock or a minimal strip.
+
+[Website](https://siabulhassan.com/hexnotch/) · [Download for Windows x64](https://github.com/HexCore99/hexnotch/releases/latest) · [Screenshots](#screenshots) · [Changelog](CHANGELOG.md) · [Build from source](#build-from-source) · [Report an issue](https://github.com/HexCore99/hexnotch/issues)
 
 ## Screenshots
 
@@ -22,14 +24,14 @@ All eight pages are shown in the Graphite theme with sample content. Choose whic
 
 This source targets **Windows 11 x64** and **Windows 10 22H2 x64 (build 19045)** with a Direct3D 11 driver. Windows 10 desktop validation is pending. Earlier installers require Windows 11. On Windows 10, use a build that explicitly includes the [compatibility changes](docs/windows-compatibility.md).
 
-1. Download **WiNotch-Setup-x64.exe** from a compatible [release](https://github.com/HexCore99/wi-notch/releases/latest) or use the supplied test installer. Both downloads are unsigned. Releases through v0.9.3 only offer the portable executable.
-2. Quit any older copies from the system tray, run Setup, then open **WiNotch** from Start. Hover over the notch to expand it.
+1. Download **HexNotch-Setup-x64.exe** from a compatible [release](https://github.com/HexCore99/hexnotch/releases/latest) or use the supplied test installer. Both downloads are unsigned. Releases through v0.9.3 only offer the portable executable.
+2. Quit any older copies from the system tray, run Setup, then open **HexNotch** from Start. Hover over the notch to expand it.
 3. Choose a page from the bottom row or cycle through pages with the top arrows. Click the date or calendar icon for tasks, the bell for notifications, or the gear for Settings.
 4. Open **Settings → Pages** to arrange your tools. Set up **Search** locations and **Shortcuts** to launch them from anywhere in Windows.
 
-Click or right-click the WiNotch icon in the Windows system tray to open **Settings** or **Quit**. If the icon is hidden, expand the tray beside the Windows clock.
+Click or right-click the HexNotch icon in the Windows system tray to open **Settings** or **Quit**. If the icon is hidden, expand the tray beside the Windows clock.
 
-Setup installs for your Windows account in `%LOCALAPPDATA%\Programs\WiNotch`. To uninstall, quit WiNotch and select WiNotch under **Settings → Apps → Installed apps** (**Apps & features** on Windows 10). Settings and history remain in `%LOCALAPPDATA%\wi-notch`.
+For a new installation, Setup uses `%LOCALAPPDATA%\Programs\HexNotch`. It reuses the installed directory when upgrading from WiNotch. To uninstall, quit HexNotch and select it under **Settings → Apps → Installed apps** (**Apps & features** on Windows 10). Settings and history remain in `%LOCALAPPDATA%\wi-notch`.
 
 The versioned file ending in `-windows-x64.exe` runs directly without an uninstall entry. To remove a portable copy, turn off **Open on startup**, quit it and delete that executable. When switching to Setup, launch the installed copy once to apply your existing startup preference to the new location.
 
@@ -64,7 +66,7 @@ For the compact clock, choose **Ribbon**, **Glint**, or **Fan** as the ambient i
 
 Find **Apps**, **Files**, or **Folders** by name. **Apps** includes installed apps and standalone .exe files in your search locations. Executables also appear under **Files** for file operations. **All** combines all three. Click a match to open it, or navigate with the arrow keys and press **Enter**.
 
-- **Recent** shows up to 12 apps launched through WiNotch, newest first. **Favorites** holds pinned apps, files, and folders. Both groups appear side by side when the search field is empty.
+- **Recent** shows up to 12 apps launched through HexNotch, newest first. **Favorites** holds pinned apps, files, and folders. Both groups appear side by side when the search field is empty.
 - Type to see up to 60 ranked results. Toggle either group to revisit it without losing your query. Clear the field to restore both groups. **Ctrl+Backspace** removes the previous word. **Esc** closes a context menu or clears the query.
 - Right-click a result to pin it, copy its path, or inspect its properties. You can also run an app as administrator, create a desktop shortcut, choose how to open a file, or open a folder in a terminal.
 - Choose **Locations** or **Settings → Search** to add folders or whole drives. The defaults are Desktop, Documents, Downloads, and all fixed drives. Removing a location leaves the files untouched.
@@ -98,15 +100,15 @@ Drag a card into a compatible app to copy its full contents without changing the
 
 Some apps, including WhatsApp Desktop, accept files but ignore text dropped into the message box. Hold **Ctrl** as you start dragging text or a link to attach it as a UTF-8 `.txt` file. For inline text, click the card to paste into the previously focused field.
 
-Image drags offer PNG data and a temporary PNG file. After a successful drop, WiNotch keeps temporary attachments for five minutes or until it quits. Apps that read attachments later may need a saved file instead.
+Image drags offer PNG data and a temporary PNG file. After a successful drop, HexNotch keeps temporary attachments for five minutes or until it quits. Apps that read attachments later may need a saved file instead.
 
-When WiNotch runs as administrator, it asks Explorer to start a short-lived copy at standard permissions for Clipboard file and image drags. This lets desktop apps accept attachments without changing your administrator setting.
+When HexNotch runs as administrator, it asks Explorer to start a short-lived copy at standard permissions for Clipboard file and image drags. This lets desktop apps accept attachments without changing your administrator setting.
 
-In **Settings → Clipboard**, choose a limit of 5–50 items and whether to keep history across restarts. By default, WiNotch saves up to 50 items locally across restarts.
+In **Settings → Clipboard**, choose a limit of 5–50 items and whether to keep history across restarts. By default, HexNotch saves up to 50 items locally across restarts.
 
 ### File Shelf
 
-Drag files or folders onto the shelf while you switch windows. Use **Ctrl+click** or **Select all** to group items, choose **Copy** or **Move**, and drag them to the destination. Removing an item from the shelf leaves the original file in place. Shelf contents last until WiNotch quits.
+Drag files or folders onto the shelf while you switch windows. Use **Ctrl+click** or **Select all** to group items, choose **Copy** or **Move**, and drag them to the destination. Removing an item from the shelf leaves the original file in place. Shelf contents last until HexNotch quits.
 
 ### Music
 
@@ -148,11 +150,11 @@ Preview incoming notifications, open their source apps, and dismiss individual n
 
 Open the bell, select **Enable Windows notifications** if prompted, and approve the Windows permission request. Manage access under **Settings → Privacy & security → Notifications** (**Privacy → Notifications** on Windows 10). Windows may restrict listener access for unpackaged apps. See the [package identity guide](packaging/README.md) if access is unavailable.
 
-WiNotch keeps notification text in memory. Click a popup or a notification in the list to try its original action. WiNotch checks that the alert is still current, then looks up its original link or launch arguments in local Windows notification history. This read-only lookup depends on an undocumented Windows storage format. Windows may ask for confirmation before opening a custom link.
+HexNotch keeps notification text in memory. Click a popup or a notification in the list to try its original action. HexNotch checks that the alert is still current, then looks up its original link or launch arguments in local Windows notification history. This read-only lookup depends on an undocumented Windows storage format. Windows may ask for confirmation before opening a custom link.
 
-The receiving app decides which message or page opens. When WiNotch runs as administrator, a short-lived copy at normal desktop permissions delivers notification callbacks to apps such as Spark. The helper reads the original action from Windows history. Its temporary request contains the app ID, notification ID, timestamp and a payload hash.
+The receiving app decides which message or page opens. When HexNotch runs as administrator, a short-lived copy at normal desktop permissions delivers notification callbacks to apps such as Spark. The helper reads the original action from Windows history. Its temporary request contains the app ID, notification ID, timestamp and a payload hash.
 
-If the action is unavailable or its handler takes more than three seconds to connect, WiNotch tries to focus or open the source app and leaves the notification in Windows Notification Center. NVIDIA App notifications with an `nvidiaapp:` link open the app directly. Click the notification in Windows Notification Center to try Windows’ own activation path. Removed or expired notifications are ignored.
+If the action is unavailable or its handler takes more than three seconds to connect, HexNotch tries to focus or open the source app and leaves the notification in Windows Notification Center. NVIDIA App notifications with an `nvidiaapp:` link open the app directly. Click the notification in Windows Notification Center to try Windows’ own activation path. Removed or expired notifications are ignored.
 
 In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, brightness, Bluetooth connection and notification popups independently. Brightness depends on Windows reporting the change. Turning off notification popups keeps notification history and sound preferences intact. The built-in notification sound is “Long Pop” by [Mixkit](https://mixkit.co/license/).
 
@@ -184,7 +186,7 @@ Press the same shortcut again to toggle the notch. Next and Previous switch page
 
 Use **Ctrl**, **Alt**, or **Win** with a letter, number, arrow key, **Space**, or **Enter**. **Shift** is optional. You can also use **F1–F11**. Press **Esc** to cancel recording or **×** to clear a binding. Shortcuts skip hidden pages.
 
-If a saved shortcut shows **Waiting**, another app may already own it. Release the combination in that app. WiNotch retries every two seconds while the shortcut is unavailable.
+If a saved shortcut shows **Waiting**, another app may already own it. Release the combination in that app. HexNotch retries every two seconds while the shortcut is unavailable.
 
 ## Local data
 
@@ -202,29 +204,31 @@ The search index is temporary and is deleted when it closes. Clipboard images us
 
 ## Updates
 
-In installed and portable releases, open **Settings → Updates** to check for a new release. **Download and update** verifies the download, replaces the current executable, and restarts WiNotch.
+**Upgrading from WiNotch v1.2.0?** Quit WiNotch from the tray and run **HexNotch-Setup-x64.exe** in the same Windows account. For a portable copy, replace the old executable with the new portable download and run it once. This is a one-time manual download because the v1.2.0 updater cannot follow the GitHub repository redirect. [Upgrade and compatibility details](docs/rebranding.md)
 
-To update manually, quit WiNotch and run the new Setup or replace your portable executable with the new portable file. Settings carry over because they are stored in `%LOCALAPPDATA%\wi-notch\settings.json`.
+In installed and portable releases, open **Settings → Updates** to check for a new release. **Download and update** verifies the download, replaces the current executable, and restarts HexNotch.
+
+To update manually, quit HexNotch and run the new Setup or replace your portable executable with the new portable file. Settings carry over because they are stored in `%LOCALAPPDATA%\wi-notch\settings.json`.
 
 ## Build from source
 
 You’ll need Git, stable Rust with the `x86_64-pc-windows-msvc` toolchain, and Visual Studio or Visual Studio Build Tools with **Desktop development with C++** and the Windows SDK. [Rust MSVC setup guide](https://rust-lang.github.io/rustup/installation/windows-msvc.html)
 
 ```powershell
-git clone https://github.com/HexCore99/wi-notch.git
-cd wi-notch
+git clone https://github.com/HexCore99/hexnotch.git
+cd hexnotch
 cargo test --locked
 cargo build --release --locked
-.\target\release\wi-notch.exe
+.\target\release\HexNotch.exe
 ```
 
-For development with Windows notification access, enable Windows Developer Mode, close any running instance, and run `cargo run --locked`. Cargo registers and opens **WiNotch**. [Development packaging guide](packaging/README.md)
+For development with Windows notification access, enable Windows Developer Mode, close any running instance, and run `cargo run --locked`. Cargo registers and opens **HexNotch**. [Development packaging guide](packaging/README.md)
 
 If Windows reports a missing `VCRUNTIME140.dll`, install the x64 Microsoft Visual C++ Redistributable. [Microsoft runtime downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist#latest-supported-redistributable-version)
 
 ## Reporting issues
 
-If you encounter a problem, include the WiNotch version, your Windows version, and steps to reproduce it. [GitHub Issues](https://github.com/HexCore99/wi-notch/issues)
+If you encounter a problem, include the HexNotch version, your Windows version, and steps to reproduce it. [GitHub Issues](https://github.com/HexCore99/hexnotch/issues)
 
 ## Credits
 

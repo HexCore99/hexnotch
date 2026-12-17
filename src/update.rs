@@ -13,9 +13,9 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 pub use install::{PortableInstall, confirm_startup};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const RELEASES_URL: &str = "https://github.com/HexCore99/wi-notch/releases/latest";
-const RELEASE_API: &str = "https://api.github.com/repos/HexCore99/wi-notch/releases/latest";
-const DOWNLOAD_ROOT: &str = "https://github.com/HexCore99/wi-notch/releases/download";
+pub const RELEASES_URL: &str = "https://github.com/HexCore99/hexnotch/releases/latest";
+const RELEASE_API: &str = "https://api.github.com/repos/HexCore99/hexnotch/releases/latest";
+const DOWNLOAD_ROOT: &str = "https://github.com/HexCore99/hexnotch/releases/download";
 const MAX_ASSET_SIZE: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -54,7 +54,7 @@ fn agent(timeout: Duration, redirects: u32) -> ureq::Agent {
                 .root_certs(RootCerts::PlatformVerifier)
                 .build(),
         )
-        .user_agent(concat!("wi-notch/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("hexnotch/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -94,7 +94,7 @@ fn select_release(
     if !version.pre.is_empty() || !version.build.is_empty() || version <= *current {
         return Ok(None);
     }
-    let name = format!("wi-notch-v{version}-windows-x64.exe");
+    let name = format!("hexnotch-v{version}-windows-x64.exe");
     let url = format!("{DOWNLOAD_ROOT}/v{version}/{name}");
     let asset = release
         .assets
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
 
     fn github_release(tag: &str) -> GitHubRelease {
-        let name = format!("wi-notch-{tag}-windows-x64.exe");
+        let name = format!("hexnotch-{tag}-windows-x64.exe");
         GitHubRelease {
             tag_name: tag.into(),
             draft: false,
