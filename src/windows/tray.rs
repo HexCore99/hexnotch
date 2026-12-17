@@ -31,7 +31,7 @@ pub enum Command {
 fn app_icon() -> windows::core::Result<HICON> {
     unsafe {
         CreateIconFromResourceEx(
-            include_bytes!("../../assets/icons/wi-notch.png"),
+            include_bytes!("../../assets/icons/hexnotch.png"),
             true,
             0x30000,
             0,
@@ -121,11 +121,11 @@ impl Tray {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = CALLBACK;
         data.hIcon = self.icon;
-        for (slot, unit) in data.szTip.iter_mut().zip("WiNotch".encode_utf16()) {
+        for (slot, unit) in data.szTip.iter_mut().zip("HexNotch".encode_utf16()) {
             *slot = unit;
         }
         if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
-            eprintln!("Could not add the wi-notch tray icon");
+            eprintln!("Could not add the HexNotch tray icon");
         }
     }
 
@@ -138,7 +138,6 @@ impl Tray {
     pub fn set_monitor(&self, monitor: Option<String>) {
         *self.monitor.borrow_mut() = monitor;
     }
-
 
     fn show_menu(&self) {
         let Some(point) = cursor_screen_position() else {

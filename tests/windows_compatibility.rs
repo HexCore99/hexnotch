@@ -1,6 +1,6 @@
 #[test]
 fn distribution_targets_windows_10_22h2() {
-    let setup = include_str!("../packaging/wi-notch.iss");
+    let setup = include_str!("../packaging/hexnotch.iss");
     let manifest =
         roxmltree::Document::parse(include_str!("../packaging/AppxManifest.xml")).unwrap();
     let desktop = manifest

@@ -180,7 +180,7 @@ pub(super) fn claim_notice(version: &Version) -> bool {
         Ok(_) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
         Err(error) => {
-            eprintln!("Couldn’t remember the wi-notch update notification: {error}");
+            eprintln!("Couldn’t remember the HexNotch update notification: {error}");
             true
         }
     }

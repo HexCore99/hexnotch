@@ -168,7 +168,7 @@ impl SettingsView {
         div().id("shortcuts").track_focus(&s.focus).on_key_down(cx.listener(Self::capture_key))
             .flex().flex_col().gap(px(16.))
             .child(setting_group("System-wide shortcuts",rows))
-            .when(s.manager.pending(bindings), |d| d.child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Windows couldn’t assign a shortcut. Release it in the other app and WiNotch will retry automatically.")))
+            .when(s.manager.pending(bindings), |d| d.child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Windows couldn’t assign a shortcut. Release it in the other app and HexNotch will retry automatically.")))
             .when_some(s.error,|d,msg|d.child(div().text_color(rgb(0xffafa6)).text_size(px(12.)).child(msg)))
     }
 }

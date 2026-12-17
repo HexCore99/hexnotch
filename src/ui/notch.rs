@@ -2021,7 +2021,7 @@ impl Notch {
         }
         self.update_banner_until
             .filter(|deadline| *deadline > now)
-            .map(|_| format!("wi-notch {version} is available"))
+            .map(|_| format!("HexNotch {version} is available"))
     }
 
     fn render_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {

@@ -138,7 +138,7 @@ mod tests {
     #[test]
     #[ignore = "requires a debug build, Explorer, and live notifications for WINOTCH_TEST_APP_IDS"]
     fn desktop_handoff_without_clicking() {
-        let exe = Path::new("target/debug/wi-notch.exe")
+        let exe = Path::new("target/debug/HexNotch.exe")
             .canonicalize()
             .unwrap();
         let exe = Path::new(exe.to_str().unwrap().trim_start_matches(r"\\?\"));

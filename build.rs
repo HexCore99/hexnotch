@@ -2,13 +2,13 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        println!("cargo:rerun-if-changed=assets/icons/wi-notch.ico");
+        println!("cargo:rerun-if-changed=assets/icons/hexnotch.ico");
         winresource::WindowsResource::new()
-            .set_icon("assets/icons/wi-notch.ico")
-            .set("FileDescription", "WiNotch")
-            .set("ProductName", "WiNotch")
-            .set("OriginalFilename", "wi-notch.exe")
-            .compile_for("wi-notch")
+            .set_icon("assets/icons/hexnotch.ico")
+            .set("FileDescription", "HexNotch")
+            .set("ProductName", "HexNotch")
+            .set("OriginalFilename", "HexNotch.exe")
+            .compile_for("HexNotch")
             .expect("Could not embed Windows app icon and version information");
     }
 

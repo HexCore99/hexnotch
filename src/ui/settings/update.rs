@@ -28,7 +28,7 @@ impl Render for UpdatePage {
             Status::UpToDate => "You’re up to date.".to_owned(),
             Status::Downloading { percent: 100 } => "Preparing the update…".to_owned(),
             Status::Downloading { percent } => format!("Downloading… {percent}%"),
-            Status::Restarting => "Restarting wi-notch…".to_owned(),
+            Status::Restarting => "Restarting HexNotch…".to_owned(),
             Status::Idle => updates.release.as_ref().map_or_else(
                 || "Ready to check".to_owned(),
                 |release| format!("Version {} is available", release.version),

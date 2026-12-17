@@ -126,7 +126,7 @@ pub fn sorted(mut rows: Vec<AppRow>, sort: SortBy) -> Vec<AppRow> {
     rows
 }
 
-const PROTECTED: [&str; 15] = [
+const PROTECTED: [&str; 16] = [
     "system",
     "registry",
     "smss.exe",
@@ -140,6 +140,7 @@ const PROTECTED: [&str; 15] = [
     "dwm.exe",
     "fontdrvhost.exe",
     "wi-notch.exe",
+    "hexnotch.exe",
     "explorer.exe",
     "svchost.exe",
 ];
@@ -331,6 +332,7 @@ mod tests {
     fn protected_is_case_insensitive() {
         assert!(is_protected("CSRSS.EXE"));
         assert!(is_protected("WI-NOTCH.exe"));
+        assert!(is_protected("HexNotch.exe"));
         assert!(is_protected("Memory Compression"));
         assert!(!is_protected("chrome.exe"));
     }
