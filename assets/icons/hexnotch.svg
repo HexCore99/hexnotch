@@ -9,5 +9,5 @@
   <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#tile)"/>
   <path fill="#12152e" d="M14 2h36c-6 0-2 12-11 12H25C16 14 20 2 14 2Z"/>
   <path fill="none" stroke="#12152e" stroke-width="7" stroke-linecap="round"
-        stroke-linejoin="round" d="m13 26 9 22 10-17 10 17 9-22"/>
+        stroke-linejoin="round" d="M19 25v23m26-23v23M19 36.5h26"/>
 </svg>
