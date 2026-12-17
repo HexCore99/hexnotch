@@ -192,8 +192,12 @@ pub fn place_notch(
     let new_width = device_pixels(surface.width).round() as i32 + frame_width;
     let new_height = device_pixels(surface.height).round() as i32 + frame_height;
 
-    let origin =
-        notch_origin_for_height(monitor.bounds, surface.width, visible.size.height, top_gap);
+    let origin = notch_origin_for_height(
+        monitor.bounds,
+        surface.width,
+        visible.origin.y + visible.size.height,
+        top_gap,
+    );
     // SetWindowPos moves the outer window. Offset it to place the visible client area.
     let inset_x = ((client_origin.x - outer.left) as f32 * scale_ratio).round() as i32;
     let inset_y = ((client_origin.y - outer.top) as f32 * scale_ratio).round() as i32;
@@ -203,9 +207,9 @@ pub fn place_notch(
     // Limit mouse input to the panel while GPUI draws into a steady client area.
     let region = RECT {
         left: device_pixels(visible.origin.x).floor() as i32 + inset_x,
-        top: inset_y,
+        top: device_pixels(visible.origin.y).floor() as i32 + inset_y,
         right: device_pixels(visible.origin.x + visible.size.width).ceil() as i32 + inset_x,
-        bottom: device_pixels(visible.size.height).ceil() as i32 + inset_y,
+        bottom: device_pixels(visible.origin.y + visible.size.height).ceil() as i32 + inset_y,
     };
     let mut current_region = RECT::default();
     let radius = device_pixels(gpui::px(shoulder)).ceil() as i32;

@@ -18,6 +18,16 @@ pub(super) fn with_scrollbar(
 ) -> Div {
     let list = list.min_w_0().flex_1().h_full().track_scroll(scroll);
     let handle = scroll.0.borrow().base_handle.clone();
+    with_scroll_handle(theme, id, list, &handle)
+}
+
+pub(super) fn with_scroll_handle(
+    theme: super::palette::Palette,
+    id: &'static str,
+    content: impl IntoElement,
+    scroll: &ScrollHandle,
+) -> Div {
+    let handle = scroll.clone();
     let bar = canvas(
         |_, window, cx| window.use_state(cx, |_, _| Cell::<Option<f32>>::new(None)),
         move |bounds, drag, window, cx| {
@@ -93,7 +103,7 @@ pub(super) fn with_scrollbar(
         .flex()
         .flex_1()
         .min_h_0()
-        .child(list)
+        .child(content)
         .child(div().id(id).w(px(GUTTER)).flex_none().h_full().child(bar))
 }
 

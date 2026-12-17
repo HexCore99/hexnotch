@@ -80,7 +80,7 @@ fn main() {
                 eprintln!("Failed to save the monitor selection: {error}");
             }
         }
-        let surface = Notch::surface_size(height, monitor.bounds.size);
+        let surface = Notch::surface_size(height, monitor.bounds.size, settings.flyout_search);
         let origin = notch_origin(monitor.bounds, surface.width, settings.gap());
         let bounds = Bounds::new(origin, surface);
         let appearance = cx.new(|_| settings);

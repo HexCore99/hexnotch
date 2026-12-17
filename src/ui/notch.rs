@@ -1,4 +1,5 @@
 mod clipboard;
+mod flyout;
 mod focus_history;
 mod navigation;
 mod playback_wave;
@@ -76,12 +77,16 @@ enum Mode {
 #[derive(Default)]
 struct PanelSelection {
     page: Option<Page>,
+    before_search: Option<Page>,
     notifications: bool,
     suspended_calendar: Option<Calendar>,
 }
 
 impl PanelSelection {
     fn select_page(&mut self, page: Page) {
+        if page == Page::Search && self.page != Some(page) {
+            self.before_search = self.page;
+        }
         self.page = Some(page);
         self.notifications = false;
         self.suspended_calendar = None;
@@ -201,6 +206,7 @@ pub struct Notch {
     shelf: Shelf,
     clipboard: Clipboard,
     screen_time: screen_time::ScreenTime,
+    flyout: Option<flyout::Flight>,
     search: search::Search,
     task_manager: task_manager::TaskManager,
     list_images: ListImages,
@@ -296,12 +302,17 @@ impl Notch {
         .size(px(0.0))
     }
 
-    pub fn surface_size(compact_height: f32, screen: Size<Pixels>) -> Size<Pixels> {
+    pub fn surface_size(compact_height: f32, screen: Size<Pixels>, flyout: bool) -> Size<Pixels> {
         let compact_height = compact_height.max(CHROME_HEIGHT);
         size(
             px(MAX_OPEN_WIDTH as f32 + SURFACE_PADDING).min(screen.width),
             px(compact_height + TOOLBAR_HEIGHT + MAX_LIST_HEIGHT + PROMPT_HEIGHT)
                 .max(px(MAX_OPEN_HEIGHT as f32 + PROMPT_HEIGHT + SURFACE_PADDING))
+                .max(if flyout {
+                    px(flyout::SURFACE_HEIGHT)
+                } else {
+                    px(0.)
+                })
                 .min(screen.height),
         )
     }
@@ -383,6 +394,11 @@ impl Notch {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && this.keyboard_open {
+                if this.flyout.is_some() && this.mode == Mode::Expanded(Some(Page::Search)) {
+                    this.hovered = false;
+                    this.suppress_hover = true;
+                    this.set_mode(this.hover_mode(), cx);
+                }
                 this.keyboard_open = false;
                 cx.notify();
             }
@@ -718,6 +734,7 @@ impl Notch {
             shelf,
             clipboard,
             screen_time: screen_time::ScreenTime::default(),
+            flyout: None,
             search: search::Search::new(cx),
             task_manager: task_manager::TaskManager::default(),
             list_images: ListImages::default(),
@@ -1608,7 +1625,11 @@ impl Notch {
         let Some(monitor) = self.placement_monitor(settings) else {
             return;
         };
-        let surface = Self::surface_size(self.compact_size.1, monitor.bounds.size);
+        let surface = Self::surface_size(
+            self.compact_size.1,
+            monitor.bounds.size,
+            settings.flyout_search || self.flyout.is_some(),
+        );
         if let Err(error) = crate::windows::window::place_notch(
             window,
             cx,
@@ -1623,7 +1644,7 @@ impl Notch {
     }
 
     fn shoulder(&self, s: &AppearanceSettings) -> f32 {
-        if s.layout.floating {
+        if s.layout.floating || self.flyout.is_some() {
             0.
         } else {
             12_f32.min(self.height)
@@ -1631,6 +1652,9 @@ impl Notch {
     }
 
     fn visible_bounds(&self, surface_width: Pixels) -> Bounds<Pixels> {
+        if let Some(flight) = &self.flyout {
+            return flight.bounds(surface_width);
+        }
         let width = self.width + self.volume_stretch.abs();
         let width = px(width).min(surface_width);
         let left = ((surface_width - width + px(self.volume_stretch)) / 2.0)
@@ -1732,6 +1756,9 @@ impl Render for Notch {
         if self.music_player.read(cx).theme != palette {
             self.music_player
                 .update(cx, |player, _| player.theme = palette);
+        }
+        if let Some(flyout) = self.render_flyout(window, cx) {
+            return flyout;
         }
         let body = self.render_notch(window, cx);
         let settings = self.appearance.read(cx);
@@ -1903,7 +1930,7 @@ impl Notch {
             .placement_monitor(settings)
             .map(|monitor| monitor.bounds.size)
             .unwrap_or_else(|| window.viewport_size());
-        let surface = Self::surface_size(self.compact_size.1, screen);
+        let surface = Self::surface_size(self.compact_size.1, screen, settings.flyout_search);
         let page_width = f32::from(screen.width).min(settings.layout.open_width as f32);
         let update_banner = self.update_banner(now, cx);
         let pomodoro_prompt =
@@ -2636,7 +2663,7 @@ impl Notch {
                 visible_page == Some(Page::Search) && page_body_visible,
                 |notch| {
                     notch.child(
-                        self.search_panel(page_width, search_height, cx)
+                        self.search_panel(page_width, search_height, window, cx)
                             .relative()
                             .opacity(content_opacity),
                     )

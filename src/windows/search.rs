@@ -72,9 +72,9 @@ impl Kind {
     fn search_order(self) -> u8 {
         match self {
             Self::App => 0,
-            Self::Folder => 1,
-            Self::File => 2,
-            Self::All => 3,
+            Self::Folder => 2,
+            Self::File => 3,
+            Self::All => 4,
         }
     }
 }
@@ -349,7 +349,11 @@ impl Request {
             };
             let depth = source.depth();
             let rank = cost + depth.min(24) * 4;
-            let priority = kind.search_order();
+            let priority = if matches!(&source, Source::Existing(hit) if hit.is_system_setting()) {
+                1
+            } else {
+                kind.search_order()
+            };
             if best.len() == LIMIT {
                 let ((p, r, n, _, _), _) = best.last_key_value().unwrap();
                 if (priority, rank, lower) > (*p, *r, String::as_str(n)) {
@@ -1352,6 +1356,29 @@ mod tests {
                 .iter()
                 .all(|h| !h.is_system_setting())
         );
+    }
+
+    #[test]
+    fn apps_precede_settings_even_when_a_setting_was_opened_recently() {
+        let mut apps = settings::entries();
+        let setting = apps[0].path.clone();
+        apps.push(Hit {
+            kind: Kind::App,
+            name: "Environment helper".into(),
+            path: r"C:\helper.exe".into(),
+        });
+        let request = Request {
+            scan_id: 0,
+            id: 1,
+            query: "environment".into(),
+            kind: Kind::All,
+            roots: vec![],
+            recent: vec![setting],
+            favorites: vec![],
+        };
+        let results = request.search(&apps, &Index::default(), || false).unwrap();
+        assert_eq!(results.hits[0].path, apps[2].path);
+        assert!(results.hits[1..].iter().all(Hit::is_system_setting));
     }
 
     #[test]
