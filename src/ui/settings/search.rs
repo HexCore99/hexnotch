@@ -251,7 +251,19 @@ impl Render for SearchPage {
                 ),
             )
         });
+        let flyout = self.settings.read(cx).flyout_search;
+        let switch =
+            setting_switch("flyout-search", flyout).on_press(cx.listener(move |page, _, _, cx| {
+                page.save_failed = update_settings(
+                    &page.settings,
+                    |settings| settings.flyout_search = !flyout,
+                    cx,
+                )
+                .is_err();
+                cx.notify();
+            }));
         super::page_stack()
+            .child(setting_group("Appearance", [setting_row("Flyout Search", switch)]))
             .child(setting_group("Search locations", [
                 setting_row("Folders", super::action("Add folders…", true).on_press(cx.listener(|p,_,_,cx|p.pick(cx)))),
                 setting_row("Search index", div().flex().gap(px(6.)).child(rescan)

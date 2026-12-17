@@ -1,0 +1,414 @@
+use super::*;
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+pub(super) const SURFACE_HEIGHT: f32 = 1024.;
+const MAX_HEIGHT: f32 = 790.;
+const TURN_END: f32 = 0.71;
+
+fn ease(t: f32, start: f32, end: f32) -> f32 {
+    let x = ((t - start) / (end - start)).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+fn mix(a: f32, b: f32, x: f32) -> f32 {
+    a + (b - a) * x
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Flight {
+    progress: f32,
+    last: Instant,
+    opening: bool,
+    source: (f32, f32),
+    panel: (f32, f32, f32),
+    resize: (f32, f32, Instant),
+}
+
+impl Flight {
+    // Retarget from the last displayed height. Pending queries keep their previous
+    // target so clearing stale hits between keystrokes never collapses the list.
+    fn resize_panel(&mut self, now: Instant, target: Option<f32>, reduced: bool) -> bool {
+        if let Some(to) = target
+            && to != self.resize.1
+        {
+            self.resize = (self.panel.1, to, now);
+        }
+        let (from, to, start) = self.resize;
+        let phase = if reduced {
+            1.
+        } else {
+            ease(now.saturating_duration_since(start).as_secs_f32(), 0., 0.22)
+        };
+        self.panel.1 = mix(from, to, phase);
+        phase < 1. && from != to
+    }
+
+    pub(super) fn bounds(&self, surface: Pixels) -> Bounds<Pixels> {
+        let (width, height, top) = self.panel;
+        // Keep the native clip stable during the turn, then release the empty space above Search.
+        let (w, y) = if self.progress == 1. && self.opening {
+            (width, top)
+        } else {
+            ((self.source.0 + 24.).max(width), 0.)
+        };
+        let w = px(w).min(surface);
+        Bounds::new(
+            point((surface - w) / 2., px(y)),
+            size(w, px(top + height - y)),
+        )
+    }
+
+    fn advance(&mut self, now: Instant, open: bool, duration: u32, reduced: bool) {
+        if self.opening != open {
+            self.last = now;
+            self.opening = open;
+        }
+        let step = now.saturating_duration_since(self.last).as_secs_f32() * 1000. / duration as f32;
+        self.last = now;
+        self.progress = if reduced {
+            if open { 1. } else { 0. }
+        } else if open {
+            (self.progress + step).min(1.)
+        } else {
+            (self.progress - step).max(0.)
+        };
+    }
+}
+
+impl Notch {
+    pub(super) fn render_flyout(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let settings = self.appearance.read(cx);
+        let open = settings.flyout_search
+            && self.mode == Mode::Expanded(Some(Page::Search))
+            && self.calendar.is_none()
+            && settings.page_visible(Page::Search);
+        if !open && self.flyout.is_none() {
+            return None;
+        }
+
+        let now = Instant::now();
+        let layout = settings.layout;
+        let duration = settings.animation.duration_ms(open);
+        let screen = self
+            .placement_monitor(settings)
+            .map_or(window.viewport_size(), |m| m.bounds.size);
+        let surface = Self::surface_size(self.compact_size.1, screen, true);
+        let width = (layout.open_width as f32)
+            .max(680.)
+            .min(f32::from(surface.width));
+        // A large floating-notch gap is clamped by native placement. Reserve
+        // enough room for Search even when the configured gap is near the bottom.
+        let available = (f32::from(screen.height) - settings.gap() as f32)
+            .max(520.)
+            .min(f32::from(surface.height));
+        let top = (available * 0.16).min(180.);
+        let limit = (available - top - 24.).clamp(1., MAX_HEIGHT);
+        let target = self.search.flyout_height().map(|h| h.min(limit));
+        let initial = target.unwrap_or(360_f32.min(limit));
+        let previous = self.flyout.map(|f| f.bounds(surface.width));
+        let mut flight = self.flyout.unwrap_or(Flight {
+            progress: 0.,
+            opening: true,
+            last: now,
+            source: (self.width, self.height),
+            panel: (width, initial, top),
+            resize: (initial, initial, now),
+        });
+        if self.flyout.is_none() {
+            if !self.keyboard_open || !window.is_window_active() {
+                self.hotkeys.remember_focus();
+                window.activate_window();
+            }
+            self.keyboard_open = true;
+            self.hover_timer = None;
+            self.animation = None;
+            self.page_switch = None;
+            self.closing_panel = None;
+            self.volume_stretch = 0.;
+        }
+        // A flyout has no navigation bar. Keep the previous page reachable on hover.
+        if !open
+            && matches!(self.mode, Mode::Compact | Mode::Collapsed)
+            && self.selection.page == Some(Page::Search)
+            && let Some(page) = self
+                .selection
+                .before_search
+                .filter(|p| settings.page_visible(*p))
+                .or_else(|| settings.visible_pages().find(|p| *p != Page::Search))
+        {
+            self.selection.select_page(page);
+        }
+        flight.panel.0 = width;
+        flight.panel.2 = top;
+        let resizing = open && flight.resize_panel(now, target, cx.reduce_motion());
+        let height = flight.panel.1;
+        flight.advance(now, open, duration, cx.reduce_motion());
+        let t = flight.progress;
+        if !open && t == 0. {
+            self.flyout = None;
+            (self.width, self.height) = flight.source;
+            self.target_size = flight.source;
+            self.closing_panel = None;
+            self.sync_placement(window, cx);
+            return None;
+        }
+        // Once the source has disappeared, return directly to the resting notch
+        // even if the user entered Search from a full-height page.
+        if open && t == 1. {
+            flight.source = if self.always_minimal {
+                COLLAPSED_SIZE
+            } else {
+                self.compact_size
+            };
+        }
+        self.flyout = Some(flight);
+        if previous != Some(flight.bounds(surface.width)) {
+            self.sync_placement(window, cx);
+        }
+        if !open || t < 1. || resizing {
+            window.request_animation_frame();
+        }
+        self.hotkeys.set_escape_enabled(open);
+        self.sync_task_manager(window, cx);
+        self.sync_search(cx);
+        self.list_images.begin_frame(Some(Page::Search), window);
+        let theme = self.palette;
+        let mut root = div().relative().size_full();
+        let mut clip = width;
+        if t < 1. {
+            let ribbon = Ribbon::new(flight, layout);
+            // Reveal a fixed-size layout inside the narrowest part of the expanding ribbon.
+            // Keep the input mounted so typing works from the first frame.
+            clip = if t <= 0.85 {
+                0.
+            } else {
+                ribbon.half * 2. * (1. - 0.64 * ribbon.taper)
+            };
+            root = root.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        ribbon.paint(bounds, theme.fill(), window);
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
+        if open {
+            self.search
+                .input
+                .update(cx, |input, cx| input.focus_field(window, cx));
+        }
+        if t < 0.10 && flight.source == self.compact_size {
+            root = root.child(
+                div()
+                    .absolute()
+                    .w_full()
+                    .h(px(flight.source.1))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_weight(FontWeight(600.))
+                    .text_color(rgb(theme.ink()))
+                    .opacity(1. - ease(t, 0., 0.10))
+                    .child(self.clock.clone()),
+            );
+        }
+        let opacity = ease(t, 0.85, 1.);
+        let panel = div()
+            .absolute()
+            .top(px(top))
+            .left((surface.width - px(clip)) / 2.)
+            .w(px(clip))
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .rounded(px(layout.open_corners as f32))
+            .when(t == 1., |d| d.bg(rgba(theme.fill())))
+            .text_color(rgb(theme.ink()))
+            .font_weight(FontWeight(600.))
+            .child(self.search_panel(width, height - 12., window, cx).opacity(opacity));
+        Some(root.child(panel))
+    }
+}
+
+// A horizontal section of the ribbon turns around its vertical axis. The leading
+// edge starts first. Both ends advance through TAU, even after their first crossing.
+struct Ribbon {
+    top: f32,
+    height: f32,
+    half: f32,
+    taper: f32,
+    turn: [f32; 2],
+    shoulder: f32,
+    radii: [f32; 2],
+}
+
+impl Ribbon {
+    fn new(f: Flight, layout: crate::appearance::Layout) -> Self {
+        let t = f.progress;
+        let (width, height, y) = f.panel;
+        let spread = ease(t, TURN_END, 0.965);
+        let pull = ease(t, 0., 0.37);
+        let gather = ease(t, 0., 0.24);
+        let detach = ease(t, 0.29, TURN_END);
+        let top = y * detach;
+        let bottom = mix(f.source.1, y + height, ease(t, 0.015, 0.64));
+        let strip = mix(
+            f.source.0,
+            (layout.closed_width as f32).clamp(110., 176.),
+            gather,
+        );
+        let closed = (layout.closed_corners as f32).min(f.source.1 / 2.);
+        let radius = layout.open_corners as f32;
+        Self {
+            top,
+            height: bottom - top,
+            half: mix(strip, width, spread) * 0.5,
+            taper: pull * (1. - spread),
+            turn: [TAU * ease(t, 0.265, TURN_END), TAU * ease(t, 0.015, 0.535)],
+            shoulder: if layout.floating {
+                0.
+            } else {
+                12_f32.min(f.source.1) * (1. - ease(t, 0., 0.2))
+            },
+            radii: [
+                mix(if layout.floating { closed } else { 0. }, radius, detach),
+                mix(closed, radius, spread),
+            ],
+        }
+    }
+
+    fn edge(&self, v: f32, side: f32, inset: f32) -> Point<Pixels> {
+        let (sin, cos) = mix(self.turn[0], self.turn[1], v).sin_cos();
+        let waist = v * (1.55 - 0.95 * v);
+        let w = self.half * (1. - self.taper * waist) - inset;
+        let shoulder = if self.shoulder > 0. {
+            let a = (1. - v * self.height / self.shoulder).max(0.);
+            self.shoulder * (1. - (1. - a * a).sqrt())
+        } else {
+            0.
+        };
+        point(
+            px(side * (w * cos + shoulder)),
+            px(self.top + v * self.height + side * sin * 10. * self.taper),
+        )
+    }
+
+    fn paint(&self, bounds: Bounds<Pixels>, color: u32, window: &mut Window) {
+        let center = bounds.origin + point(bounds.size.width / 2., px(0.));
+        let mut path = PathBuilder::fill();
+        let [a, b] = self.radii;
+        path.move_to(center + self.edge(0., -1., a));
+        for side in [1., -1.] {
+            let rev = side < 0.;
+            let (r, s) = if rev { (b, a) } else { (a, b) };
+            let mut vertex = |y: f32, inset: f32| {
+                let v = y / self.height;
+                path.line_to(center + self.edge(if rev { 1. - v } else { v }, side, inset));
+            };
+            for i in 0..=8 {
+                let (sin, cos) = (FRAC_PI_2 * i as f32 / 8.).sin_cos();
+                vertex(r * (1. - cos), r * (1. - sin));
+            }
+            for i in 1..48 {
+                vertex(mix(r, self.height - s, i as f32 / 48.), 0.);
+            }
+            for i in 0..=8 {
+                let (sin, cos) = (FRAC_PI_2 * i as f32 / 8.).sin_cos();
+                vertex(self.height - s * (1. - sin), s * (1. - cos));
+            }
+        }
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, rgba(color));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Flight, Instant, Ribbon, TAU, TURN_END, px};
+    use crate::appearance::Layout;
+
+    fn flight(progress: f32) -> Flight {
+        Flight {
+            progress,
+            last: Instant::now(),
+            opening: true,
+            source: (160., 30.),
+            panel: (505., 211., 259.),
+            resize: (211., 211., Instant::now()),
+        }
+    }
+
+    #[test]
+    fn resizing_retargets_without_moving_the_input_or_collapsing_while_waiting() {
+        let mut f = flight(1.);
+        let start = f.last;
+        assert!(f.resize_panel(start, Some(777.), false));
+        assert!(f.resize_panel(start + Duration::from_millis(110), None, false));
+        let halfway = f.panel.1;
+        assert!((halfway - 494.).abs() < 0.1);
+        let now = start + Duration::from_millis(110);
+        assert!(f.resize_panel(now, Some(389.), false));
+        assert_eq!(f.panel.1, halfway);
+        assert!(!f.resize_panel(now + Duration::from_millis(220), None, false));
+        assert_eq!(f.panel, (505., 389., 259.));
+        assert!(!f.resize_panel(now, Some(777.), true));
+        assert_eq!(f.panel.1, 777.);
+    }
+
+    #[test]
+    fn lower_edge_leads_one_full_turn_before_spreading() {
+        let mut last = [0., 0.];
+        let mut crossings = 0;
+        for i in 0..=100 {
+            let t = i as f32 / 100.;
+            let r = Ribbon::new(flight(t), Layout::default());
+            let [top, bottom] = r.turn;
+            assert!(top >= last[0] && bottom >= last[1] && bottom >= top);
+            if bottom.cos().is_sign_negative() != last[1].cos().is_sign_negative() {
+                crossings += 1;
+            }
+            if t <= TURN_END {
+                assert_eq!(r.half, 80.);
+            } else {
+                assert_eq!(r.turn, [TAU; 2]);
+            }
+            last = r.turn;
+        }
+        assert_eq!(crossings, 2);
+        let r = Ribbon::new(flight(1.), Layout::default());
+        assert_eq!((r.half * 2., r.height, r.top), (505., 211., 259.));
+        assert_eq!(r.shoulder, 0.);
+    }
+
+    #[test]
+    fn reversal_preserves_position_and_ignores_open_idle_time() {
+        let mut f = flight(0.5);
+        let start = f.last;
+        f.advance(start, false, 800, false);
+        assert_eq!(f.progress, 0.5);
+        f.advance(start + Duration::from_millis(200), false, 800, false);
+        assert_eq!(f.progress, 0.25);
+        f.advance(f.last, true, 800, true);
+        assert_eq!(f.progress, 1.);
+        assert_eq!(f.bounds(px(892.)).origin.y, px(259.));
+        f.advance(start + Duration::from_secs(30), false, 800, false);
+        assert_eq!(f.progress, 1.);
+        f.advance(f.last + Duration::from_millis(200), false, 800, false);
+        assert_eq!(f.progress, 0.75);
+        assert_eq!(f.bounds(px(892.)).origin.y, px(0.));
+        f.advance(f.last, false, 800, true);
+        assert_eq!(f.progress, 0.);
+    }
+}
