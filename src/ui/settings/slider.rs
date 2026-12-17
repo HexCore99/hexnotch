@@ -16,7 +16,10 @@ impl Drag {
             + ((max - min) as f32
                 * (f32::from(x - self.left) / f32::from(self.width).max(1.)).clamp(0., 1.))
             .round() as u32;
-        ((raw + S::STEP / 2) / S::STEP * S::STEP).clamp(min, max)
+        S::clamp_value(
+            self.row,
+            ((raw + S::STEP / 2) / S::STEP * S::STEP).clamp(min, max),
+        )
     }
 }
 
@@ -27,15 +30,27 @@ pub(super) trait SliderPage: Sized + 'static {
     const UNIT: &'static str = "px";
     fn drag(&mut self) -> &mut Option<Drag>;
     fn commit(&mut self, row: usize, value: u32, cx: &mut Context<Self>);
+    fn clamp_value(_row: usize, value: u32) -> u32 {
+        value
+    }
+    fn preview(&mut self, _row: usize, _value: u32, _cx: &mut Context<Self>) {}
     fn track_drag(cx: &Context<Self>) -> impl IntoElement {
         let motion = cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            let mut changed = None;
             if let Some(drag) = this.drag().as_mut() {
                 if event.pressed_button == Some(MouseButton::Left) {
-                    drag.value = drag.at::<Self>(event.position.x)
+                    let value = drag.at::<Self>(event.position.x);
+                    if value != drag.value {
+                        drag.value = value;
+                        changed = Some((drag.row, value));
+                    }
                 } else {
                     *this.drag() = None;
                 }
                 cx.notify();
+            }
+            if let Some((row, value)) = changed {
+                this.preview(row, value, cx);
             }
         });
         let release = cx.listener(|this, event: &MouseUpEvent, _, cx| {
@@ -139,6 +154,7 @@ pub(super) trait SliderPage: Sized + 'static {
                         };
                         drag.value = drag.at::<Self>(event.position.x);
                         *this.drag() = Some(drag);
+                        this.preview(row, drag.value, cx);
                         cx.notify();
                     }),
                 )
@@ -148,4 +164,27 @@ pub(super) trait SliderPage: Sized + 'static {
 
 pub(super) fn row_box() -> Div {
     div().flex_none().flex().items_center().px(px(12.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Drag, SliderPage};
+    use gpui::px;
+    #[test]
+    fn page_height_tracks_share_a_pixel_scale_but_keep_safe_minimums() {
+        use crate::{appearance::NotchPage, ui::settings::pages::Pages};
+        let x = Pages::TRACK * (264. - 211.) / (420. - 211.);
+        for (row, page) in NotchPage::DEFAULT_ORDER.into_iter().enumerate() {
+            let drag = Drag {
+                row,
+                left: px(0.),
+                width: px(Pages::TRACK),
+                value: 264,
+            };
+            assert_eq!(drag.at::<Pages>(px(x)), 264, "{page:?}");
+            assert_eq!(drag.at::<Pages>(px(-20.)), page.minimum_height());
+            assert_eq!(drag.at::<Pages>(px(Pages::TRACK + 20.)), 420);
+            assert_eq!(Pages::ROWS[row], ("Height", 211, 420));
+        }
+    }
 }

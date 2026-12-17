@@ -83,6 +83,7 @@ impl Notch {
     ) -> Option<Div> {
         let settings = self.appearance.read(cx);
         let open = settings.flyout_search
+            && self.height_preview.is_none()
             && self.mode == Mode::Expanded(Some(Page::Search))
             && self.calendar.is_none()
             && settings.page_visible(Page::Search);
@@ -235,7 +236,10 @@ impl Notch {
             .when(t == 1., |d| d.bg(rgba(theme.fill())))
             .text_color(rgb(theme.ink()))
             .font_weight(FontWeight(600.))
-            .child(self.search_panel(width, height - 12., window, cx).opacity(opacity));
+            .child(
+                self.search_panel(width, height - 12., window, cx)
+                    .opacity(opacity),
+            );
         Some(root.child(panel))
     }
 }

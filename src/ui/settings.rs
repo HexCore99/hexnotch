@@ -151,7 +151,7 @@ impl SettingsView {
                     shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
                     general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),
                     appearance_page: cx.new(|_| AppearancePage::new(appearance.clone())),
-                    pages: cx.new(|_| pages::Pages::new(appearance.clone())),
+                    pages: cx.new(|cx| pages::Pages::new(appearance.clone(), notch.clone(), cx)),
                     popups_page: cx.new(|_| popups::PopupsPage::new(appearance.clone())),
                     animation_page: cx.new(|_| AnimationPage::new(appearance.clone())),
                     display_page: cx.new(|_| DisplayPage::new(appearance.clone())),
@@ -167,6 +167,9 @@ impl SettingsView {
     }
 
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != Page::Pages {
+            self.pages.update(cx, |pages, cx| pages.end_preview(cx));
+        }
         self.shortcuts.recording = None;
         self.page = page;
         cx.notify();

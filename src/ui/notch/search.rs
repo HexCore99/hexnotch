@@ -38,6 +38,35 @@ fn section(hit: &Hit) -> &'static str {
     }
 }
 
+fn file_visual(name: &str) -> (&'static str, &'static str, u32) {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "mpeg" | "mpg" | "mts"
+        | "m2ts" | "flv" => ("search-video.svg", "Video", 0xb178e8),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tif" | "tiff"
+        | "heic" | "avif" | "raw" => ("search-image.svg", "Image", 0x3c9e80),
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" => {
+            ("music.svg", "Audio", 0xd17a40)
+        }
+        "torrent" => ("search-torrent.svg", "Torrent", 0x639638),
+        "zip" | "rar" | "7z" | "gz" | "tar" | "bz2" | "xz" | "zst" | "iso" => {
+            ("search-archive.svg", "Archive", 0xc89438)
+        }
+        "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "json" | "toml" | "yaml" | "yml" | "html"
+        | "css" | "svelte" | "c" | "cpp" | "h" | "hpp" | "cs" | "go" | "java" | "sql" | "sh"
+        | "ps1" => ("search-code.svg", "Code", 0x599ee0),
+        "pdf" => ("search-document.svg", "PDF", 0xd96161),
+        "xls" | "xlsx" | "ods" | "csv" => ("search-spreadsheet.svg", "Spreadsheet", 0x3c9e68),
+        "txt" | "md" | "rtf" | "doc" | "docx" | "odt" | "log" | "ppt" | "pptx" | "odp" => {
+            ("search-document.svg", "Document", 0x699fe0)
+        }
+        _ => ("search-file.svg", "File", 0x8ebffb),
+    }
+}
+
 // Headings occupy scroll children, but never result indices or keyboard stops.
 fn result_child(hits: &[Hit], selected: usize) -> usize {
     let headings = hits
@@ -447,9 +476,17 @@ impl Notch {
             cx.notify();
             return;
         }
-        let launch = (hit.kind == Kind::App && matches!(action, Action::Open | Action::Admin))
-            .then(|| hit.path.clone());
+        let executable = hit.kind == Kind::File
+            && hit
+                .path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+        let launch = ((hit.kind == Kind::App || executable)
+            && matches!(action, Action::Open | Action::Admin))
+        .then(|| hit.path.clone());
         let result = hit.clone().perform(action);
+        let handle = window.window_handle();
         let generation = self.search.generation;
         if !matches!(action, Action::CopyPath | Action::Shortcut) {
             window.blur(cx);
@@ -461,6 +498,8 @@ impl Notch {
                 if let Some(path) = launch
                     && matches!(result, Ok(Ok(None)))
                 {
+                    let close_search = n.search.generation == generation
+                        && n.mode == super::Mode::Expanded(Some(Page::Search));
                     let saved = crate::ui::settings::update_settings(
                         &n.appearance,
                         |settings| remember_app(&mut settings.recent_apps, path),
@@ -471,6 +510,21 @@ impl Notch {
                     }
                     if saved.is_err() {
                         n.search.message = Some("Couldn’t save recent apps");
+                    }
+                    if close_search {
+                        let owner = cx.weak_entity();
+                        let current_generation = n.search.generation;
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                let _ = owner.update(cx, |n, cx| {
+                                    if n.search.generation == current_generation
+                                        && n.mode == super::Mode::Expanded(Some(Page::Search))
+                                    {
+                                        n.dismiss_notch(window, cx);
+                                    }
+                                });
+                            });
+                        });
                     }
                     cx.notify();
                     return;
@@ -504,6 +558,7 @@ impl Notch {
             .contains(&hit.path);
         let folder = hit.kind == Kind::Folder;
         let theme = self.palette;
+        let (file_symbol, file_label, file_color) = file_visual(&hit.name);
         let (title, symbol, color, second) = match hit.kind {
             Kind::App if hit.is_system_setting() => (
                 hit.system_setting_label().unwrap_or("Settings"),
@@ -524,9 +579,9 @@ impl Notch {
                 (Terminal, "Open in terminal", "menu-terminal.svg"),
             ),
             _ => (
-                "File",
-                "search-file.svg",
-                0x9bc5ff,
+                file_label,
+                file_symbol,
+                file_color,
                 (OpenWith, "Open with", "display-fill.svg"),
             ),
         };
@@ -830,7 +885,7 @@ impl Notch {
                             theme.accent(),
                         ),
                         Kind::Folder => ("search-folder.svg", "Folder", 0xf2c15a),
-                        Kind::File => ("search-file.svg", "File", 0x8ebffb),
+                        Kind::File => file_visual(&hit.name),
                         _ => ("display-fill.svg", "App", 0x70e7d1),
                     };
                     let target = hit.clone();
@@ -1176,6 +1231,30 @@ fn parent_label(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Kind, PathBuf, View, next_filter, remember_app};
+
+    #[test]
+    fn file_categories_use_registered_icons_and_unambiguous_extensions() {
+        use gpui::AssetSource;
+        let cases = [
+            ("Clip.MP4", "Video"),
+            ("recording.m2ts", "Video"),
+            ("photo.HEIC", "Image"),
+            ("download.torrent", "Torrent"),
+            ("song.flac", "Audio"),
+            ("backup.tar.gz", "Archive"),
+            ("source.ts", "Code"),
+            ("report.PDF", "PDF"),
+            ("budget.csv", "Spreadsheet"),
+            ("বাংলা.txt", "Document"),
+            ("README", "File"),
+            ("clip.mp4.unknown", "File"),
+        ];
+        for (name, expected) in cases {
+            let (icon, label, _) = super::file_visual(name);
+            assert_eq!(label, expected, "{name}");
+            assert!(crate::icons::Icons.load(icon).unwrap().is_some(), "{icon}");
+        }
+    }
 
     #[test]
     fn result_scrolling_counts_headings_but_selection_counts_hits() {

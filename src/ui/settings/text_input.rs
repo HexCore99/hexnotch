@@ -90,6 +90,14 @@ impl TextInput {
         self.focus.focus(window, cx);
     }
 
+    pub(in crate::ui) fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.reset_caret();
+        self.marked = None;
+        self.anchor = 0;
+        self.cursor = self.value.len();
+        cx.notify();
+    }
+
     pub(in crate::ui) fn clear(&mut self, cx: &mut Context<Self>) {
         self.replace(0..self.value.len(), "", cx);
     }
