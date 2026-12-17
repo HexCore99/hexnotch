@@ -1,6 +1,6 @@
 ---
 name: gpui-performance
-description: Profile and reduce WiNotch CPU, GPU, idle power, redraws, animation stutter or memory growth, and compare release builds under repeatable workloads.
+description: Profile and reduce HexNotch CPU, GPU, idle power, redraws, animation stutter or memory growth, and compare release builds under repeatable workloads.
 ---
 
 # Attribute the cost before tuning

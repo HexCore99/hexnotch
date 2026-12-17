@@ -2,8 +2,8 @@
 
 ## Launch the intended binary
 
-- For the portable path, build with `cargo build --locked` and launch `target/debug/wi-notch.exe` directly. Check running paths and PIDs first to avoid competing hotkeys. Use a disposable test account or child-only absolute LOCALAPPDATA directory for synthetic data under `wi-notch`. This redirects app storage only. Portable startup registration, global input, clipboard and notifications can still affect the real desktop. Record and restore any changed system state.
-- For notification identity, read `packaging/README.md`. On x64 MSVC, `.cargo/config.toml` routes `cargo run --locked` via `packaging/run-dev.cmd` to register and launch Winoch. First registration needs Developer Mode. Verify the launched copy under the development package. Test allowed and denied paths as available. Record other Windows versions as exploratory.
+- For the portable path, build with `cargo build --locked` and launch `target/debug/HexNotch.exe` directly. Check running paths and PIDs first to avoid competing hotkeys. Use a disposable test account or child-only absolute LOCALAPPDATA directory for synthetic data under `wi-notch`. This redirects app storage only. Portable startup registration, global input, clipboard and notifications can still affect the real desktop. Record and restore any changed system state.
+- For notification identity, read `packaging/README.md`. On x64 MSVC, `.cargo/config.toml` routes `cargo run --locked` via `packaging/run-dev.cmd` to register and launch HexNotch. First registration needs Developer Mode. Verify the launched copy under the development package. Test allowed and denied paths as available. Record other Windows versions as exploratory.
 
 ## Capture and compare
 
