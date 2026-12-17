@@ -160,6 +160,27 @@ pub fn change_output(change: OutputChange) -> ::windows::core::Result<()> {
     result
 }
 
+/// Called off the UI thread. Use the displayed endpoint's ID so a device switch
+/// during a drag cannot redirect the request to a different output.
+pub fn set_output_level(device_id: &str, percent: u8) -> ::windows::core::Result<()> {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    let result = (|| unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)?;
+        let id: Vec<_> = device_id.encode_utf16().chain(Some(0)).collect();
+        let device = devices.GetDevice(PCWSTR(id.as_ptr()))?;
+        let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_INPROC_SERVER, None)?;
+        endpoint
+            .SetMasterVolumeLevelScalar(f32::from(percent.min(100)) / 100., std::ptr::null())?;
+        if percent > 0 {
+            endpoint.SetMute(false, std::ptr::null())?;
+        }
+        Ok(())
+    })();
+    unsafe { CoUninitialize() };
+    result
+}
+
 pub fn microphone_muted() -> Option<bool> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
     let result = (|| unsafe {
@@ -212,4 +233,17 @@ fn read_endpoint(read_peak: bool) -> Option<OutputVolume> {
         },
         peak,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "Reads the current Windows output endpoint and volume"]
+    fn native_output_volume() {
+        let output = super::read_default_output(false).expect("No default audio output");
+        eprintln!(
+            "Output {}: {}%, muted={}",
+            output.device_id, output.volume.percent, output.volume.muted
+        );
+    }
 }

@@ -42,6 +42,7 @@ impl AssetSource for Icons {
             "tomato.svg" => include_bytes!("../assets/icons/tomato.svg"),
             "tomato-leaves.svg" => include_bytes!("../assets/icons/tomato-leaves.svg"),
             "volume-high.svg" => include_bytes!("../assets/icons/volume-high.svg"),
+            "brightness.svg" => include_bytes!("../assets/icons/brightness.svg"),
             "volume-low.svg" => include_bytes!("../assets/icons/volume-low.svg"),
             "volume-medium.svg" => include_bytes!("../assets/icons/volume-medium.svg"),
             "volume-mute.svg" => include_bytes!("../assets/icons/volume-mute.svg"),

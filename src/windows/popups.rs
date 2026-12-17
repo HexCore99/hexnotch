@@ -1,14 +1,14 @@
 use crate::appearance::Popups;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU8, Ordering},
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicU8, Ordering},
 };
+mod bluetooth;
+mod brightness;
+mod ddc;
+pub use brightness::Control as BrightnessControl;
 use windows::{
-    Devices::{
-        Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice},
-        Enumeration::{DeviceInformation, DeviceWatcher},
-    },
-    Foundation::TypedEventHandler,
+    Devices::Enumeration::DeviceWatcher,
     Win32::{
         Foundation::{HANDLE, LPARAM, WPARAM},
         System::{
@@ -30,14 +30,22 @@ pub enum Status {
     Caps(bool),
     Mic(bool),
     Brightness(u8),
+    MonitorBrightness(String, u8),
     Bluetooth(String),
 }
 impl Status {
+    pub fn brightness(&self) -> Option<(&str, u8)> {
+        match self {
+            Self::Brightness(level) => Some(("Brightness", *level)),
+            Self::MonitorBrightness(display, level) => Some((display, *level)),
+            _ => None,
+        }
+    }
     pub fn enabled(&self, p: Popups) -> bool {
         match self {
             Self::Caps(_) => p.caps_lock,
             Self::Mic(_) => p.microphone,
-            Self::Brightness(_) => p.brightness,
+            Self::Brightness(_) | Self::MonitorBrightness(..) => p.brightness,
             Self::Bluetooth(_) => p.bluetooth,
         }
     }
@@ -46,11 +54,19 @@ impl Status {
             Self::Caps(on) => format!("Caps Lock {}", if *on { "on" } else { "off" }),
             Self::Mic(muted) => format!("Microphone {}", if *muted { "muted" } else { "unmuted" }),
             Self::Brightness(level) => format!("Brightness   {level}%"),
+            Self::MonitorBrightness(display, level) => format!("{display} brightness   {level}%"),
             Self::Bluetooth(name) => format!("Connected   ·   {name}"),
         }
     }
 }
 
+fn same_brightness_source(a: &Status, b: &Status) -> bool {
+    match (a, b) {
+        (Status::Brightness(_), Status::Brightness(_)) => true,
+        (Status::MonitorBrightness(a, _), Status::MonitorBrightness(b, _)) => a == b,
+        _ => false,
+    }
+}
 static BRIGHTNESS: AtomicU8 = AtomicU8::new(255);
 pub unsafe fn power_change(w: WPARAM, l: LPARAM) {
     if w.0 as u32 != PBT_POWERSETTINGCHANGE || l.0 == 0 {
@@ -65,12 +81,17 @@ pub unsafe fn power_change(w: WPARAM, l: LPARAM) {
 }
 
 pub struct Watch {
+    pub brightness_control: BrightnessControl,
     power: Option<HPOWERNOTIFY>,
     devices: Vec<DeviceWatcher>,
     connections: async_channel::Receiver<String>,
     caps: bool,
     brightness: u8,
     mic: Option<bool>,
+    pending: VecDeque<Status>,
+    brightness_events: async_channel::Receiver<Status>,
+    _brightness_shutdown: crossbeam_channel::Sender<()>,
+    brightness_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn caps_lock() -> bool {
@@ -90,62 +111,88 @@ impl Watch {
                 .ok()
             });
         let (tx, connections) = async_channel::bounded(16);
-        let devices = [
-            BluetoothDevice::GetDeviceSelectorFromConnectionStatus(
-                BluetoothConnectionStatus::Connected,
-            ),
-            BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(
-                BluetoothConnectionStatus::Connected,
-            ),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|selector| {
-            let watcher = DeviceInformation::CreateWatcherAqsFilter(&selector).ok()?;
-            let ready = Arc::new(AtomicBool::new(false));
-            let started = ready.clone();
-            watcher
-                .EnumerationCompleted(&TypedEventHandler::new(move |_, _| {
-                    started.store(true, Ordering::Release);
-                    Ok(())
-                }))
-                .ok()?;
-            let sender = tx.clone();
-            watcher
-                .Added(&TypedEventHandler::new(
-                    move |_, device: windows::core::Ref<DeviceInformation>| {
-                        // Ignore devices already present on startup.
-                        if ready.load(Ordering::Acquire)
-                            && let Some(name) = device.as_ref().and_then(|d| d.Name().ok())
-                            && !name.is_empty()
-                        {
-                            let _ = sender.try_send(name.to_string());
-                        }
-                        Ok(())
-                    },
-                ))
-                .ok()?;
-            watcher.Start().ok()?;
-            Some(watcher)
-        })
-        .collect();
+        let devices = bluetooth::start(tx);
+        let (_brightness_shutdown, brightness_events, brightness_enabled, brightness_control) =
+            brightness::start();
         Self {
+            brightness_control,
             power,
             devices,
             connections,
             caps: caps_lock(),
             brightness: 255,
             mic: None,
+            pending: VecDeque::new(),
+            brightness_events,
+            _brightness_shutdown,
+            brightness_enabled,
         }
     }
-    pub fn poll(&mut self, mic: Option<bool>, settings: Popups) -> Option<Status> {
-        self.changes(
+    pub fn poll(
+        &mut self,
+        mic: Option<bool>,
+        settings: Popups,
+        ready: bool,
+        current: Option<&Status>,
+    ) -> Option<Status> {
+        self.brightness_enabled
+            .store(settings.brightness, Ordering::Relaxed);
+        while let Ok(event) = self.brightness_events.try_recv() {
+            if let Status::Brightness(level) = &event {
+                let changed = self.brightness != *level;
+                self.brightness = *level;
+                if !changed {
+                    continue;
+                }
+            }
+            if event.enabled(settings) {
+                self.enqueue(event);
+            }
+        }
+        self.collect_changes(
             mic,
             settings,
             BRIGHTNESS.load(Ordering::Relaxed),
             caps_lock(),
-        )
+        );
+        if ready {
+            self.take(settings)
+        } else {
+            current.and_then(|current| {
+                let index = self
+                    .pending
+                    .iter()
+                    .position(|event| same_brightness_source(event, current))?;
+                self.pending.remove(index)
+            })
+        }
     }
+    fn enqueue(&mut self, event: Status) {
+        // Keep the newest level/state while another popup is being shown.
+        if let Some(old) = self.pending.iter_mut().find(|old| {
+            same_brightness_source(&event, old)
+                || match (&event, &**old) {
+                    (Status::Brightness(_), Status::Brightness(_))
+                    | (Status::Mic(_), Status::Mic(_))
+                    | (Status::Caps(_), Status::Caps(_)) => true,
+                    (Status::Bluetooth(a), Status::Bluetooth(b)) => a == b,
+                    _ => false,
+                }
+        }) {
+            *old = event;
+        } else if self.pending.len() < 16 {
+            self.pending.push_back(event);
+        }
+    }
+    fn take(&mut self, settings: Popups) -> Option<Status> {
+        while let Some(event) = self.pending.pop_front() {
+            if event.enabled(settings) {
+                return Some(event);
+            }
+        }
+        None
+    }
+    #[cfg(test)]
     fn changes(
         &mut self,
         mic: Option<bool>,
@@ -153,31 +200,33 @@ impl Watch {
         level: u8,
         caps: bool,
     ) -> Option<Status> {
-        let mut event = None;
-        if let Ok(name) = self.connections.try_recv()
-            && settings.bluetooth
-        {
-            event = Some(Status::Bluetooth(name));
+        self.collect_changes(mic, settings, level, caps);
+        self.take(settings)
+    }
+    fn collect_changes(&mut self, mic: Option<bool>, settings: Popups, level: u8, caps: bool) {
+        while let Ok(name) = self.connections.try_recv() {
+            if settings.bluetooth {
+                self.enqueue(Status::Bluetooth(name));
+            }
         }
         if let Some(muted) = mic
             && self.mic.replace(muted).is_some_and(|prev| prev != muted)
             && settings.microphone
         {
-            event = Some(Status::Mic(muted));
+            self.enqueue(Status::Mic(muted));
         }
         if level != self.brightness {
-            if self.brightness != 255 && settings.brightness {
-                event = Some(Status::Brightness(level));
+            if self.brightness != 255 && level <= 100 && settings.brightness {
+                self.enqueue(Status::Brightness(level));
             }
             self.brightness = level;
         }
         if caps != self.caps {
             self.caps = caps;
             if settings.caps_lock {
-                event = Some(Status::Caps(caps));
+                self.enqueue(Status::Caps(caps));
             }
         }
-        event
     }
 }
 impl Drop for Watch {
@@ -194,17 +243,26 @@ impl Drop for Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn startup_and_disabled_events_are_silent() {
+    fn fixture() -> (async_channel::Sender<String>, Watch) {
         let (sender, connections) = async_channel::bounded(4);
-        let mut watch = Watch {
+        let watch = Watch {
+            brightness_control: BrightnessControl::default(),
             power: None,
             devices: Vec::new(),
             connections,
             caps: false,
             brightness: 255,
             mic: None,
+            pending: VecDeque::new(),
+            brightness_events: async_channel::bounded(1).1,
+            _brightness_shutdown: crossbeam_channel::bounded(0).0,
+            brightness_enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
+        (sender, watch)
+    }
+    #[test]
+    fn startup_and_disabled_events_are_silent() {
+        let (sender, mut watch) = fixture();
         let on = Popups::default();
         let off = Popups {
             microphone: false,
@@ -234,5 +292,65 @@ mod tests {
             watch.changes(None, on, 80, false),
             Some(Status::Bluetooth("Speaker".into()))
         );
+    }
+    #[test]
+    fn simultaneous_events_are_retained_and_levels_coalesce() {
+        let (sender, mut watch) = fixture();
+        let settings = Popups::default();
+        watch.collect_changes(Some(false), settings, 40, false);
+        sender.try_send("Headset".into()).unwrap();
+        watch.collect_changes(Some(true), settings, 50, true);
+        watch.collect_changes(Some(true), settings, 65, true);
+        assert_eq!(
+            watch.take(settings),
+            Some(Status::Bluetooth("Headset".into()))
+        );
+        assert_eq!(watch.take(settings), Some(Status::Mic(true)));
+        assert_eq!(watch.take(settings), Some(Status::Brightness(65)));
+        assert_eq!(watch.take(settings), Some(Status::Caps(true)));
+        assert_eq!(watch.take(settings), None);
+        watch.enqueue(Status::Bluetooth("Disabled".into()));
+        assert_eq!(
+            watch.take(Popups {
+                bluetooth: false,
+                ..settings
+            }),
+            None
+        );
+    }
+    #[test]
+    fn first_wmi_change_is_not_lost_without_a_startup_baseline() {
+        let (_, mut watch) = fixture();
+        let (sender, events) = async_channel::bounded(2);
+        watch.brightness_events = events;
+        sender.try_send(Status::Brightness(70)).unwrap();
+        assert_eq!(watch.poll(None, Popups::default(), false, None), None);
+        assert_eq!(watch.take(Popups::default()), Some(Status::Brightness(70)));
+    }
+    #[test]
+    fn equal_percentages_on_different_displays_are_not_duplicates() {
+        let (_, mut watch) = fixture();
+        let a = Status::MonitorBrightness("Display 1".into(), 55);
+        let b = Status::MonitorBrightness("Display 2".into(), 55);
+        watch.enqueue(a.clone());
+        watch.enqueue(b.clone());
+        assert_eq!(watch.take(Popups::default()), Some(a));
+        assert_eq!(watch.take(Popups::default()), Some(b));
+        let label = Status::MonitorBrightness("Display 2".into(), 72).label();
+        assert!(label.contains("Display 2") && label.contains("72%"));
+    }
+    #[test]
+    fn visible_display_percentage_updates_without_discarding_other_displays() {
+        let (_, mut watch) = fixture();
+        let current = Status::MonitorBrightness("Display 1".into(), 55);
+        let a = Status::MonitorBrightness("Display 1".into(), 65);
+        let b = Status::MonitorBrightness("Display 2".into(), 65);
+        watch.enqueue(b.clone());
+        watch.enqueue(a.clone());
+        assert_eq!(
+            watch.poll(None, Popups::default(), false, Some(&current)),
+            Some(a)
+        );
+        assert_eq!(watch.take(Popups::default()), Some(b));
     }
 }
