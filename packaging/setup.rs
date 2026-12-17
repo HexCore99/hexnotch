@@ -44,7 +44,7 @@ unsafe extern "system" {
 }
 
 fn show_dialog(message: &str, flags: u32) -> i32 {
-    let title: Vec<u16> = "wi-notch Setup\0".encode_utf16().collect();
+    let title: Vec<u16> = "HexNotch Setup\0".encode_utf16().collect();
     let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
     unsafe { MessageBoxW(ptr::null_mut(), text.as_ptr(), title.as_ptr(), flags) }
 }
@@ -57,7 +57,7 @@ impl StagedPackage {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
         let directory = env::temp_dir().join(format!(
-            "wi-notch-setup-{}-{}",
+            "hexnotch-setup-{}-{}",
             std::process::id(),
             time.as_nanos()
         ));
@@ -68,7 +68,7 @@ impl StagedPackage {
     }
 
     fn path(&self) -> PathBuf {
-        self.0.join("wi-notch.msix")
+        self.0.join("hexnotch.msix")
     }
 }
 
@@ -107,7 +107,7 @@ fn install(windows: &Path) -> Result<String, String> {
 
 fn main() {
     if show_dialog(
-        "Install wi-notch for your Windows account? Close any running copy of wi-notch before continuing.",
+        "Install HexNotch for your Windows account? Close any running copy of HexNotch before continuing.",
         CONFIRM_INSTALL,
     ) != ID_OK
     {
@@ -125,7 +125,7 @@ fn main() {
         Ok(family) => family,
         Err(error) => {
             show_dialog(
-                &format!("Windows could not install wi-notch.\n\n{error}"),
+                &format!("Windows could not install HexNotch.\n\n{error}"),
                 SHOW_ERROR,
             );
             std::process::exit(1);
@@ -138,7 +138,7 @@ fn main() {
         .is_err()
     {
         show_dialog(
-            "wi-notch is installed. Open it from the Start menu.",
+            "HexNotch is installed. Open it from the Start menu.",
             SHOW_INFO,
         );
     }
