@@ -1,5 +1,5 @@
 @echo off
-if /i "%~nx1"=="wi-notch.exe" goto launch
+if /i "%~nx1"=="HexNotch.exe" goto launch
 %*
 exit /b %errorlevel%
 

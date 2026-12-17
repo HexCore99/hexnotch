@@ -4,16 +4,18 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  pull_request:
+    branches: [main]
 
 concurrency:
-  group: wi-notch-release-${{ github.ref }}
+  group: hexnotch-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   release:
     runs-on: windows-2025
     permissions:
-      contents: write
+      contents: read
     defaults:
       run:
         shell: pwsh
@@ -31,7 +33,7 @@ jobs:
           cargo +stable test --locked
 
       - name: Build Windows x64 installer and portable executable
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || github.event_name == 'pull_request'
         id: build
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
@@ -39,16 +41,19 @@ jobs:
         run: |
           $metadataJson = cargo +stable metadata --locked --no-deps --format-version 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $package = ($metadataJson | ConvertFrom-Json).packages | Where-Object name -eq 'wi-notch'
-          $tag = $env:GITHUB_REF_NAME
+          $package = ($metadataJson | ConvertFrom-Json).packages | Where-Object name -eq 'hexnotch'
+          $tag = "v$($package.version)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml ($tag)."
+          }
           if ($tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z' -or $tag -cne "v$($package.version)") {
             throw "Expected a stable tag matching Cargo.toml (v$($package.version)). Got $tag."
           }
 
-          cargo +stable build --locked --release --target x86_64-pc-windows-msvc --bin wi-notch
+          cargo +stable build --locked --release --target x86_64-pc-windows-msvc --bin HexNotch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $asset = "target/wi-notch-$tag-windows-x64.exe"
-          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/wi-notch.exe' -Destination $asset
+          $asset = "target/hexnotch-$tag-windows-x64.exe"
+          Copy-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/HexNotch.exe' -Destination $asset
 
           "asset=$asset" >> $env:GITHUB_OUTPUT
 
@@ -57,40 +62,49 @@ jobs:
             choco install innosetup --version=6.4.3 -y --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          & $compiler "/DAppVersion=$($package.version)" packaging/wi-notch.iss
+          & $compiler "/DAppVersion=$($package.version)" packaging/hexnotch.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Smoke test release on Windows Server
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || github.event_name == 'pull_request'
         env:
           RELEASE_ASSET: ${{ steps.build.outputs.asset }}
-        run: |
-          $app = Join-Path $env:LOCALAPPDATA 'Programs\WiNotch'
-          $exe = Join-Path $app 'wi-notch.exe'
-          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'WiNotch.lnk'
-          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
-          foreach ($phase in 'install', 'reinstall') {
-            $setup = Start-Process target/WiNotch-Setup-x64.exe $flags -Wait -PassThru
-            if ($setup.ExitCode) { throw "$phase failed ($($setup.ExitCode))" }
-            if ((Get-FileHash $exe).Hash -ne (Get-FileHash $env:RELEASE_ASSET).Hash) { throw 'Wrong payload' }
-            if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $exe) { throw 'Wrong shortcut' }
-          }
-          # Exercise the actual release loader without requiring an interactive GPU session.
-          $inputFile = New-TemporaryFile
-          $outputFile = New-TemporaryFile
-          $worker = Start-Process $exe '--task-manager-worker' -PassThru -RedirectStandardInput $inputFile -RedirectStandardOutput $outputFile
-          if (!$worker.WaitForExit(30000)) { throw 'Release worker timed out' }
-          if ($worker.ExitCode -or (Get-Content $outputFile -First 1) -ne 'ready') { throw 'Release worker failed' }
-          $remove = Start-Process (Join-Path $app 'unins000.exe') $flags -Wait -PassThru
-          if ($remove.ExitCode -or (Test-Path $exe) -or (Test-Path $shortcut)) { throw 'Uninstall failed' }
+        run: ./packaging/test-installer.ps1 -PortableExe $env:RELEASE_ASSET
 
+      - name: Stage release artifacts
+        if: github.ref_type == 'tag' || github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hexnotch-windows-x64
+          if-no-files-found: error
+          path: |
+            target/HexNotch-Setup-x64.exe
+            ${{ steps.build.outputs.asset }}
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hexnotch-windows-x64
+          path: dist
       - name: Publish GitHub release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_ASSET: ${{ steps.build.outputs.asset }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          gh release create $tag target/WiNotch-Setup-x64.exe $env:RELEASE_ASSET --verify-tag --title "WiNotch $tag" --generate-notes --notes "Download **WiNotch-Setup-x64.exe** to install. The versioned executable is portable. Quit any previous copies from the tray first."
-          exit $LASTEXITCODE
+          tag="$GITHUB_REF_NAME"
+          if [ "$tag" = "v1.3.0" ]; then
+            notes=docs/releases/v1.3.0.md
+          else
+            notes="$RUNNER_TEMP/hexnotch-release.md"
+            echo 'Download **HexNotch-Setup-x64.exe** to install. The versioned executable runs as a portable app.' > "$notes"
+          fi
+          gh release create "$tag" dist/HexNotch-Setup-x64.exe "dist/hexnotch-$tag-windows-x64.exe" --verify-tag --title "HexNotch $tag" --generate-notes --notes-file "$notes"

@@ -40,7 +40,7 @@ impl PortableInstall {
             return Err("The app file is read-only. Use the release page to update.");
         }
         tempfile::tempfile_in(directory).map_err(
-            |_| "wi-notch can’t write to its app folder. Use the release page to update.",
+            |_| "HexNotch can’t write to its app folder. Use the release page to update.",
         )?;
         Ok(Self { target })
     }

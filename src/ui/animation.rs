@@ -34,6 +34,7 @@ pub(super) struct SizeAnimation {
     to: (f32, f32),
     start_time: Instant,
     duration: Duration,
+    bounce: bool,
 }
 
 impl SizeAnimation {
@@ -48,6 +49,19 @@ impl SizeAnimation {
             to,
             start_time,
             duration,
+            bounce: true,
+        }
+    }
+
+    pub(super) fn smooth(
+        from: (f32, f32),
+        to: (f32, f32),
+        start_time: Instant,
+        duration: Duration,
+    ) -> Self {
+        Self {
+            bounce: false,
+            ..Self::new(from, to, start_time, duration)
         }
     }
 
@@ -65,7 +79,7 @@ impl SizeAnimation {
             return (self.to.0, self.to.1, true);
         }
         // Page switches only change height. Keep those transitions monotonic.
-        let bounce = self.from.0 != self.to.0;
+        let bounce = self.bounce && self.from.0 != self.to.0;
         let phase = now.saturating_duration_since(self.start_time).as_secs_f32()
             / self.duration.as_secs_f32();
         let axis = |from: f32, to: f32, limit: f32| {
@@ -95,6 +109,28 @@ pub(super) fn smoothstep(progress: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brightness_popup_resize_never_overshoots_or_reverses() {
+        let start = Instant::now();
+        for (from, to) in [
+            ((160., 30.), (320., 36.)),
+            ((320., 36.), (160., 30.)),
+            ((64., 8.), (320., 36.)),
+        ] {
+            let animation = SizeAnimation::smooth(from, to, start, Duration::from_millis(800));
+            let mut previous = from;
+            for ms in 0..=800 {
+                let (width, height, _) = animation.sample(start + Duration::from_millis(ms));
+                assert!((from.0.min(to.0)..=from.0.max(to.0)).contains(&width));
+                assert!((from.1.min(to.1)..=from.1.max(to.1)).contains(&height));
+                assert!((width - previous.0) * (to.0 - from.0) >= 0.);
+                assert!((height - previous.1) * (to.1 - from.1) >= 0.);
+                previous = (width, height);
+            }
+            assert_eq!(previous, to);
+        }
+    }
 
     #[test]
     fn opening_and_closing_bounce_then_settle_at_the_configured_duration() {

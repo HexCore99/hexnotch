@@ -1,6 +1,6 @@
 ---
 name: winotch-testing
-description: Plan or run WiNotch Windows regression checks, native interaction tests, screenshot comparisons, animation inspections and performance or compatibility verification.
+description: Plan or run HexNotch Windows regression checks, native interaction tests, screenshot comparisons, animation inspections and performance or compatibility verification.
 ---
 
 # Choose evidence for the change

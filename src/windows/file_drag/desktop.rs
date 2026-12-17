@@ -221,7 +221,7 @@ fn image_helper_reaches_drag_ready() {
     // Exercise the helper without touching the clipboard or dropping into a real app.
     let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
     let png = dir.path().join("test image.png");
-    fs::write(&png, include_bytes!("../../../assets/icons/wi-notch.png")).unwrap();
+    fs::write(&png, include_bytes!("../../../assets/icons/hexnotch.png")).unwrap();
     let request = Request {
         paths: vec![png.as_os_str().encode_wide().collect()],
         label: "Image".to_owned(),

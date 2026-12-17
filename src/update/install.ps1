@@ -30,7 +30,7 @@ function Get-ExecutableDigest([string] $path) {
     }
 }
 
-function Start-WiNotch([string] $marker, [string] $failureMessage) {
+function Start-HexNotch([string] $marker, [string] $failureMessage) {
     $start = [Diagnostics.ProcessStartInfo]::new($target)
     $start.UseShellExecute = $false
     if ($marker) {
@@ -57,7 +57,7 @@ try {
     [IO.File]::WriteAllText([IO.Path]::Combine($transaction, 'helper-ready'), '')
     $helperReady = $true
     if (!$parent.WaitForExit(30000)) {
-        throw 'wi-notch did not close for the update. Try again.'
+        throw 'HexNotch did not close for the update. Try again.'
     }
     $parentExited = $true
     if ((Get-ExecutableDigest $target) -ne $env:WI_NOTCH_UPDATE_ORIGINAL_DIGEST) {
@@ -67,7 +67,7 @@ try {
     $replaceAttempted = $true
     # ReplaceFile preserves the original path and file metadata.
     [IO.File]::Replace($candidate, $target, [NullString]::Value)
-    $child = Start-WiNotch $ready ''
+    $child = Start-HexNotch $ready ''
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     while (![IO.File]::Exists($ready)) {
         $stoppedWaiting = $child.WaitForExit(100) -or $deadline.Elapsed.TotalSeconds -ge 30
@@ -81,7 +81,8 @@ try {
         $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HexCore99.WiNotch_is1'
         if (Test-Path -LiteralPath $key) {
             $location = Get-ItemPropertyValue -LiteralPath $key -Name InstallLocation
-            if ([IO.Path]::Combine($location, 'wi-notch.exe') -eq $target) {
+            $installedNames = 'HexNotch.exe', 'wi-notch.exe'
+            if ($installedNames | Where-Object { [IO.Path]::Combine($location, $_) -eq $target }) {
                 Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value $env:WI_NOTCH_UPDATE_VERSION
             }
         }
@@ -107,7 +108,7 @@ try {
             }
         }
         if ($parentExited) {
-            $relaunched = Start-WiNotch '' $failure
+            $relaunched = Start-HexNotch '' $failure
             $relaunched.Dispose()
             $reportedByApp = $true
         }
@@ -131,7 +132,7 @@ if ($failure) {
     if (!$reportedByApp) {
         $null = [Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
         [void] [Windows.Forms.MessageBox]::Show(
-            $failure, 'wi-notch update failed', 'OK', 'Error'
+            $failure, 'HexNotch update failed', 'OK', 'Error'
         )
     }
     exit 1

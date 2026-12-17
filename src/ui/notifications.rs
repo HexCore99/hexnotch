@@ -450,11 +450,11 @@ impl Notifications {
         let message = match self.access {
             Access::Unavailable => "Windows notification access is unavailable.",
             Access::Denied => {
-                "Allow wi-notch in Windows Settings under Privacy & security → Notifications."
+                "Allow HexNotch in Windows Settings under Privacy & security → Notifications."
             }
             Access::Unspecified if self.requesting => "Waiting for Windows permission…",
             Access::Unspecified => {
-                "Allow wi-notch to read the notifications Windows shows from your apps."
+                "Allow HexNotch to read the notifications Windows shows from your apps."
             }
             Access::Allowed if !self.initialized => "Checking Windows notifications…",
             Access::Allowed => "No notifications",

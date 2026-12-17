@@ -33,15 +33,15 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     Push-Location -LiteralPath $project
     try {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
-        cargo build --locked --release --target x86_64-pc-windows-msvc --target-dir target --bin wi-notch
-        if ($LASTEXITCODE -ne 0) { throw 'The wi-notch build failed.' }
+        cargo build --locked --release --target x86_64-pc-windows-msvc --target-dir target --bin HexNotch
+        if ($LASTEXITCODE -ne 0) { throw 'The HexNotch build failed.' }
     } finally {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousFlags
         Pop-Location
     }
 
     $layout = Join-Path $output ([guid]::NewGuid().ToString('N'))
-    $binary = Join-Path $project 'target/x86_64-pc-windows-msvc/release/wi-notch.exe'
+    $binary = Join-Path $project 'target/x86_64-pc-windows-msvc/release/HexNotch.exe'
     $manifestPath = & (Join-Path $PSScriptRoot 'register-dev.ps1') -StageOnly -ExecutablePath $binary -PackageDirectory $layout
     Copy-Item -LiteralPath $notices -Destination (Join-Path $layout 'licenses') -Recurse
     [xml] $manifest = Get-Content -LiteralPath $manifestPath -Raw
@@ -49,13 +49,13 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     $identity.SetAttribute('Name', 'HexCore99.WiNotch')
     $identity.SetAttribute('Publisher', $Publisher)
     $identity.SetAttribute('Version', $PackageVersion.ToString())
-    $manifest.Package.Properties.DisplayName = 'wi-notch'
-    $manifest.Package.Properties.PublisherDisplayName = 'wi-notch'
-    $manifest.SelectSingleNode('//*[local-name()="VisualElements"]').SetAttribute('DisplayName', 'wi-notch')
-    $manifest.SelectSingleNode('//*[local-name()="StartupTask"]').SetAttribute('DisplayName', 'wi-notch')
+    $manifest.Package.Properties.DisplayName = 'HexNotch'
+    $manifest.Package.Properties.PublisherDisplayName = 'HexCore99'
+    $manifest.SelectSingleNode('//*[local-name()="VisualElements"]').SetAttribute('DisplayName', 'HexNotch')
+    $manifest.SelectSingleNode('//*[local-name()="StartupTask"]').SetAttribute('DisplayName', 'HexNotch')
     $manifest.Save($manifestPath)
 
-    $package = Join-Path $output 'wi-notch-x64.msix'
+    $package = Join-Path $output 'hexnotch-x64.msix'
     $packLog = Join-Path $output 'makeappx.log'
     & $makeAppx pack /d $layout /p $package /o *> $packLog
     if ($LASTEXITCODE -ne 0) { throw "MakeAppx could not create the MSIX package. See $packLog." }
@@ -87,7 +87,7 @@ if ($identity.GetAttribute('Name') -ne 'HexCore99.WiNotch' -or $identity.GetAttr
     throw 'Expected a signed Windows x64 package for HexCore99.WiNotch.'
 }
 
-$setup = Join-Path $output 'wi-notch-setup-x64.exe'
+$setup = Join-Path $output 'HexNotch-MSIX-Setup-x64.exe'
 $previousPackage = $env:WI_NOTCH_SETUP_PACKAGE
 $previousPublisher = $env:WI_NOTCH_SETUP_PUBLISHER
 try {

@@ -1,5 +1,6 @@
 mod ambient;
 pub mod animation;
+mod brightness;
 mod button;
 mod calendar;
 pub mod clock;

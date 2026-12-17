@@ -3,10 +3,10 @@
 Build each revision with `cargo build --release --locked`. Record commit and dirty state, executable path, Windows build, GPU/driver, power mode, refresh rate, scaling and display layout. Hold profile, media state, search corpus and clipboard fixture constant. Identify the main PID separately from `--task-manager-worker`. Avoid opening the app's own Task Manager to measure idle.
 
 ```powershell
-Get-Process -Name wi-notch | Select-Object Id,Path,StartTime
+Get-Process -Name HexNotch | Select-Object Id,Path,StartTime
 # Substitute the verified PID and a unique output path per trial.
 & .agents/skills/gpui-performance/scripts/sample.ps1 -ProcessId 1234 -Seconds 90 |
-    Export-Csv -NoTypeInformation -NoClobber -Path "$env:TEMP/winotch-base-idle-01.csv"
+    Export-Csv -NoTypeInformation -NoClobber -Path "$env:TEMP/hexnotch-base-idle-01.csv"
 ```
 
 1. Wait for startup scans to settle. Try three paired trials per relevant state. Include quiet compact and collapsed idle, repeated hover reversals, page switching, and the affected feature active then closed. Run long enough to include periodic work. Keep screen recording off during measurements.

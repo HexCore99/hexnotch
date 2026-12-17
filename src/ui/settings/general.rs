@@ -96,7 +96,7 @@ impl GeneralPage {
         };
         let status = match self.startup_state {
             Some(StartupTaskState::DisabledByUser) => {
-                Some("Re-enable wi-notch in Windows Settings → Apps → Startup.")
+                Some("Re-enable HexNotch in Windows Settings → Apps → Startup.")
             }
             Some(StartupTaskState::DisabledByPolicy | StartupTaskState::EnabledByPolicy) => {
                 Some("Managed by Windows policy.")

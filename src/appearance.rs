@@ -575,6 +575,7 @@ impl AppearanceSettings {
 }
 
 pub(crate) fn settings_directory() -> Option<PathBuf> {
+    // Keep the WiNotch directory so upgrades and rollbacks see the same data.
     env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())

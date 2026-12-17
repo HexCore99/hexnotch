@@ -86,7 +86,7 @@ impl Page {
             Self::Shortcuts => {
                 "Select a shortcut and press a key combination. Press Esc to cancel."
             }
-            Self::Update => "Check for new versions of WiNotch.",
+            Self::Update => "Check for new versions of HexNotch.",
         }
     }
 }
@@ -130,7 +130,7 @@ impl SettingsView {
             WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, dimensions, cx)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("WiNotch".into()),
+                    title: Some("HexNotch".into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),
