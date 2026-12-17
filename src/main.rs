@@ -26,7 +26,7 @@ fn main() {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
         Err(error) => {
-            eprintln!("Couldn’t acquire the WiNotch instance lock: {error}");
+            eprintln!("Couldn’t acquire the HexNotch instance lock: {error}");
             return;
         }
     };
@@ -66,7 +66,7 @@ fn main() {
         if !windows::startup::is_packaged()
             && let Err(error) = windows::startup::set_portable_enabled(settings.open_on_startup)
         {
-            eprintln!("Couldn’t configure wi-notch to open on startup: {error}");
+            eprintln!("Couldn’t configure HexNotch to open on startup: {error}");
         }
         let displays = monitors();
         let cursor_display = settings.follows_mouse().then(cursor_monitor).flatten();
@@ -99,6 +99,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                window.set_window_title("HexNotch");
                 windows::window::configure_window(window)
                     .expect("Failed to remove the window border");
                 cx.new(|cx| Notch::new(width, height, displays, appearance, window, cx))

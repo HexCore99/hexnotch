@@ -378,7 +378,7 @@ impl ClipboardOffer {
     fn attachment(bytes: &[u8], extension: &str) -> Result<Self> {
         use std::io::Write;
         let mut file = tempfile::Builder::new()
-            .prefix("WiNotch-")
+            .prefix("HexNotch-")
             .suffix(extension)
             .tempfile()?;
         file.write_all(bytes)?;

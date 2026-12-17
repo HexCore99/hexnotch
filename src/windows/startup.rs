@@ -16,7 +16,7 @@ use windows::{
 
 const STARTUP_TASK_ID: &str = "WiNotchStartup";
 
-// Shared with AppMutex in packaging/wi-notch.iss, independent of the exe path.
+// Shared with AppMutex in packaging/hexnotch.iss, independent of the exe path.
 const INSTANCE: windows::core::PCWSTR = w!(r"Local\HexCore99.WiNotch");
 
 pub fn claim_instance() -> windows::core::Result<Option<OwnedHandle>> {
@@ -93,7 +93,7 @@ pub fn is_administrator() -> bool {
 pub fn restart_async(elevated: bool) -> io::Result<async_channel::Receiver<io::Result<()>>> {
     let (send, receive) = async_channel::bounded(1);
     std::thread::Builder::new()
-        .name("WiNotch restart".into())
+        .name("HexNotch restart".into())
         .spawn(move || {
             let _ = send.try_send(restart(elevated));
         })?;
@@ -157,7 +157,7 @@ impl PendingRestart {
         }
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "WiNotch didn’t confirm the requested permissions. The current instance is still running.",
+            "HexNotch didn’t confirm the requested permissions. The current instance is still running.",
         ))
     }
 }
