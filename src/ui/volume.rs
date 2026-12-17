@@ -1,4 +1,9 @@
-use std::time::{Duration, Instant};
+use super::notch::Notch;
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{prelude::*, *};
 
@@ -97,9 +102,35 @@ pub(super) struct VolumeFeedback {
     hide_at: Option<Instant>,
     fill: Option<FillAnimation>,
     stretch: Option<LimitStretch>,
+    pending: Option<(u8, Instant)>,
 }
 
 impl VolumeFeedback {
+    pub(super) fn hold(&mut self, now: Instant) {
+        if self.hide_at.is_some() {
+            self.hide_at = Some(now + self.display_time.unwrap_or(DISPLAY_TIME));
+        }
+    }
+
+    pub(super) fn device_id(&self) -> Option<&str> {
+        self.last_reading
+            .as_ref()
+            .map(|reading| reading.device_id.as_str())
+    }
+
+    pub(super) fn drag_level(&mut self, percent: u8, now: Instant) -> Option<String> {
+        let reading = self.last_reading.as_mut()?;
+        reading.volume.percent = percent.min(100);
+        if percent > 0 {
+            reading.volume.muted = false;
+        }
+        self.pending = Some((reading.volume.percent, now + Duration::from_millis(350)));
+        self.fill = Some(FillAnimation::at(fill_for(reading.volume), now));
+        self.stretch = None;
+        self.hide_at = Some(now + self.display_time.unwrap_or(DISPLAY_TIME));
+        Some(reading.device_id.clone())
+    }
+
     fn visible(&self) -> Option<Volume> {
         self.hide_at?;
         self.last_reading.as_ref().map(|reading| reading.volume)
@@ -121,11 +152,24 @@ impl VolumeFeedback {
 
     pub(super) fn update(
         &mut self,
-        reading: Option<OutputVolume>,
+        mut reading: Option<OutputVolume>,
         now: Instant,
         presses: VolumeKeyPresses,
     ) -> bool {
         let was_visible = self.visible();
+        if let Some((target, until)) = self.pending {
+            match (self.last_reading.as_ref(), reading.as_mut()) {
+                (Some(previous), Some(current))
+                    if previous.device_id == current.device_id
+                        && now < until
+                        && current.volume != previous.volume
+                        && current.volume.percent != target =>
+                {
+                    current.volume = previous.volume;
+                }
+                _ => self.pending = None,
+            }
+        }
         let mut reshaped = false;
         match (&self.last_reading, &reading) {
             (Some(previous), Some(current)) if previous.device_id == current.device_id => {
@@ -181,8 +225,28 @@ pub(super) fn volume_icon(volume: Volume) -> &'static str {
     }
 }
 
-pub(super) fn volume_bar(theme: super::palette::Palette, frame: VolumeFrame) -> Div {
+pub(super) fn volume_bar(
+    theme: super::palette::Palette,
+    frame: VolumeFrame,
+    cx: &Context<Notch>,
+) -> Stateful<Div> {
+    let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let painted_bounds = bounds.clone();
+    let motion = cx.listener(|notch, event: &MouseMoveEvent, _, cx| {
+        notch.move_volume_drag(
+            event.position.x,
+            event.pressed_button != Some(MouseButton::Left),
+            cx,
+        );
+    });
+    let release = cx.listener(|notch, event: &MouseUpEvent, _, cx| {
+        if event.button == MouseButton::Left {
+            notch.move_volume_drag(event.position.x, true, cx);
+        }
+    });
     div()
+        .id("volume-control")
+        .on_hover(cx.listener(|notch, hovered: &bool, _, cx| notch.volume_hover(*hovered, cx)))
         .flex()
         .items_center()
         .gap(px(14.0))
@@ -195,18 +259,67 @@ pub(super) fn volume_bar(theme: super::palette::Palette, frame: VolumeFrame) -> 
         )
         .child(
             div()
+                .id("volume-slider")
+                .relative()
                 .flex_1()
                 .min_w(px(0.0))
-                .h(px(6.0))
-                .rounded_full()
-                .overflow_hidden()
-                .bg(rgb(theme.border))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |notch, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        notch.start_volume_drag(bounds.get(), event.position.x, cx);
+                    }),
+                )
                 .child(
                     div()
-                        .w(relative(frame.fill))
-                        .h_full()
+                        .w_full()
+                        .h(px(6.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(rgb(theme.border))
+                        .child(
+                            div()
+                                .w(relative(frame.fill))
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(theme.ink())),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(frame.fill))
+                        .ml(px(-5.))
+                        .size(px(10.))
                         .rounded_full()
                         .bg(rgb(theme.ink())),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _, _| painted_bounds.set(bounds),
+                        move |_, (), window, _| {
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        motion(event, window, cx);
+                                    }
+                                },
+                            );
+                            window.on_mouse_event(
+                                move |event: &MouseUpEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Capture {
+                                        release(event, window, cx);
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
                 ),
         )
 }
@@ -231,6 +344,49 @@ mod tests {
             volume: Volume { percent, muted },
             peak: None,
         })
+    }
+
+    #[test]
+    fn dragging_updates_immediately_and_ignores_stale_polls_until_settled() {
+        let mut feedback = VolumeFeedback::default();
+        let now = Instant::now();
+        feedback.update(reading("speakers", 30, true), now, NO_KEYS);
+        assert_eq!(feedback.drag_level(42, now).as_deref(), Some("speakers"));
+        let frame = feedback.frame(now).unwrap();
+        assert_eq!(frame.fill, 0.42);
+        assert!(!frame.volume.muted);
+        feedback.update(
+            reading("speakers", 30, true),
+            now + Duration::from_millis(100),
+            NO_KEYS,
+        );
+        assert_eq!(feedback.frame(now).unwrap().volume.percent, 42);
+        feedback.update(
+            reading("speakers", 42, false),
+            now + Duration::from_millis(125),
+            NO_KEYS,
+        );
+        assert!(feedback.pending.is_none());
+        feedback.update(
+            reading("headphones", 20, false),
+            now + Duration::from_millis(150),
+            NO_KEYS,
+        );
+        assert!(feedback.frame(now).is_none());
+        assert_eq!(feedback.device_id(), Some("headphones"));
+    }
+
+    #[test]
+    fn holding_slider_keeps_it_visible_and_failed_writes_revert_to_hardware() {
+        let mut feedback = VolumeFeedback::default();
+        let now = Instant::now();
+        feedback.update(reading("speakers", 30, false), now, NO_KEYS);
+        feedback.drag_level(40, now);
+        let later = now + DISPLAY_TIME;
+        feedback.hold(later);
+        feedback.update(reading("speakers", 30, false), later, NO_KEYS);
+        assert_eq!(feedback.frame(later).unwrap().volume.percent, 30);
+        assert!(feedback.pending.is_none());
     }
 
     #[test]

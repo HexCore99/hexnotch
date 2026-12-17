@@ -1,3 +1,4 @@
+mod brightness;
 mod clipboard;
 mod flyout;
 mod focus_history;
@@ -8,6 +9,7 @@ mod screen_time;
 mod search;
 mod shelf;
 mod task_manager;
+mod volume;
 
 use crate::ui::button::PressFeedback;
 use std::{
@@ -18,6 +20,7 @@ use std::{
 };
 
 use super::animation::{PageDirection, SizeAnimation, page_transition_frame};
+use super::brightness::{BrightnessFeedback, brightness_bar};
 use super::calendar::{self, Calendar};
 use super::music_player::MusicPlayer;
 use super::notifications::{
@@ -212,6 +215,14 @@ pub struct Notch {
     task_manager: task_manager::TaskManager,
     list_images: ListImages,
     volume_feedback: VolumeFeedback,
+    volume_drag: Option<(String, Bounds<Pixels>)>,
+    volume_request: Option<(String, u8)>,
+    volume_hovered: bool,
+    brightness_feedback: BrightnessFeedback,
+    brightness_control: crate::windows::popups::BrightnessControl,
+    brightness_drag: Option<(String, Bounds<Pixels>)>,
+    brightness_pending: Option<Instant>,
+    brightness_hovered: bool,
     volume_keys: Option<VolumeKeyWatch>,
     notifications: Notifications,
     appearance: Entity<AppearanceSettings>,
@@ -454,12 +465,14 @@ impl Notch {
             }
         });
         let mut watcher = Watch::new(window);
+        let brightness_control = watcher.brightness_control.clone();
         let volume_watch = cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let mut next_mic = Instant::now();
             loop {
-                let Ok(read_peak) = this.read_with(cx, |notch, cx| notch.should_read_peak(cx))
-                else {
+                let Ok((read_peak, request)) = this.update(cx, |notch, cx| {
+                    (notch.should_read_peak(cx), notch.volume_request.take())
+                }) else {
                     break;
                 };
                 let check_mic = Instant::now() >= next_mic;
@@ -468,6 +481,12 @@ impl Notch {
                 }
                 let (reading, mic) = executor
                     .spawn(async move {
+                        if let Some((device, level)) = request
+                            && let Err(error) =
+                                crate::windows::audio::set_output_level(&device, level)
+                        {
+                            eprintln!("Could not adjust audio output: {error}");
+                        }
                         (
                             read_default_output(read_peak),
                             check_mic
@@ -499,9 +518,40 @@ impl Notch {
                         let duration = settings.animation.popup_time();
                         let popups = settings.popups;
                         notch.volume_feedback.display_time = Some(duration);
+                        if notch.volume_drag.is_some() || notch.volume_hovered {
+                            notch.volume_feedback.hold(now);
+                        }
                         let volume_changed = notch.volume_feedback.update(reading, now, presses);
+                        if notch.volume_drag.as_ref().is_some_and(|(device, _)| {
+                            notch.volume_feedback.device_id() != Some(device.as_str())
+                        }) {
+                            notch.volume_drag = None;
+                            notch.volume_request = None;
+                        }
                         let mut status_changed = false;
-                        if let Some(event) = watcher.poll(mic, popups) {
+                        if (notch.brightness_drag.is_some() || notch.brightness_hovered)
+                            && let Some((event, until)) = &mut notch.status
+                            && event.brightness().is_some()
+                        {
+                            *until = now + duration;
+                        }
+                        let editing_brightness = notch.brightness_drag.is_some()
+                            || notch.brightness_pending.is_some_and(|until| until > now);
+                        let status_ready = notch.flyout.is_none()
+                            && notch.volume_drag.is_none()
+                            && !editing_brightness
+                            && notch.status.as_ref().is_none_or(|(event, until)| {
+                                now >= *until || !event.enabled(popups)
+                            });
+                        let current_status = notch
+                            .status
+                            .as_ref()
+                            .filter(|(_, until)| {
+                                *until > now && notch.flyout.is_none() && !editing_brightness
+                            })
+                            .map(|(event, _)| event);
+                        if let Some(event) = watcher.poll(mic, popups, status_ready, current_status)
+                        {
                             notch.status = Some((event, now + duration));
                             status_changed = true;
                         } else if notch
@@ -741,6 +791,14 @@ impl Notch {
             task_manager: task_manager::TaskManager::default(),
             list_images: ListImages::default(),
             volume_feedback: VolumeFeedback::default(),
+            volume_drag: None,
+            volume_request: None,
+            volume_hovered: false,
+            brightness_feedback: BrightnessFeedback::default(),
+            brightness_control,
+            brightness_drag: None,
+            brightness_pending: None,
+            brightness_hovered: false,
             volume_keys: VolumeKeyWatch::start()
                 .inspect_err(|error| eprintln!("Failed to watch volume keys: {error}"))
                 .ok(),
@@ -2002,7 +2060,18 @@ impl Notch {
         if self.clipboard.dismissed && !window_hovered {
             self.clipboard.dismissed = false;
         }
-        let hovered = !self.clipboard.dismissed
+        let brightness_hud = matches!(self.mode, Mode::Compact | Mode::Collapsed)
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|(event, until)| event.brightness().is_some() && *until > now);
+        let volume_hud = matches!(self.mode, Mode::Compact | Mode::Collapsed)
+            && self.appearance.read(cx).popups.volume
+            && self.volume_feedback.frame(now).is_some()
+            && !self.status.as_ref().is_some_and(|(_, until)| *until > now);
+        let hovered = !brightness_hud
+            && !volume_hud
+            && !self.clipboard.dismissed
             && update_banner.is_none()
             && window_hovered
             && resting_size.is_none_or(|(width, height)| {
@@ -2108,6 +2177,13 @@ impl Notch {
             .as_ref()
             .filter(|(event, until)| event.enabled(settings.popups) && *until > now)
             .map(|(event, _)| event.label());
+        let was_brightness = self.brightness_feedback.visible();
+        let brightness_reading = self
+            .status
+            .as_ref()
+            .filter(|(event, until)| event.enabled(settings.popups) && *until > now)
+            .and_then(|(event, _)| event.brightness());
+        let brightness = self.brightness_feedback.frame(brightness_reading, now);
         let volume = self
             .volume_feedback
             .frame(now)
@@ -2166,8 +2242,13 @@ impl Notch {
                 target.1 > self.height || (target.1 == self.height && target.0 > self.width);
             let duration = Duration::from_millis(settings.animation.duration_ms(expanding).into());
             self.target_size = target;
-            self.animation = (current_size != target)
-                .then(|| SizeAnimation::new(current_size, target, now, duration));
+            self.animation = (current_size != target).then(|| {
+                if brightness.is_some() || was_brightness {
+                    SizeAnimation::smooth(current_size, target, now, duration)
+                } else {
+                    SizeAnimation::new(current_size, target, now, duration)
+                }
+            });
         }
         if let Some(animation) = &self.animation {
             let (width, height, finished) = animation.sample(now);
@@ -2310,6 +2391,7 @@ impl Notch {
                 }
             });
         let already_animating = self.animation.is_some()
+            || brightness.as_ref().is_some_and(|frame| frame.animating)
             || page_transition.is_some()
             || clear_opacity.is_some()
             || volume.is_some_and(|frame| frame.animating)
@@ -2399,6 +2481,18 @@ impl Notch {
         }
 
         if volume_hud.is_some()
+            && let Some(frame) = brightness.as_ref()
+        {
+            // Keep the label and percentage out of the narrow opening frames.
+            let opacity = ((self.height - COLLAPSED_SIZE.1) / 22.).clamp(0., 1.)
+                * ((width - 210.) / 90.).clamp(0., 1.);
+            return notch.justify_center().child(
+                brightness_bar(theme, frame, cx)
+                    .w(px((width - 30.).max(0.)))
+                    .opacity(opacity),
+            );
+        }
+        if volume_hud.is_some()
             && let Some(text) = status.as_ref()
         {
             return notch.justify_center().child(
@@ -2412,7 +2506,7 @@ impl Notch {
         if let Some(volume) = volume_hud.and(volume) {
             let opacity = ((self.height - COLLAPSED_SIZE.1) / 22.0).clamp(0.0, 1.0);
             return notch.justify_center().child(
-                volume_bar(theme, volume)
+                volume_bar(theme, volume, cx)
                     .w(px((width - 30.0).max(0.0)))
                     .opacity(opacity),
             );
@@ -2506,21 +2600,24 @@ impl Notch {
                 .justify_center()
                 .gap(px(10.))
                 .opacity(player_opacity * clock_opacity);
-            if let Some(text) = status {
+            if let Some(frame) = brightness.as_ref() {
+                info.justify_center()
+                    .child(brightness_bar(theme, frame, cx).w(px(260.)))
+            } else if let Some(text) = status {
                 info.justify_center()
                     .child(div().truncate().text_size(px(13.)).child(text))
             } else if let Some(frame) =
                 volume.filter(|_| visible_page != Some(Page::Music) || calendar_open)
             {
                 info.justify_center()
-                    .child(volume_bar(theme, frame).w(px(220.)))
+                    .child(volume_bar(theme, frame, cx).w(px(220.)))
             } else {
                 info.child(label).child(time)
             }
         } else if let Some(volume) = volume {
             let available_width = (self.width - 88.0).clamp(0.0, 226.0);
             header.child(
-                volume_bar(theme, volume)
+                volume_bar(theme, volume, cx)
                     .w(px(available_width + volume.stretch.abs()))
                     .relative()
                     .left(px(volume.stretch / 2.0)),
