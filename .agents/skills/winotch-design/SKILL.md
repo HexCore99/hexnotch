@@ -1,9 +1,9 @@
 ---
 name: winotch-design
-description: Design or review WiNotch visual changes to the notch, panels and Settings, including themes, shape, interaction feedback, motion and accessibility.
+description: Design or review HexNotch visual changes to the notch, panels and Settings, including themes, shape, interaction feedback, motion and accessibility.
 ---
 
-# Preserve WiNotch's visual language
+# Preserve HexNotch's visual language
 
 - Start with the adjacent live panel and its Settings preview. Treat `showcase/` as historical imagery. The compact clock, minimal strip and expanded panel share a centered top anchor. Keep the reading order clear between header, page content and footer. Reuse existing SVG paths via `src/icons.rs`, navigation controls, scrollbars and `PressFeedback`.
 - In `src/appearance.rs` use `Background::color`, `ink`, `muted` and `accent` for theme roles. Light reverses text contrast. Wallpaper draws from `src/windows/wallpaper.rs`. Glass uses alpha 210 in both body and shoulders. Keep `Background::THEMES`, serialized variants and `src/ui/settings/appearance.rs` previews consistent. Charcoal displays as Graphite.

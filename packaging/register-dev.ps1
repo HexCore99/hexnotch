@@ -48,7 +48,7 @@ $manifest = Join-Path $packageDirectory 'AppxManifest.xml'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AppxManifest.xml') -Destination $manifest -Force
 
 Add-Type -AssemblyName System.Drawing
-$iconPath = Join-Path $projectDirectory 'assets/icons/wi-notch.png'
+$iconPath = Join-Path $projectDirectory 'assets/icons/hexnotch.png'
 $icon = [System.Drawing.Image]::FromFile($iconPath)
 try {
     foreach ($logo in @(@{ Name = 'StoreLogo.png'; Size = 50 }, @{ Name = 'Logo150.png'; Size = 150 }, @{ Name = 'Logo44.png'; Size = 44 })) {
