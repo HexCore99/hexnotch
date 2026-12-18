@@ -1,4 +1,5 @@
 use super::slider::{Drag, SliderPage};
+use super::text_input::{TextChanged, TextInput};
 use super::{save_error, update_settings};
 use crate::appearance::{AmbientStyle, AppearanceSettings, Background, Layout};
 use crate::ui::button::PressFeedback;
@@ -18,6 +19,15 @@ const ROWS: [(&str, u32, u32); 7] = [
     ("Corner radius", 0, 48),
     ("Gap from top", 0, 24),
 ];
+
+fn parse_color(input: &str) -> Option<u32> {
+    let input = input.trim();
+    let hex = input.strip_prefix('#').unwrap_or(input);
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
 
 fn values(l: Layout, gap: u32) -> [u32; 7] {
     [
@@ -46,18 +56,44 @@ fn assign(l: &mut Layout, gap: &mut u32, index: usize, value: u32) {
 
 pub(super) struct AppearancePage {
     appearance: Entity<AppearanceSettings>,
+    minimal_color_input: Entity<TextInput>,
+    minimal_color_error: bool,
     preview: Option<(AmbientStyle, Instant)>,
     drag: Option<Drag>,
     save_failed: bool,
 }
 
 impl AppearancePage {
-    pub(super) fn new(appearance: Entity<AppearanceSettings>) -> Self {
+    pub(super) fn new(appearance: Entity<AppearanceSettings>, cx: &mut Context<Self>) -> Self {
+        let minimal_color_input = cx.new(|cx| TextInput::new("minimal-color-hex", "#RRGGBB", cx));
+        cx.subscribe(&minimal_color_input, |page, _, _: &TextChanged, cx| {
+            page.minimal_color_error = false;
+            cx.notify();
+        })
+        .detach();
         Self {
             appearance,
+            minimal_color_input,
+            minimal_color_error: false,
             preview: None,
             drag: None,
             save_failed: false,
+        }
+    }
+
+    fn set_minimal_color(&mut self, color: Option<u32>, cx: &mut Context<Self>) {
+        self.minimal_color_input
+            .update(cx, |input, cx| input.clear(cx));
+        self.minimal_color_error = false;
+        self.apply(|s| s.minimal_color = color, cx);
+    }
+
+    fn apply_minimal_color(&mut self, cx: &mut Context<Self>) {
+        if let Some(color) = parse_color(self.minimal_color_input.read(cx).value()) {
+            self.set_minimal_color(Some(color), cx);
+        } else {
+            self.minimal_color_error = true;
+            cx.notify();
         }
     }
 
@@ -254,6 +290,153 @@ impl AppearancePage {
                             }))
                     }))
             }))
+    }
+
+    fn minimal_color(
+        &self,
+        theme: Background,
+        custom: Option<u32>,
+        floating: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = crate::ui::palette::Palette::from(theme);
+        let palette = custom.map_or(palette, |color| palette.with_surface_color(color, 1.));
+        let colors = [
+            (0x000000, "Black"),
+            (0xffffff, "White"),
+            (0x287cf6, "Blue"),
+            (0x51c98b, "Green"),
+            (0xffa569, "Orange"),
+            (0xff94c7, "Pink"),
+            (0x9b88f8, "Violet"),
+        ];
+        let action = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(36.))
+                .px(px(12.))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0x28282e))
+                .hover(|d| d.bg(rgb(0x38383e)))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .child(label)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .child(heading("Minimal notch color"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(94.))
+                            .h(px(32.))
+                            .rounded_md()
+                            .bg(rgb(0x46465e))
+                            .flex()
+                            .justify_center()
+                            .items_start()
+                            .child(
+                                div()
+                                    .relative()
+                                    .mt(px(if floating { 5. } else { 0. }))
+                                    .w(px(64.))
+                                    .h(px(8.))
+                                    .rounded_b(px(4.))
+                                    .when(floating, |d| d.rounded_t(px(4.)))
+                                    .bg(rgba(palette.fill()))
+                                    .when(!floating, |d| {
+                                        d.child(
+                                            crate::ui::notch::shoulders(8., palette)
+                                                .top_0()
+                                                .left_0()
+                                                .w_full(),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child(if custom.is_none() {
+                                "Follows theme".into()
+                            } else {
+                                format!("#{:06X}", palette.color())
+                            }),
+                    )
+                    .child(
+                        action("minimal-color-follow", "Follow theme")
+                            .border_1()
+                            .border_color(rgb(if custom.is_none() { ACCENT } else { LINE }))
+                            .on_press(
+                                cx.listener(|page, _, _, cx| page.set_minimal_color(None, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .children(colors.into_iter().map(|(color, label)| {
+                        let selected = custom == Some(color);
+                        div()
+                            .id(("minimal-color", color as usize))
+                            .size(px(27.))
+                            .rounded_md()
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .bg(rgb(color))
+                            .border_2()
+                            .border_color(rgb(if selected { ACCENT } else { LINE }))
+                            .hover(|d| d.border_color(rgb(ACCENT)))
+                            .cursor_pointer()
+                            .tooltip(super::tip(label))
+                            .when(selected, |d| {
+                                d.text_color(rgb(if color == 0 { 0xffffff } else { 0x101018 }))
+                                    .child("✓")
+                            })
+                            .on_press(cx.listener(move |page, _, _, cx| {
+                                page.set_minimal_color(Some(color), cx)
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().w(px(130.)).child(self.minimal_color_input.clone()))
+                    .child(
+                        action("minimal-color-apply", "Apply color")
+                            .on_press(cx.listener(|page, _, _, cx| page.apply_minimal_color(cx))),
+                    )
+                    .capture_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" {
+                            cx.stop_propagation();
+                            page.apply_minimal_color(cx);
+                        }
+                    })),
+            )
+            .when(self.minimal_color_error, |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(0xffa6a6))
+                        .child("Enter a six-digit hex color, such as #287CF6."),
+                )
+            })
     }
 
     fn indicators(
@@ -567,6 +750,7 @@ impl Render for AppearancePage {
                         cx,
                     )),
             )
+            .child(self.minimal_color(theme, s.minimal_color, layout.floating, cx))
             .child(Self::indicators(theme, s.ambient, self.preview, cx))
             .child(Self::shape(layout.floating, cx))
             .child(
@@ -583,5 +767,18 @@ impl Render for AppearancePage {
                 ))
             })
             .when(self.save_failed, |d| d.child(save_error()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_rgb_hex_colors_and_rejects_invalid_values() {
+        assert_eq!(super::parse_color("#FF7A55"), Some(0xff7a55));
+        assert_eq!(super::parse_color(" 287cf6 "), Some(0x287cf6));
+        assert_eq!(super::parse_color("000000"), Some(0));
+        for invalid in ["", "#FFF", "0xFFFFFF", "#FFFFFFFF", "#ZZZZZZ"] {
+            assert_eq!(super::parse_color(invalid), None);
+        }
     }
 }

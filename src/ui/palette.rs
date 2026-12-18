@@ -61,6 +61,12 @@ impl Palette {
     pub fn fill(self) -> u32 {
         self.base << 8 | self.alpha
     }
+    pub(super) fn with_surface_color(mut self, color: u32, amount: f32) -> Self {
+        self.base = mix(self.base, color & 0xffffff, amount);
+        self.alpha = (self.alpha as f32 + (255. - self.alpha as f32) * amount).round() as u32;
+        self
+    }
+
     // Switch foreground polarity together instead of interpolating text through gray.
     pub fn light(self) -> bool {
         brightness(self.base) >= 112
@@ -170,6 +176,17 @@ mod tests {
         }
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn minimal_surface_color_does_not_change_the_main_palette() {
+        let palette = Palette::from(Background::Glass);
+        assert_eq!(palette.with_surface_color(0xff7a55, 0.), palette);
+        let strip = palette.with_surface_color(0xff7a55, 1.);
+        assert_eq!(strip.fill(), 0xff7a55ff);
+        assert_eq!(strip.accent(), palette.accent());
+        assert_eq!(strip.card, palette.card);
+        assert_eq!(palette, Palette::from(Background::Glass));
     }
 
     #[test]

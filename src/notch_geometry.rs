@@ -1,7 +1,7 @@
 use gpui::{Bounds, Pixels, Point, point, px, size};
 
-pub const HEADER_HEIGHT: f32 = 30.;
-pub const FOOTER_HEIGHT: f32 = 35.;
+pub const HEADER_HEIGHT: f32 = 35.;
+pub const FOOTER_HEIGHT: f32 = 30.;
 pub const CHROME_HEIGHT: f32 = HEADER_HEIGHT + FOOTER_HEIGHT;
 pub const STANDARD_HEIGHT: u32 = 264;
 pub const MAX_OPEN_WIDTH: u32 = 840;

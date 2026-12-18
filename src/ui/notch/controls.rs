@@ -242,9 +242,9 @@ impl Notch {
                     div()
                         .id("mute-icon")
                         .absolute()
-                        .bottom_0()
-                        .w_full()
-                        .h(px(31.))
+                        .bottom(px(8.))
+                        .left(px((width - 19.) / 2.))
+                        .size(px(19.))
                         .cursor_pointer()
                         .rounded_full()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -280,7 +280,7 @@ impl Notch {
                         .path(if audio {
                             "volume-high.svg"
                         } else {
-                            "monitor.svg"
+                            "brightness.svg"
                         })
                         .size(px(13.))
                         .text_color(rgb(theme.ink())),

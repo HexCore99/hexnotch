@@ -35,6 +35,12 @@ impl Kind {
         }
     }
 }
+struct WifiOperation {
+    index: usize,
+    disconnect: bool,
+    started: Instant,
+}
+
 pub(super) struct Picker {
     kind: Kind,
     rows: Vec<Choice>,
@@ -42,6 +48,8 @@ pub(super) struct Picker {
     discovery: Option<Task<()>>,
     message: Option<&'static str>,
     password: Option<(usize, Entity<TextInput>)>,
+    wifi_operation: Option<WifiOperation>,
+    scroll: ScrollHandle,
 }
 
 impl Notch {
@@ -102,6 +110,8 @@ impl Notch {
             discovery: None,
             message: None,
             password: None,
+            wifi_operation: None,
+            scroll: ScrollHandle::new(),
         };
         if kind == Kind::Display {
             picker.rows = self.display_rows(cx);
@@ -249,8 +259,19 @@ impl Notch {
             cx.notify();
             return;
         }
-        p.password = None;
+        if p.password.take().is_some() {
+            window.blur(cx);
+        }
         p.message = None;
+        let network_name = row.name.clone();
+        if kind == Kind::Wifi {
+            p.wifi_operation = Some(WifiOperation {
+                index,
+                disconnect,
+                started: Instant::now(),
+            });
+            p.scroll.scroll_to_item(index);
+        }
         let executor = cx.background_executor().clone();
         p.task = Some(cx.spawn(async move |this, cx| {
             let result = match target {
@@ -265,8 +286,21 @@ impl Notch {
                     .spawn(async move { devices::switch(&id) })
                     .await
                     .map_err(|_| "Could not switch audio device."),
+                Target::SavedNetwork{adapter_id, ..} if disconnect => executor
+                    .spawn(async move { devices::disconnect_wifi(adapter_id) }).await
+                    .map_err(|_| "Could not disconnect."),
+                Target::SavedNetwork{adapter_id, profile, ssid} => {
+                    match executor.spawn(async move { devices::connect_saved(adapter_id, &profile, &ssid) }).await {
+                        Ok(true) => Ok(()),
+                        _ => Err("Could not connect using the saved Windows profile. Try again or check Wi-Fi settings."),
+                    }
+                }
                 Target::Network(adapter, _, _) if disconnect => {
-                    adapter.Disconnect().map_err(|_| "Could not disconnect.")
+                    let adapter_id=adapter.NetworkAdapter().and_then(|adapter|adapter.NetworkAdapterId());
+                    match adapter_id {
+                        Ok(id) => executor.spawn(async move { devices::disconnect_wifi(id) }).await.map_err(|_| "Could not disconnect."),
+                        Err(_) => Err("Could not disconnect."),
+                    }
                 }
                 Target::Network(adapter, net, _) => {
                     match devices::join(adapter, net, password).await {
@@ -279,16 +313,38 @@ impl Notch {
                 }
                 _ => return,
             };
+            // Refresh in the same picker so the network list and progress row
+            // remain visible all the way through a connection or disconnect.
+            let refreshed = if result.is_ok() && kind == Kind::Wifi {
+                Some(devices::networks().await)
+            } else {
+                None
+            };
             let _ = this.update(cx, |n, cx| {
                 if let Err(message) = result {
                     if let Some(p) = &mut n.controls.picker {
                         p.task = None;
+                        p.wifi_operation = None;
                         p.message = Some(message);
-                        if let Target::Network(_, _, needs_password) = &mut p.rows[index].target {
-                            *needs_password = true;
+                        p.scroll.scroll_to_item(index);
+                    }
+                } else if let Some(refreshed) = refreshed {
+                    if let Some(p) = &mut n.controls.picker {
+                        p.task = None;
+                        p.wifi_operation = None;
+                        match refreshed {
+                            Ok(rows) => {
+                                p.rows = rows;
+                                if let Some(index) = p.rows.iter().position(|row| row.name == network_name) {
+                                    p.scroll.scroll_to_item(index);
+                                }
+                            }
+                            Err(_) => {
+                                p.message = Some("Connection request completed. Refresh to check its status.");
+                            }
                         }
                     }
-                } else if matches!(kind, Kind::Wifi | Kind::Bluetooth) {
+                } else if kind == Kind::Bluetooth {
                     n.open_picker(kind, cx);
                 } else {
                     n.controls.picker = None;
@@ -408,7 +464,7 @@ impl Notch {
                     })),
             );
         }
-        if busy || p.rows.is_empty() {
+        if (busy && p.wifi_operation.is_none()) || p.rows.is_empty() {
             let text = if busy {
                 if p.rows.is_empty() {
                     "Loading…"
@@ -440,8 +496,16 @@ impl Notch {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(&p.scroll)
                 .children(p.rows.iter().enumerate().map(|(i, r)| {
-                    let status = if kind == Kind::Wifi && r.selected {
+                    let operation = p.wifi_operation.as_ref().filter(|op| op.index == i);
+                    let status = if let Some(operation) = operation {
+                        if operation.disconnect {
+                            "Disconnecting…".into()
+                        } else {
+                            "Connecting…".into()
+                        }
+                    } else if kind == Kind::Wifi && r.selected {
                         "Connected · Disconnect".into()
                     } else {
                         r.status.clone()
@@ -455,9 +519,7 @@ impl Notch {
                         .items_center()
                         .gap(px(12.))
                         .rounded_lg()
-                        .cursor_pointer()
                         .bg(rgb(if r.selected { t.selected } else { t.card }))
-                        .hover(|d| d.bg(rgb(t.hover)))
                         .child(
                             div()
                                 .flex_1()
@@ -466,9 +528,59 @@ impl Notch {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(r.name.clone()),
                         )
-                        .child(div().flex_none().text_color(rgb(t.muted())).child(status))
-                        .on_press(cx.listener(move |n, _, w, cx| n.choose_device(i, w, cx)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_color(rgb(t.muted()))
+                                .when_some(operation, |d, op| {
+                                    d.child(connection_spinner(op.started, t.accent()))
+                                })
+                                .child(status),
+                        )
+                        .when(!busy, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.bg(rgb(t.hover)))
+                                .on_press(cx.listener(move |n, _, w, cx| n.choose_device(i, w, cx)))
+                        })
                 })),
         )
     }
+}
+
+// A small, theme-aware spinner. It schedules frames only while the active
+// operation row is rendered and stays static when reduced motion is enabled.
+fn connection_spinner(started: Instant, color: u32) -> impl IntoElement {
+    const DOTS: usize = 8;
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let step = if cx.reduce_motion() {
+                0
+            } else {
+                window.request_animation_frame();
+                (started.elapsed().as_secs_f32() * 12.) as usize % DOTS
+            };
+            for i in 0..DOTS {
+                let angle = i as f32 * std::f32::consts::TAU / DOTS as f32;
+                let radius = px(4.5);
+                let center = bounds.center();
+                let origin = point(
+                    center.x + radius * angle.cos() - px(1.25),
+                    center.y + radius * angle.sin() - px(1.25),
+                );
+                let alpha = 45 + (DOTS - (step + DOTS - i) % DOTS) as u32 * 26;
+                window.paint_quad(
+                    fill(
+                        Bounds::new(origin, size(px(2.5), px(2.5))),
+                        rgba(color << 8 | alpha),
+                    )
+                    .corner_radii(px(1.25)),
+                );
+            }
+        },
+    )
+    .size(px(13.))
 }

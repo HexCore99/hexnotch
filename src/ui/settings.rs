@@ -150,7 +150,7 @@ impl SettingsView {
                     page,
                     shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
                     general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),
-                    appearance_page: cx.new(|_| AppearancePage::new(appearance.clone())),
+                    appearance_page: cx.new(|cx| AppearancePage::new(appearance.clone(), cx)),
                     pages: cx.new(|cx| pages::Pages::new(appearance.clone(), notch.clone(), cx)),
                     popups_page: cx.new(|_| popups::PopupsPage::new(appearance.clone())),
                     animation_page: cx.new(|_| AnimationPage::new(appearance.clone())),
