@@ -1,6 +1,6 @@
 [package]
 name = "hexnotch"
-version = "1.3.1"
+version = "1.4.0"
 edition = "2024"
 
 [[bin]]
@@ -34,6 +34,10 @@ windows = { version = "0.61", features = [
   "ApplicationModel",
   "Devices_Bluetooth",
   "Devices_Radios",
+  "Devices_WiFi",
+  "Networking_Connectivity",
+  "Security_Credentials",
+  "Win32_Devices_FunctionDiscovery",
   "Devices_Enumeration",
   "Win32_Devices_Display",
   "Foundation",
@@ -45,6 +49,7 @@ windows = { version = "0.61", features = [
   "Win32_Graphics_Dxgi",
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
+  "Win32_NetworkManagement_WiFi",
   "Win32_Storage_FileSystem",
   "Win32_System_Performance",
   "Win32_Foundation",

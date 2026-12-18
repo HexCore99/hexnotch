@@ -1,3 +1,4 @@
+pub mod devices;
 use windows::{
     Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
     Win32::{
@@ -12,6 +13,8 @@ use windows::{
 pub struct Snapshot {
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
+    pub wifi_names: Vec<String>,
+    pub bluetooth_names: Vec<String>,
     pub dark: Option<bool>,
     pub battery: Option<u8>,
     pub plugged: Option<bool>,
@@ -112,6 +115,17 @@ pub fn read() -> Snapshot {
                 };
             }
         }
+    }
+    if state.wifi == Some(true) {
+        state.wifi_names = devices::connected_wifi()
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        state.wifi_names.sort();
+        state.wifi_names.dedup();
+    }
+    if state.bluetooth == Some(true) {
+        state.bluetooth_names = devices::connected_bluetooth_names();
     }
     state
 }

@@ -10,6 +10,7 @@ pub(in crate::ui) struct TextInput {
     id: &'static str,
     placeholder: &'static str,
     focus: FocusHandle,
+    password: bool,
     value: String,
     anchor: usize,
     cursor: usize,
@@ -56,6 +57,7 @@ impl TextInput {
             id,
             placeholder,
             focus: cx.focus_handle(),
+            password: false,
             value: String::new(),
             anchor: 0,
             cursor: 0,
@@ -70,6 +72,10 @@ impl TextInput {
 
     pub(in crate::ui) fn in_notch(mut self, notch: WeakEntity<crate::ui::notch::Notch>) -> Self {
         self.notch = Some(notch);
+        self
+    }
+    pub(in crate::ui) fn password(mut self) -> Self {
+        self.password = true;
         self
     }
     pub(in crate::ui) fn select_words_on_click(mut self) -> Self {
@@ -156,7 +162,7 @@ impl TextInput {
                 self.cursor = self.value.len();
             }
             (true, "c" | "x") => {
-                if !selection.is_empty() {
+                if !self.password && !selection.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         self.value[selection.clone()].to_owned(),
                     ));
@@ -252,7 +258,11 @@ impl EntityInputHandler for TextInput {
     ) -> Option<String> {
         let range = byte_range(&self.value, range);
         *actual = Some(self.utf16_range(range.clone()));
-        Some(self.value[range].to_owned())
+        if self.password {
+            None
+        } else {
+            Some(self.value[range].to_owned())
+        }
     }
 
     fn selected_text_range(
@@ -362,6 +372,8 @@ impl Render for TextInput {
         let placeholder = self.value.is_empty();
         let display: SharedString = if placeholder {
             self.placeholder.into()
+        } else if self.password {
+            "*".repeat(self.value.len()).into()
         } else {
             self.value.clone().into()
         };

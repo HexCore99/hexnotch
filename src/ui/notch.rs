@@ -523,7 +523,7 @@ impl Notch {
                                 reading.as_ref().map(|r| r.volume),
                                 check_mic,
                                 mic,
-                                &notch.brightness_control,
+                                notch.panel_brightness(cx),
                             )
                         {
                             cx.notify();
