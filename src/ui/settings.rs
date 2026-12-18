@@ -292,10 +292,12 @@ impl Render for SettingsView {
                             .flex_none()
                             .flex()
                             .items_center()
+                            .gap(px(8.0))
                             .px(px(12.0))
                             .window_control_area(WindowControlArea::Drag)
                             .text_size(px(16.0))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .child(img("hexnotch-window.png").size(px(24.0)).flex_none())
                             .child("Settings"),
                     )
                     .child(
