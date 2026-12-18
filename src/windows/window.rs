@@ -3,7 +3,8 @@ use ::windows::Win32::Foundation::{
 };
 use ::windows::Win32::Graphics::Gdi::{
     COMPLEXREGION, ClientToScreen, CombineRgn, CreateRectRgn, CreateRectRgnIndirect, DeleteObject,
-    GetWindowRgnBox, RGN_OR, SIMPLEREGION, ScreenToClient, SetWindowRgn,
+    GetMonitorInfoW, GetWindowRgnBox, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    RGN_OR, SIMPLEREGION, ScreenToClient, SetWindowRgn,
 };
 use ::windows::Win32::UI::HiDpi::GetDpiForWindow;
 use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -80,6 +81,123 @@ pub fn cursor_on_window(window: &gpui::Window) -> bool {
         return false;
     };
     cursor_screen_position().is_some_and(|cursor| unsafe { WindowFromPoint(cursor) } == hwnd)
+}
+
+// A floating notch can be below the point where the pointer stops at the
+// monitor edge. Limit the hover bridge to the resting notch's width,
+// leaving the actual HWND region and click-through behavior unchanged.
+pub fn cursor_in_notch_top_gap(window: &gpui::Window, width: f32) -> bool {
+    let Ok(hwnd) = window_hwnd(window) else {
+        return false;
+    };
+    let Some(cursor) = cursor_screen_position() else {
+        return false;
+    };
+    let mut outer = RECT::default();
+    let mut visible = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut outer) }.is_err() {
+        return false;
+    }
+    let kind = unsafe { GetWindowRgnBox(hwnd, &mut visible) };
+    if kind != SIMPLEREGION && kind != COMPLEXREGION {
+        return false;
+    }
+    visible.left += outer.left;
+    visible.right += outer.left;
+    visible.top += outer.top;
+    visible.bottom += outer.top;
+    if cursor.y >= visible.top {
+        return false;
+    }
+
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return false;
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let scale = if dpi == 0 {
+        window.scale_factor()
+    } else {
+        dpi as f32 / USER_DEFAULT_SCREEN_DPI as f32
+    };
+    let width = (width * scale).round() as i32;
+    // Verify that the adjacent visible notch belongs to this window. An
+    // obscuring window must not activate the notch through the gap.
+    top_gap_probe(cursor, info.rcMonitor, visible, width)
+        .is_some_and(|probe| unsafe { WindowFromPoint(probe) } == hwnd)
+}
+
+fn top_gap_probe(cursor: POINT, monitor: RECT, visible: RECT, width: i32) -> Option<POINT> {
+    let panel_width = visible.right - visible.left;
+    let panel_height = visible.bottom - visible.top;
+    if width <= 0 || panel_width <= 0 || panel_height <= 0 {
+        return None;
+    }
+    let width = width.min(panel_width);
+    let left = visible.left + (panel_width - width) / 2;
+    if cursor.x < left
+        || cursor.x >= left + width
+        || cursor.x < monitor.left
+        || cursor.x >= monitor.right
+        || cursor.y < monitor.top
+        || cursor.y >= visible.top
+        || cursor.y >= monitor.bottom
+    {
+        return None;
+    }
+    Some(POINT {
+        x: cursor.x,
+        y: visible.top + (panel_height / 2).min((width / 16).max(1)),
+    })
+}
+
+#[test]
+fn hover_bridge_covers_only_the_aligned_monitor_gap() {
+    let monitor = RECT {
+        left: 0,
+        top: -360,
+        right: 1920,
+        bottom: 720,
+    };
+    let strip = RECT {
+        left: 928,
+        top: -359,
+        right: 992,
+        bottom: -351,
+    };
+    assert!(top_gap_probe(POINT { x: 960, y: -360 }, monitor, strip, 64).is_some());
+    assert!(top_gap_probe(POINT { x: 927, y: -360 }, monitor, strip, 64).is_none());
+    assert!(top_gap_probe(POINT { x: 992, y: -360 }, monitor, strip, 64).is_none());
+    assert!(top_gap_probe(POINT { x: 960, y: -361 }, monitor, strip, 64).is_none());
+    assert!(top_gap_probe(POINT { x: 960, y: -359 }, monitor, strip, 64).is_none());
+
+    let compact = RECT {
+        left: 856,
+        top: -359,
+        right: 1064,
+        bottom: -329,
+    };
+    assert!(top_gap_probe(POINT { x: 870, y: -360 }, monitor, compact, 208).is_some());
+    assert!(top_gap_probe(POINT { x: 1050, y: -360 }, monitor, compact, 208).is_some());
+    assert!(top_gap_probe(POINT { x: 855, y: -360 }, monitor, compact, 208).is_none());
+    assert!(top_gap_probe(POINT { x: 1064, y: -360 }, monitor, compact, 208).is_none());
+
+    let expanded = RECT {
+        left: 650,
+        top: -336,
+        right: 1270,
+        bottom: -43,
+    };
+    assert!(top_gap_probe(POINT { x: 960, y: -360 }, monitor, expanded, 64).is_some());
+    assert!(top_gap_probe(POINT { x: 960, y: -340 }, monitor, expanded, 64).is_some());
+    assert!(top_gap_probe(POINT { x: 800, y: -360 }, monitor, expanded, 64).is_none());
+    assert!(top_gap_probe(POINT { x: 870, y: -360 }, monitor, expanded, 208).is_some());
+    assert!(top_gap_probe(POINT { x: 1050, y: -360 }, monitor, expanded, 208).is_some());
+    assert!(top_gap_probe(POINT { x: 855, y: -360 }, monitor, expanded, 208).is_none());
 }
 
 pub fn cursor_in_client_bounds(window: &gpui::Window, bounds: gpui::Bounds<gpui::Pixels>) -> bool {

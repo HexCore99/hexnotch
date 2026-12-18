@@ -24,14 +24,17 @@ impl Render for UpdatePage {
         let busy = updates.busy();
         let status = match updates.status {
             Status::Checking => "Checking for updates…".to_owned(),
-            Status::CheckFailed => "Update check unavailable".to_owned(),
+            Status::CheckFailed => updates.available_version.as_ref().map_or_else(
+                || "Update check unavailable".to_owned(),
+                |version| format!("Version {version} is available"),
+            ),
             Status::UpToDate => "You’re up to date.".to_owned(),
             Status::Downloading { percent: 100 } => "Preparing the update…".to_owned(),
             Status::Downloading { percent } => format!("Downloading… {percent}%"),
             Status::Restarting => "Restarting HexNotch…".to_owned(),
-            Status::Idle => updates.release.as_ref().map_or_else(
+            Status::Idle => updates.available_version.as_ref().map_or_else(
                 || "Ready to check".to_owned(),
-                |release| format!("Version {} is available", release.version),
+                |version| format!("Version {version} is available"),
             ),
         };
         let action = if updates.release.is_some() && updates.install.is_ok() {
@@ -42,7 +45,7 @@ impl Render for UpdatePage {
                     page.updates.update(cx, Updates::download);
                 }),
             ))
-        } else if updates.release.is_some() {
+        } else if updates.available_version.is_some() {
             Some(action_button("Open release page", !busy, |_, _, cx| {
                 cx.open_url(RELEASES_URL);
             }))

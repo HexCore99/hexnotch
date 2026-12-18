@@ -169,6 +169,7 @@ pub struct Notch {
     compact_size: (f32, f32),
     hovered: bool,
     floating_hover: bool,
+    last_resting_minimal: bool,
     keyboard_open: bool,
     keyboard_activation: Option<Task<()>>,
     height_preview: Option<Page>,
@@ -468,10 +469,28 @@ impl Notch {
                         }
                         let floating =
                             notch.appearance.read(cx).layout.floating && notch.flyout.is_none();
-                        let hit = floating && crate::windows::window::cursor_on_window(window);
+                        let hit = floating
+                            && (crate::windows::window::cursor_on_window(window)
+                                || notch.floating_top_gap_hover(window, cx));
                         let hover_changed =
                             std::mem::replace(&mut notch.floating_hover, hit) != hit;
-                        if topology_changed || cursor_changed || (floating && hover_changed) {
+                        // If the pointer remains over the resting notch, recover
+                        // an entering hover even when a backend event or its
+                        // delayed redraw was missed. No extra redraws at idle.
+                        let retry_resting_hover = floating
+                            && hit
+                            && notch.resting_notch_settled()
+                            && !notch.suppress_hover
+                            && !notch.clipboard.dismissed
+                            && notch
+                                .hover_timer
+                                .as_ref()
+                                .is_none_or(|(deadline, _)| Instant::now() >= *deadline);
+                        if topology_changed
+                            || cursor_changed
+                            || (floating && hover_changed)
+                            || retry_resting_hover
+                        {
                             cx.notify();
                         }
                     })
@@ -696,9 +715,12 @@ impl Notch {
         match Tray::register(window) {
             Ok((tray, commands)) => {
                 tray.set_monitor(appearance.read(cx).monitor.clone());
-                let display_tray = tray.clone();
+                tray.set_always_minimal(appearance.read(cx).always_minimal);
+                let settings_tray = tray.clone();
                 cx.observe(&appearance, move |_, appearance, cx| {
-                    display_tray.set_monitor(appearance.read(cx).monitor.clone());
+                    let settings = appearance.read(cx);
+                    settings_tray.set_monitor(settings.monitor.clone());
+                    settings_tray.set_always_minimal(settings.always_minimal);
                 })
                 .detach();
                 cx.on_app_quit(move |_, _| {
@@ -720,6 +742,15 @@ impl Notch {
                                         eprintln!(
                                             "Failed to save the tray display selection: {error}"
                                         );
+                                    }
+                                }
+                                TrayCommand::Minimal(minimal) => {
+                                    if let Err(error) = super::settings::update_settings(
+                                        &notch.appearance,
+                                        |settings| settings.always_minimal = minimal,
+                                        cx,
+                                    ) {
+                                        eprintln!("Failed to save the tray notch mode: {error}");
                                     }
                                 }
                                 TrayCommand::Quit => cx.quit(),
@@ -783,6 +814,7 @@ impl Notch {
             compact_size,
             hovered: false,
             floating_hover: false,
+            last_resting_minimal: always_minimal,
             keyboard_open: false,
             keyboard_activation: None,
             height_preview: None,
@@ -1078,6 +1110,38 @@ impl Notch {
         }
     }
 
+    fn floating_top_gap_hover(&self, window: &Window, cx: &App) -> bool {
+        let settings = self.appearance.read(cx);
+        if !settings.layout.floating || settings.gap() == 0 || self.flyout.is_some() {
+            return false;
+        }
+        let width = match self.mode {
+            Mode::Collapsed => COLLAPSED_SIZE.0,
+            Mode::Compact => self.compact_size.0,
+            Mode::Expanded(_) | Mode::Notifications => {
+                // Keep the hover bridge the same width as the notch that opened.
+                if settings.always_minimal || self.last_resting_minimal {
+                    COLLAPSED_SIZE.0
+                } else {
+                    self.compact_size.0
+                }
+            }
+            Mode::Preview(_) => return false,
+        };
+        crate::windows::window::cursor_in_notch_top_gap(window, width)
+    }
+
+    fn resting_notch_settled(&self) -> bool {
+        let resting_size = match self.mode {
+            Mode::Collapsed => COLLAPSED_SIZE,
+            Mode::Compact => self.compact_size,
+            _ => return false,
+        };
+        self.animation.is_none()
+            && self.target_size == resting_size
+            && (self.width, self.height) == resting_size
+    }
+
     fn level_hud_allowed(&self) -> bool {
         matches!(self.mode, Mode::Compact | Mode::Collapsed)
             && self.calendar.is_none()
@@ -1151,6 +1215,9 @@ impl Notch {
             .transition_calendar(self.mode, mode, self.calendar);
         if mode == Mode::Notifications && self.calendar.is_none() {
             self.notifications.mark_read();
+        }
+        if matches!(mode, Mode::Compact | Mode::Collapsed) {
+            self.last_resting_minimal = mode == Mode::Collapsed;
         }
         self.mode = mode;
         if !self.level_hud_allowed() {
@@ -2174,19 +2241,30 @@ impl Notch {
             Mode::Collapsed => Some(COLLAPSED_SIZE),
             _ => None,
         };
-        let window_hovered = if self.clipboard.dismissed
+        let floating = self.appearance.read(cx).layout.floating;
+        // The settled floating notch already has a native region matching its
+        // visible size. A second logical-coordinate check can reject a real
+        // Windows hit if the backend still has stale display or DPI geometry.
+        let native_resting_hover = floating && self.resting_notch_settled();
+        let native_hit = floating && crate::windows::window::cursor_on_window(window);
+        let gap_hover = floating && !native_hit && self.floating_top_gap_hover(window, cx);
+        if floating {
+            self.floating_hover = native_hit || gap_hover;
+        }
+        let window_hovered = if gap_hover {
+            true
+        } else if self.clipboard.dismissed
             || matches!(
                 self.mode,
                 Mode::Expanded(Some(Page::FileShelf | Page::Clipboard))
-            ) {
+            )
+        {
             crate::windows::window::cursor_in_client_bounds(
                 window,
                 self.visible_bounds(surface.width),
             )
-        } else if self.appearance.read(cx).layout.floating {
-            let hit = crate::windows::window::cursor_on_window(window);
-            self.floating_hover = hit;
-            hit
+        } else if floating {
+            native_hit
         } else {
             window.is_window_hovered()
         };
@@ -2207,16 +2285,18 @@ impl Notch {
             && !self.clipboard.dismissed
             && update_banner.is_none()
             && window_hovered
-            && resting_size.is_none_or(|(width, height)| {
-                // Include the visible shoulders, while keeping the resting target during resize.
-                let bounds = resting_hover_bounds(
-                    surface.width,
-                    (width, height),
-                    (self.width, self.height),
-                    self.appearance.read(cx).layout.floating,
-                );
-                crate::windows::window::cursor_in_client_bounds(window, bounds)
-            });
+            && (native_resting_hover
+                || gap_hover
+                || resting_size.is_none_or(|(width, height)| {
+                    // Include the visible shoulders, while keeping the resting target during resize.
+                    let bounds = resting_hover_bounds(
+                        surface.width,
+                        (width, height),
+                        (self.width, self.height),
+                        floating,
+                    );
+                    crate::windows::window::cursor_in_client_bounds(window, bounds)
+                }));
         if hovered {
             self.keyboard_open = false;
         }
@@ -2233,7 +2313,9 @@ impl Notch {
             now,
             cx,
         );
-        if self.hovered != was_hovered {
+        if self.hovered != was_hovered
+            || (native_resting_hover && self.hovered && hovered && !self.suppress_hover)
+        {
             let hovered = self.hovered;
             match self.mode {
                 Mode::Compact | Mode::Collapsed if hovered => {
