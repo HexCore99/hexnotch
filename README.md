@@ -1,5 +1,7 @@
 # HexNotch
 
+<img src="assets/icons/hexnotch-window.png" alt="HexNotch icon" width="96" height="96" />
+
 **HexNotch (formerly WiNotch)** is a customizable desktop notch for Windows.
 
 Hover at the top of your display to launch an app, move files, control music, or check your next task. Move away and the notch shrinks back to a clock or a minimal strip.

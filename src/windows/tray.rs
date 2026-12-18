@@ -28,16 +28,32 @@ pub enum Command {
     Display(Option<String>),
 }
 
-fn app_icon() -> windows::core::Result<HICON> {
-    unsafe {
-        CreateIconFromResourceEx(
-            include_bytes!("../../assets/icons/hexnotch.png"),
-            true,
-            0x30000,
-            0,
-            0,
-            LR_DEFAULTCOLOR,
-        )
+fn app_icon(png: &[u8]) -> windows::core::Result<HICON> {
+    unsafe { CreateIconFromResourceEx(png, true, 0x30000, 0, 0, LR_DEFAULTCOLOR) }
+}
+
+fn set_window_icons(hwnd: HWND, icon: HICON) {
+    use windows::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON};
+    for size in [ICON_BIG, ICON_SMALL] {
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(size as usize)),
+                Some(LPARAM(icon.0 as isize)),
+            );
+        }
+    }
+}
+
+#[test]
+fn branding_pngs_are_valid_windows_icons() {
+    for png in [
+        include_bytes!("../../assets/icons/hexnotch-window.png").as_slice(),
+        include_bytes!("../../assets/icons/hexnotch-tray.png").as_slice(),
+    ] {
+        let icon = app_icon(png).unwrap();
+        unsafe { DestroyIcon(icon).unwrap() };
     }
 }
 
@@ -45,21 +61,11 @@ pub struct SettingsIcon(HICON);
 
 impl SettingsIcon {
     pub fn install(window: &gpui::Window) -> Result<Self, Box<dyn std::error::Error>> {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
-        };
         let hwnd = window_hwnd(window)?;
-        let icon = Self(app_icon()?);
-        for size in [ICON_BIG, ICON_SMALL] {
-            unsafe {
-                SendMessageW(
-                    hwnd,
-                    WM_SETICON,
-                    Some(WPARAM(size as usize)),
-                    Some(LPARAM(icon.0.0 as isize)),
-                );
-            }
-        }
+        let icon = Self(app_icon(include_bytes!(
+            "../../assets/icons/hexnotch-window.png"
+        ))?);
+        set_window_icons(hwnd, icon.0);
         Ok(icon)
     }
 }
@@ -88,7 +94,7 @@ impl Tray {
         let hwnd = window_hwnd(window)?;
         let (commands, receiver) = async_channel::unbounded();
         unsafe {
-            let icon = app_icon()?;
+            let icon = app_icon(include_bytes!("../../assets/icons/hexnotch-tray.png"))?;
             let tray = Rc::new(Self {
                 hwnd,
                 icon,
@@ -102,6 +108,7 @@ impl Tray {
                 drop(Rc::from_raw(state));
                 return Err("Could not register the tray window handler".into());
             }
+            set_window_icons(hwnd, icon);
             tray.add();
             Ok((tray, receiver))
         }
