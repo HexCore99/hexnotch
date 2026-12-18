@@ -106,6 +106,13 @@ pub(super) struct VolumeFeedback {
 }
 
 impl VolumeFeedback {
+    /// Hide the popup without losing the current endpoint and its level.
+    pub(super) fn dismiss(&mut self) {
+        self.hide_at = None;
+        self.fill = None;
+        self.stretch = None;
+    }
+
     pub(super) fn hold(&mut self, now: Instant) {
         if self.hide_at.is_some() {
             self.hide_at = Some(now + self.display_time.unwrap_or(DISPLAY_TIME));
@@ -290,15 +297,6 @@ pub(super) fn volume_bar(
                         ),
                 )
                 .child(
-                    div()
-                        .absolute()
-                        .left(relative(frame.fill))
-                        .ml(px(-5.))
-                        .size(px(10.))
-                        .rounded_full()
-                        .bg(rgb(theme.ink())),
-                )
-                .child(
                     canvas(
                         move |bounds, _, _| painted_bounds.set(bounds),
                         move |_, (), window, _| {
@@ -344,6 +342,22 @@ mod tests {
             volume: Volume { percent, muted },
             peak: None,
         })
+    }
+
+    #[test]
+    fn dismissing_popup_preserves_endpoint_and_allows_next_change() {
+        let mut feedback = VolumeFeedback::default();
+        let now = Instant::now();
+        feedback.update(reading("speakers", 30, false), now, NO_KEYS);
+        feedback.update(reading("speakers", 42, false), now, NO_KEYS);
+        assert!(feedback.frame(now).is_some());
+        feedback.dismiss();
+        assert!(feedback.frame(now).is_none());
+        assert_eq!(feedback.device_id(), Some("speakers"));
+        feedback.update(reading("speakers", 42, false), now, NO_KEYS);
+        assert!(feedback.frame(now).is_none());
+        feedback.update(reading("speakers", 50, false), now, NO_KEYS);
+        assert_eq!(feedback.frame(now).unwrap().volume.percent, 50);
     }
 
     #[test]

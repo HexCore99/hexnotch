@@ -119,11 +119,8 @@ impl Notch {
             panel: (width, initial, top),
             resize: (initial, initial, now),
         });
+        let activate = self.flyout.is_none() && (!self.keyboard_open || !window.is_window_active());
         if self.flyout.is_none() {
-            if !self.keyboard_open || !window.is_window_active() {
-                self.hotkeys.remember_focus();
-                window.activate_window();
-            }
             self.keyboard_open = true;
             self.hover_timer = None;
             self.animation = None;
@@ -142,6 +139,9 @@ impl Notch {
                 .or_else(|| settings.visible_pages().find(|p| *p != Page::Search))
         {
             self.selection.select_page(page);
+        }
+        if activate {
+            self.request_keyboard_activation(window, cx);
         }
         flight.panel.0 = width;
         flight.panel.2 = top;

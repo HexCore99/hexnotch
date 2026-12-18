@@ -131,13 +131,18 @@ impl Watch {
     pub fn poll(
         &mut self,
         mic: Option<bool>,
-        settings: Popups,
+        mut settings: Popups,
         ready: bool,
         current: Option<&Status>,
         panel_open: bool,
+        allow_brightness_popup: bool,
     ) -> Option<Status> {
         self.brightness_enabled
             .store(settings.brightness || panel_open, Ordering::Relaxed);
+        if !allow_brightness_popup {
+            settings.brightness = false;
+            self.pending.retain(|event| event.brightness().is_none());
+        }
         while let Ok(event) = self.brightness_events.try_recv() {
             if let Status::Brightness(level) = &event {
                 let changed = self.brightness != *level;
@@ -326,10 +331,25 @@ mod tests {
         watch.brightness_events = events;
         sender.try_send(Status::Brightness(70)).unwrap();
         assert_eq!(
-            watch.poll(None, Popups::default(), false, None, false),
+            watch.poll(None, Popups::default(), false, None, false, true),
             None
         );
         assert_eq!(watch.take(Popups::default()), Some(Status::Brightness(70)));
+    }
+    #[test]
+    fn expanded_notch_discards_brightness_popups_without_stopping_monitor_reads() {
+        let (_, mut watch) = fixture();
+        let (sender, events) = async_channel::bounded(2);
+        watch.brightness_events = events;
+        watch.enqueue(Status::MonitorBrightness("Display 1".into(), 55));
+        watch.enqueue(Status::Caps(true));
+        sender.try_send(Status::Brightness(70)).unwrap();
+        assert_eq!(
+            watch.poll(None, Popups::default(), true, None, true, false),
+            Some(Status::Caps(true))
+        );
+        assert!(watch.brightness_enabled.load(Ordering::Relaxed));
+        assert_eq!(watch.take(Popups::default()), None);
     }
     #[test]
     fn equal_percentages_on_different_displays_are_not_duplicates() {
@@ -352,7 +372,7 @@ mod tests {
         watch.enqueue(b.clone());
         watch.enqueue(a.clone());
         assert_eq!(
-            watch.poll(None, Popups::default(), false, Some(&current), false),
+            watch.poll(None, Popups::default(), false, Some(&current), false, true),
             Some(a)
         );
         assert_eq!(watch.take(Popups::default()), Some(b));

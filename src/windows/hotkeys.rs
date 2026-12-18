@@ -234,6 +234,18 @@ impl Hotkeys {
         (hotkeys, receive)
     }
 
+    /// Activate the notch without synthesizing a modifier key-up.
+    /// Called from the UI executor outside a notch or window update.
+    pub fn activate_without_input(&self) -> bool {
+        self.hwnd.is_some_and(|hwnd| unsafe {
+            GetForegroundWindow() == hwnd || SetForegroundWindow(hwnd).as_bool()
+        })
+    }
+
+    pub fn alt_is_down() -> bool {
+        unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) < 0 }
+    }
+
     pub fn remember_focus(&self) {
         unsafe {
             let hwnd = GetForegroundWindow();

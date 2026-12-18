@@ -12,6 +12,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     SW_RESTORE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP,
+    WindowFromPoint,
 };
 use ::windows::Win32::{
     Foundation::{E_FAIL, HWND, RECT},
@@ -69,6 +70,16 @@ pub(super) fn window_hwnd(window: &gpui::Window) -> Result<HWND, Box<dyn std::er
         return Err("Expected a Windows window".into());
     };
     Ok(HWND(handle.hwnd.get() as *mut std::ffi::c_void))
+}
+
+/// Windows' hit test respects the actual window region and windows above it.
+/// Unlike the backend's cached hover state, this also works when placement
+/// changes underneath a stationary cursor.
+pub fn cursor_on_window(window: &gpui::Window) -> bool {
+    let Ok(hwnd) = window_hwnd(window) else {
+        return false;
+    };
+    cursor_screen_position().is_some_and(|cursor| unsafe { WindowFromPoint(cursor) } == hwnd)
 }
 
 pub fn cursor_in_client_bounds(window: &gpui::Window, bounds: gpui::Bounds<gpui::Pixels>) -> bool {

@@ -384,6 +384,7 @@ pub struct AppearanceSettings {
     pub popups: Popups,
     pub layout: Layout,
     pub background: Background,
+    pub minimal_color: Option<u32>,
     pub ambient: AmbientStyle,
     pub corners: Corners,
     pub animation: AnimationSettings,
@@ -423,6 +424,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             background: Background::Black,
+            minimal_color: None,
             ambient: AmbientStyle::Ribbon,
             popups: Popups::default(),
             layout: Layout::default(),
@@ -551,6 +553,7 @@ impl AppearanceSettings {
                 settings.layout.open_corners = 0;
             }
         }
+        settings.minimal_color = settings.minimal_color.filter(|color| *color <= 0xffffff);
         let l = &mut settings.layout;
         if previous_default {
             l.open_height = crate::notch_geometry::STANDARD_HEIGHT;
@@ -694,6 +697,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let defaults = AppearanceSettings {
             background: Background::Black,
+            minimal_color: None,
             ambient: AmbientStyle::Ribbon,
             popups: Popups::default(),
             layout: Layout::default(),
@@ -959,6 +963,7 @@ mod tests {
         let directory = temp.path().join("wi-notch");
         let settings = AppearanceSettings {
             background: Background::Charcoal,
+            minimal_color: Some(0x287cf6),
             ambient: AmbientStyle::Glint,
             popups: Popups::default(),
             layout: Layout::default(),

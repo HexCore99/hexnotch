@@ -168,7 +168,9 @@ pub struct Notch {
 
     compact_size: (f32, f32),
     hovered: bool,
+    floating_hover: bool,
     keyboard_open: bool,
+    keyboard_activation: Option<Task<()>>,
     height_preview: Option<Page>,
     suppress_hover: bool,
     hotkeys: std::rc::Rc<Hotkeys>,
@@ -414,6 +416,7 @@ impl Notch {
                     this.set_mode(this.hover_mode(), cx);
                 }
                 this.keyboard_open = false;
+                this.keyboard_activation = None;
                 cx.notify();
             }
             if !window.is_window_active() && this.mode == Mode::Notifications {
@@ -427,12 +430,19 @@ impl Notch {
             let refresh_interval = Duration::from_millis(500);
             let mut last_refresh = Instant::now();
             loop {
-                let Ok(follows_mouse) =
-                    this.read_with(cx, |notch, cx| notch.appearance.read(cx).follows_mouse())
-                else {
+                let Ok((follows_mouse, floating)) = this.read_with(cx, |notch, cx| {
+                    let settings = notch.appearance.read(cx);
+                    (
+                        settings.follows_mouse(),
+                        settings.layout.floating && notch.flyout.is_none(),
+                    )
+                }) else {
                     break;
                 };
-                let interval = if follows_mouse {
+                // Floating windows can move underneath a stationary cursor
+                // without a fresh backend enter/leave event. Reuse the existing
+                // placement watcher and redraw only when the native hit changes.
+                let interval = if follows_mouse || floating {
                     Duration::from_millis(100)
                 } else {
                     refresh_interval
@@ -456,7 +466,12 @@ impl Notch {
                         if refresh || cursor_changed {
                             notch.sync_placement(window, cx);
                         }
-                        if topology_changed || cursor_changed {
+                        let floating =
+                            notch.appearance.read(cx).layout.floating && notch.flyout.is_none();
+                        let hit = floating && crate::windows::window::cursor_on_window(window);
+                        let hover_changed =
+                            std::mem::replace(&mut notch.floating_hover, hit) != hit;
+                        if topology_changed || cursor_changed || (floating && hover_changed) {
                             cx.notify();
                         }
                     })
@@ -535,7 +550,11 @@ impl Notch {
                         if notch.volume_drag.is_some() || notch.volume_hovered {
                             notch.volume_feedback.hold(now);
                         }
+                        let allow_level_hud = notch.level_hud_allowed();
                         let volume_changed = notch.volume_feedback.update(reading, now, presses);
+                        if !allow_level_hud {
+                            notch.dismiss_level_huds();
+                        }
                         if notch.volume_drag.as_ref().is_some_and(|(device, _)| {
                             notch.volume_feedback.device_id() != Some(device.as_str())
                         }) {
@@ -564,9 +583,14 @@ impl Notch {
                                 *until > now && notch.flyout.is_none() && !editing_brightness
                             })
                             .map(|(event, _)| event);
-                        if let Some(event) =
-                            watcher.poll(mic, popups, status_ready, current_status, panel_open)
-                        {
+                        if let Some(event) = watcher.poll(
+                            mic,
+                            popups,
+                            status_ready,
+                            current_status,
+                            panel_open,
+                            allow_level_hud,
+                        ) {
                             notch.status = Some((event, now + duration));
                             status_changed = true;
                         } else if notch
@@ -579,7 +603,10 @@ impl Notch {
                         {
                             status_changed = notch.status.take().is_some();
                         }
-                        if wave_changed || (volume_changed && popups.volume) || status_changed {
+                        if wave_changed
+                            || (allow_level_hud && volume_changed && popups.volume)
+                            || status_changed
+                        {
                             cx.notify();
                         }
                     })
@@ -755,7 +782,9 @@ impl Notch {
             height,
             compact_size,
             hovered: false,
+            floating_hover: false,
             keyboard_open: false,
+            keyboard_activation: None,
             height_preview: None,
             suppress_hover: false,
             hotkeys,
@@ -904,10 +933,10 @@ impl Notch {
                 }
             }
         }
-        // GPUI's Windows activation sends an Alt key-up, which interrupts held navigation chords.
-        if !matches!(key, Shortcut::Next | Shortcut::Previous) {
-            self.hotkeys.remember_focus();
-            window.activate_window();
+        if !matches!(key, Shortcut::Next | Shortcut::Previous)
+            || (self.mode == Mode::Expanded(Some(Page::Search)) && self.calendar.is_none())
+        {
+            self.request_keyboard_activation(window, cx);
         }
         match key {
             Shortcut::Search => self
@@ -927,6 +956,36 @@ impl Notch {
         cx.notify();
     }
 
+    fn request_keyboard_activation(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.keyboard_activation.is_some() {
+            return;
+        }
+        self.hotkeys.remember_focus();
+        let hotkeys = self.hotkeys.clone();
+        let handle = window.window_handle();
+        self.keyboard_activation = Some(cx.spawn(async move |this, cx| {
+            let wants_focus = |notch: &Notch, _: &App| {
+                notch.keyboard_open && matches!(notch.mode, Mode::Expanded(_) | Mode::Notifications)
+            };
+            if this.read_with(cx, wants_focus).unwrap_or(false) && !hotkeys.activate_without_input()
+            {
+                // GPUI's fallback sends a synthetic Alt press and release. Delay
+                // that fallback if Alt is down so a held shortcut can continue
+                // switching pages without losing its modifier.
+                let executor = cx.background_executor().clone();
+                while Hotkeys::alt_is_down() && this.read_with(cx, wants_focus).unwrap_or(false) {
+                    executor.timer(Duration::from_millis(30)).await;
+                }
+                if this.read_with(cx, wants_focus).unwrap_or(false)
+                    && !hotkeys.activate_without_input()
+                {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                }
+            }
+            let _ = this.update(cx, |notch, _| notch.keyboard_activation = None);
+        }));
+    }
+
     fn dismiss_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self
             .mode
@@ -938,6 +997,7 @@ impl Notch {
             return;
         }
         self.keyboard_open = false;
+        self.keyboard_activation = None;
         self.suppress_hover = true;
         self.hovered = false;
         self.hover_timer = None;
@@ -1018,6 +1078,27 @@ impl Notch {
         }
     }
 
+    fn level_hud_allowed(&self) -> bool {
+        matches!(self.mode, Mode::Compact | Mode::Collapsed)
+            && self.calendar.is_none()
+            && self.closing_panel.is_none()
+    }
+
+    fn dismiss_level_huds(&mut self) {
+        self.volume_feedback.dismiss();
+        self.volume_drag = None;
+        self.volume_hovered = false;
+        self.brightness_drag = None;
+        self.brightness_hovered = false;
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|(event, _)| event.brightness().is_some())
+        {
+            self.status = None;
+        }
+    }
+
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let mode = if self.shelf.incoming.is_some() {
             Mode::Expanded(Some(Page::FileShelf))
@@ -1072,8 +1153,12 @@ impl Notch {
             self.notifications.mark_read();
         }
         self.mode = mode;
+        if !self.level_hud_allowed() {
+            self.dismiss_level_huds();
+        }
         if !matches!(mode, Mode::Expanded(_) | Mode::Notifications) {
             self.keyboard_open = false;
+            self.keyboard_activation = None;
             self.hotkeys.restore_focus();
         }
         if mode == Mode::Expanded(Some(Page::Clipboard)) && self.calendar.is_none() {
@@ -1350,7 +1435,7 @@ impl Notch {
         div()
             .id(icon)
             .absolute()
-            .top(px(3.))
+            .top(px((HEADER_HEIGHT - 24.) / 2.))
             .when(left, |d| d.left(px(14.)))
             .when(!left, |d| d.right(px(14.)))
             .w(px(34.))
@@ -1760,6 +1845,17 @@ impl Notch {
         }
     }
 
+    fn surface_palette(&self, minimal_color: Option<u32>) -> super::palette::Palette {
+        let Some(color) = minimal_color else {
+            return self.palette;
+        };
+        // Fade the strip color with the last part of its size transition.
+        // Every settled clock, popup and expanded panel keeps the main theme.
+        let fade_end = (self.compact_size.1 + COLLAPSED_SIZE.1) / 2.;
+        let amount = ((fade_end - self.height) / (fade_end - COLLAPSED_SIZE.1)).clamp(0., 1.);
+        self.palette.with_surface_color(color, amount)
+    }
+
     fn shoulder(&self, s: &AppearanceSettings) -> f32 {
         if s.layout.floating || self.flyout.is_some() {
             0.
@@ -1791,39 +1887,56 @@ impl Notch {
     }
 
     fn open_settings_page(&mut self, page: Option<SettingsPage>, cx: &mut Context<Self>) {
+        self.keyboard_activation = None;
         if self.calendar.is_some() {
             self.toggle_calendar(cx);
         }
         if self.page_switch.take().is_some() {
             cx.notify();
         }
-        if let Some(handle) = self.settings_window
-            && handle
-                .update(cx, |view, window, cx| {
-                    if let Some(page) = page {
-                        view.show_page(page, cx);
-                    }
-                    window.activate_window();
-                })
-                .is_ok()
-        {
-            return;
-        }
-
-        self.settings_window = match SettingsView::open(
-            cx.weak_entity(),
-            self.appearance.clone(),
-            self.updates.clone(),
-            self.hotkeys.clone(),
-            page.unwrap_or(SettingsPage::General),
-            cx,
-        ) {
-            Ok(handle) => Some(handle),
-            Err(error) => {
-                eprintln!("Failed to open settings: {error}");
-                None
+        // Settings can synchronously end a page-height preview by updating
+        // the notch. Open or update its window only after this entity update
+        // has returned, so that callback can borrow the notch safely.
+        let owner = cx.weak_entity();
+        cx.defer(move |cx| {
+            let Ok((existing, appearance, updates, hotkeys)) = owner.read_with(cx, |notch, _| {
+                (
+                    notch.settings_window,
+                    notch.appearance.clone(),
+                    notch.updates.clone(),
+                    notch.hotkeys.clone(),
+                )
+            }) else {
+                return;
+            };
+            if let Some(handle) = existing
+                && handle
+                    .update(cx, |view, window, cx| {
+                        if let Some(page) = page {
+                            view.show_page(page, cx);
+                        }
+                        window.activate_window();
+                    })
+                    .is_ok()
+            {
+                return;
             }
-        };
+            let handle = match SettingsView::open(
+                owner.clone(),
+                appearance,
+                updates,
+                hotkeys,
+                page.unwrap_or(SettingsPage::General),
+                cx,
+            ) {
+                Ok(handle) => Some(handle),
+                Err(error) => {
+                    eprintln!("Failed to open settings: {error}");
+                    None
+                }
+            };
+            let _ = owner.update(cx, |notch, _| notch.settings_window = handle);
+        });
     }
 }
 
@@ -1887,7 +2000,7 @@ impl Render for Notch {
             .child(body)
             .when(radius > 0., |root| {
                 root.child(
-                    shoulders(radius, self.palette)
+                    shoulders(radius, self.surface_palette(settings.minimal_color))
                         .left(bounds.origin.x)
                         .top(px(0.))
                         .w(bounds.size.width),
@@ -2070,18 +2183,22 @@ impl Notch {
                 window,
                 self.visible_bounds(surface.width),
             )
+        } else if self.appearance.read(cx).layout.floating {
+            let hit = crate::windows::window::cursor_on_window(window);
+            self.floating_hover = hit;
+            hit
         } else {
             window.is_window_hovered()
         };
         if self.clipboard.dismissed && !window_hovered {
             self.clipboard.dismissed = false;
         }
-        let brightness_hud = matches!(self.mode, Mode::Compact | Mode::Collapsed)
+        let brightness_hud = self.level_hud_allowed()
             && self
                 .status
                 .as_ref()
                 .is_some_and(|(event, until)| event.brightness().is_some() && *until > now);
-        let volume_hud = matches!(self.mode, Mode::Compact | Mode::Collapsed)
+        let volume_hud = self.level_hud_allowed()
             && self.appearance.read(cx).popups.volume
             && self.volume_feedback.frame(now).is_some()
             && !self.status.as_ref().is_some_and(|(_, until)| *until > now);
@@ -2159,6 +2276,7 @@ impl Notch {
             .map_or(1.0, |(frame, _)| frame.opacity);
         let settings = self.appearance.read(cx);
         let theme = self.palette;
+        let minimal_color = settings.minimal_color;
         let layout = settings.layout;
         let ambient = settings.ambient;
         // Only the unobstructed clock restores this state. Banners and panels end the gesture.
@@ -2190,22 +2308,29 @@ impl Notch {
         let controls_height = page_height(Page::Controls);
         let task_height = page_height(Page::TaskManager);
         let screen_time_height = page_height(Page::ScreenTime);
+        let allow_level_hud = self.level_hud_allowed();
         let status = self
             .status
             .as_ref()
-            .filter(|(event, until)| event.enabled(settings.popups) && *until > now)
+            .filter(|(event, until)| {
+                event.enabled(settings.popups)
+                    && *until > now
+                    && (allow_level_hud || event.brightness().is_none())
+            })
             .map(|(event, _)| event.label());
         let was_brightness = self.brightness_feedback.visible();
         let brightness_reading = self
             .status
             .as_ref()
-            .filter(|(event, until)| event.enabled(settings.popups) && *until > now)
+            .filter(|(event, until)| {
+                allow_level_hud && event.enabled(settings.popups) && *until > now
+            })
             .and_then(|(event, _)| event.brightness());
         let brightness = self.brightness_feedback.frame(brightness_reading, now);
         let volume = self
             .volume_feedback
             .frame(now)
-            .filter(|_| settings.popups.volume && status.is_none());
+            .filter(|_| allow_level_hud && settings.popups.volume && status.is_none());
         let standalone_reminder = self
             .prayer_banner
             .filter(|_| !pomodoro_prompt && matches!(self.mode, Mode::Compact | Mode::Collapsed));
@@ -2461,7 +2586,7 @@ impl Notch {
                     || self.clipboard.gesture.is_some(),
                 |notch| notch.child(Self::drag_pointer_tracking(cx)),
             )
-            .bg(rgba(theme.fill()))
+            .bg(rgba(self.surface_palette(minimal_color).fill()))
             .rounded_b(radius)
             .when(layout.floating, |n| n.rounded_t(radius))
             .text_color(rgb(theme.ink()))
@@ -2579,61 +2704,16 @@ impl Notch {
             .flex()
             .items_center()
             .opacity(header_opacity * clock_opacity);
-        let header = if let Some((reminder, _)) = self.prayer_banner {
-            header.child(prayer_times::reminder_banner(theme, reminder))
-        } else if player_opacity > 0.
-            && matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications)
-        {
-            let (label, time) = if let Some((schedule, time)) = prayer {
-                (
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(self.date_label(today, cx))
-                        .max_w(px(230.))
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.muted()))
-                        .child(schedule.city.name)
-                        .into_any_element(),
-                    div()
-                        .text_size(px(11.))
-                        .child(
-                            time.with_timezone(&schedule.city.zone)
-                                .format("%-I:%M %p")
-                                .to_string(),
-                        )
-                        .into_any_element(),
-                )
-            } else {
-                (
-                    self.date_label(today, cx)
-                        .text_color(rgb(theme.muted()))
-                        .text_size(px(11.))
-                        .into_any_element(),
-                    self.clock.clone().into_any_element(),
-                )
-            };
-            let info = header
+        let show_navigation =
+            matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications) && player_opacity > 0.;
+        let header = if show_navigation {
+            header
                 .w(px(page_width - 104.))
                 .justify_center()
-                .gap(px(10.))
-                .opacity(player_opacity * clock_opacity);
-            if let Some(frame) = brightness.as_ref() {
-                info.justify_center()
-                    .child(brightness_bar(theme, frame, cx).w(px(260.)))
-            } else if let Some(text) = status {
-                info.justify_center()
-                    .child(div().truncate().text_size(px(13.)).child(text))
-            } else if let Some(frame) =
-                volume.filter(|_| visible_page != Some(Page::Music) || calendar_open)
-            {
-                info.justify_center()
-                    .child(volume_bar(theme, frame, cx).w(px(220.)))
-            } else {
-                info.child(label).child(time)
-            }
+                .opacity(player_opacity * clock_opacity)
+                .child(self.navigation(cx))
+        } else if let Some((reminder, _)) = self.prayer_banner {
+            header.child(prayer_times::reminder_banner(theme, reminder))
         } else if let Some(volume) = volume {
             let available_width = (self.width - 88.0).clamp(0.0, 226.0);
             header.child(
@@ -2711,10 +2791,8 @@ impl Notch {
             )
         });
 
-        let show_navigation =
-            matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications) && player_opacity > 0.;
         let bottom = show_navigation.then(|| {
-            div()
+            let footer = div()
                 .absolute()
                 .bottom(px(0.))
                 .w_full()
@@ -2722,8 +2800,46 @@ impl Notch {
                 .flex()
                 .items_center()
                 .justify_center()
-                .opacity(player_opacity * clock_opacity)
-                .child(self.navigation(cx))
+                .gap(px(10.))
+                .opacity(player_opacity * clock_opacity);
+            if let Some((reminder, _)) = self.prayer_banner {
+                footer.child(prayer_times::reminder_banner(theme, reminder))
+            } else if let Some(text) = status {
+                footer.child(div().truncate().text_size(px(13.)).child(text))
+            } else {
+                let (label, time) = if let Some((schedule, time)) = prayer {
+                    (
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(self.date_label(today, cx))
+                            .max_w(px(230.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.muted()))
+                            .child(schedule.city.name)
+                            .into_any_element(),
+                        div()
+                            .text_size(px(11.))
+                            .child(
+                                time.with_timezone(&schedule.city.zone)
+                                    .format("%-I:%M %p")
+                                    .to_string(),
+                            )
+                            .into_any_element(),
+                    )
+                } else {
+                    (
+                        self.date_label(today, cx)
+                            .text_color(rgb(theme.muted()))
+                            .text_size(px(11.))
+                            .into_any_element(),
+                        self.clock.clone().into_any_element(),
+                    )
+                };
+                footer.child(label).child(time)
+            }
         });
         notch
             .child(header)

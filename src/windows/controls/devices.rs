@@ -5,7 +5,7 @@ use windows::{
         Enumeration::{DeviceInformation, DeviceInformationKind, DeviceWatcher},
         WiFi::*,
     },
-    Networking::Connectivity::{NetworkAuthenticationType, NetworkInformation},
+    Networking::Connectivity::NetworkAuthenticationType,
     Security::Credentials::PasswordCredential,
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
@@ -16,13 +16,18 @@ use windows::{
         },
         System::Com::{StructuredStorage::PropVariantToStringAlloc, *},
     },
-    core::{GUID, HSTRING, Result},
+    core::{GUID, HRESULT, HSTRING, Result},
 };
 
 #[derive(Clone)]
 pub enum Target {
     Endpoint(String),
     Network(WiFiAdapter, WiFiAvailableNetwork, bool),
+    SavedNetwork {
+        adapter_id: GUID,
+        profile: String,
+        ssid: String,
+    },
     Bluetooth,
     Pair(DeviceInformation),
     Display(String),
@@ -274,13 +279,102 @@ impl Drop for WlanHandle {
     }
 }
 
-pub fn connected_wifi() -> Vec<(GUID, String)> {
-    let mut handle = HANDLE::default();
-    let mut version = 0;
-    if unsafe { wlan::WlanOpenHandle(2, None, &mut version, &mut handle) } != 0 {
-        return Vec::new();
+impl WlanHandle {
+    fn open() -> Result<Self> {
+        let mut handle = HANDLE::default();
+        let mut version = 0;
+        check_wlan(unsafe { wlan::WlanOpenHandle(2, None, &mut version, &mut handle) })?;
+        Ok(Self(handle))
     }
-    let handle = WlanHandle(handle);
+
+    fn current_ssid(&self, id: &GUID) -> Option<String> {
+        let mut data: *mut c_void = std::ptr::null_mut();
+        let mut size = 0;
+        let result = unsafe {
+            wlan::WlanQueryInterface(
+                self.0,
+                id,
+                wlan::wlan_intf_opcode_current_connection,
+                None,
+                &mut size,
+                &mut data,
+                None,
+            )
+        };
+        if result != 0 || data.is_null() {
+            return None;
+        }
+        unsafe {
+            let name = if size as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
+                let connection = &*data.cast::<WLAN_CONNECTION_ATTRIBUTES>();
+                (connection.isState == wlan::wlan_interface_state_connected)
+                    .then(|| ssid_name(&connection.wlanAssociationAttributes.dot11Ssid))
+                    .filter(|name| !name.is_empty())
+            } else {
+                None
+            };
+            wlan::WlanFreeMemory(data);
+            name
+        }
+    }
+
+    fn saved_profiles(&self, id: &GUID) -> Result<Vec<SavedProfile>> {
+        let mut list: *mut wlan::WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
+        check_wlan(unsafe { wlan::WlanGetAvailableNetworkList(self.0, id, 0, None, &mut list) })?;
+        if list.is_null() {
+            return Ok(Vec::new());
+        }
+        let profiles = unsafe {
+            let entries = std::slice::from_raw_parts(
+                (*list).Network.as_ptr(),
+                (*list).dwNumberOfItems as usize,
+            );
+            let profiles = entries
+                .iter()
+                .filter(|entry| entry.dwFlags & wlan::WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0)
+                .filter_map(|entry| {
+                    let end = entry
+                        .strProfileName
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.strProfileName.len());
+                    let profile = String::from_utf16_lossy(&entry.strProfileName[..end]);
+                    if profile.is_empty() {
+                        return None;
+                    }
+                    Some(SavedProfile {
+                        ssid: ssid_name(&entry.dot11Ssid),
+                        profile,
+                        secure: entry.bSecurityEnabled.as_bool(),
+                    })
+                })
+                .collect();
+            wlan::WlanFreeMemory(list.cast());
+            profiles
+        };
+        Ok(profiles)
+    }
+}
+
+fn check_wlan(code: u32) -> Result<()> {
+    HRESULT::from_win32(code).ok()
+}
+
+fn ssid_name(ssid: &wlan::DOT11_SSID) -> String {
+    String::from_utf8_lossy(&ssid.ucSSID[..(ssid.uSSIDLength as usize).min(ssid.ucSSID.len())])
+        .into_owned()
+}
+
+struct SavedProfile {
+    ssid: String,
+    profile: String,
+    secure: bool,
+}
+
+pub fn connected_wifi() -> Vec<(GUID, String)> {
+    let Ok(handle) = WlanHandle::open() else {
+        return Vec::new();
+    };
     let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
     if unsafe { wlan::WlanEnumInterfaces(handle.0, None, &mut list) } != 0 || list.is_null() {
         return Vec::new();
@@ -298,65 +392,53 @@ pub fn connected_wifi() -> Vec<(GUID, String)> {
         wlan::WlanFreeMemory(list.cast());
         ids
     };
-    let mut connected = Vec::new();
-    for id in interfaces {
-        let mut data: *mut c_void = std::ptr::null_mut();
-        let mut size = 0;
-        let result = unsafe {
-            wlan::WlanQueryInterface(
-                handle.0,
-                &id,
-                wlan::wlan_intf_opcode_current_connection,
-                None,
-                &mut size,
-                &mut data,
-                None,
-            )
-        };
-        if result != 0 || data.is_null() {
-            continue;
+    interfaces
+        .into_iter()
+        .filter_map(|id| handle.current_ssid(&id).map(|name| (id, name)))
+        .collect()
+}
+
+// Called on a background worker. WlanConnect starts the association
+// asynchronously, so wait for the requested SSID before reporting success.
+pub fn connect_saved(adapter_id: GUID, profile: &str, ssid: &str) -> Result<bool> {
+    let wlan = WlanHandle::open()?;
+    let profile: Vec<u16> = profile.encode_utf16().chain(Some(0)).collect();
+    let params = wlan::WLAN_CONNECTION_PARAMETERS {
+        wlanConnectionMode: wlan::wlan_connection_mode_profile,
+        strProfile: windows::core::PCWSTR(profile.as_ptr()),
+        dot11BssType: wlan::dot11_BSS_type_any,
+        ..Default::default()
+    };
+    check_wlan(unsafe { wlan::WlanConnect(wlan.0, &adapter_id, &params, None) })?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if wlan.current_ssid(&adapter_id).as_deref() == Some(ssid) {
+            return Ok(true);
         }
-        unsafe {
-            if size as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
-                let connection = &*data.cast::<WLAN_CONNECTION_ATTRIBUTES>();
-                if connection.isState == wlan::wlan_interface_state_connected {
-                    let ssid = &connection.wlanAssociationAttributes.dot11Ssid;
-                    let name = String::from_utf8_lossy(
-                        &ssid.ucSSID[..(ssid.uSSIDLength as usize).min(ssid.ucSSID.len())],
-                    );
-                    if !name.is_empty() {
-                        connected.push((id, name.into_owned()));
-                    }
-                }
-            }
-            wlan::WlanFreeMemory(data);
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
         }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    connected
+}
+
+// Leaving a network must keep the Windows profile and saved credentials.
+pub fn disconnect_wifi(adapter_id: GUID) -> Result<()> {
+    let handle = WlanHandle::open()?;
+    check_wlan(unsafe { wlan::WlanDisconnect(handle.0, &adapter_id, None) })
 }
 
 pub async fn networks() -> Result<Vec<Choice>> {
     if WiFiAdapter::RequestAccessAsync()?.await? != WiFiAccessStatus::Allowed {
         return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
     }
-    let profiles = NetworkInformation::GetConnectionProfiles()?
-        .into_iter()
-        .filter_map(|p| {
-            p.WlanConnectionProfileDetails()
-                .ok()?
-                .GetConnectedSsid()
-                .ok()
-        })
-        .collect::<Vec<_>>();
     let mut rows = Vec::new();
     for adapter in WiFiAdapter::FindAllAdaptersAsync()?.await? {
         adapter.ScanAsync()?.await?;
         let adapter_id = adapter.NetworkAdapter()?.NetworkAdapterId()?;
-        let active_associations = connected_wifi();
-        let active = active_associations
-            .iter()
-            .find(|(id, _)| *id == adapter_id)
-            .map(|(_, name)| name.as_str());
+        let wlan = WlanHandle::open()?;
+        let profiles = wlan.saved_profiles(&adapter_id)?;
+        let active = wlan.current_ssid(&adapter_id);
         for net in adapter.NetworkReport()?.AvailableNetworks()? {
             let ssid = net.Ssid()?;
             if ssid.is_empty() {
@@ -364,12 +446,23 @@ pub async fn networks() -> Result<Vec<Choice>> {
             }
             let secure = net.SecuritySettings()?.NetworkAuthenticationType()?
                 != NetworkAuthenticationType::Open80211;
-            let saved = profiles.contains(&ssid);
             let name = ssid.to_string();
-            let selected = active == Some(name.as_str());
+            let profile = profiles
+                .iter()
+                .find(|profile| profile.ssid == name && profile.secure == secure);
+            let selected = active.as_deref() == Some(name.as_str());
+            let target = if let Some(profile) = profile {
+                Target::SavedNetwork {
+                    adapter_id,
+                    profile: profile.profile.clone(),
+                    ssid: name.clone(),
+                }
+            } else {
+                Target::Network(adapter.clone(), net.clone(), secure)
+            };
             let status = if selected {
                 "Connected"
-            } else if saved {
+            } else if profile.is_some() {
                 "Saved"
             } else if secure {
                 "Secured"
@@ -382,12 +475,18 @@ pub async fn networks() -> Result<Vec<Choice>> {
                     name,
                     selected,
                     status: status.into(),
-                    target: Target::Network(adapter.clone(), net, secure && !saved),
+                    target,
                 },
             ));
         }
     }
-    rows.sort_by_key(|(bars, r)| std::cmp::Reverse((r.selected, *bars)));
+    rows.sort_by_key(|(bars, r)| {
+        std::cmp::Reverse((
+            r.selected,
+            matches!(r.target, Target::SavedNetwork { .. }),
+            *bars,
+        ))
+    });
     let mut seen = std::collections::HashSet::new();
     Ok(rows
         .into_iter()
@@ -401,7 +500,7 @@ pub async fn join(
     network: WiFiAvailableNetwork,
     password: Option<String>,
 ) -> Result<WiFiConnectionStatus> {
-    let mode = WiFiReconnectionKind::Manual;
+    let mode = WiFiReconnectionKind::Automatic;
     let result = if let Some(password) = password {
         let credential = PasswordCredential::new()?;
         credential.SetPassword(&HSTRING::from(password))?;
@@ -455,5 +554,27 @@ mod tests {
             .collect();
         println!("Selected networks={selected:?}");
         assert!(current.iter().all(|(_, name)| selected.contains(&name)));
+        let saved: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row.target, super::Target::SavedNetwork { .. }))
+            .map(|row| &row.name)
+            .collect();
+        println!("Saved networks in range={saved:?}");
+        for row in &rows {
+            if let super::Target::SavedNetwork {
+                adapter_id,
+                profile,
+                ssid,
+            } = &row.target
+            {
+                let wlan = super::WlanHandle::open().unwrap();
+                let profiles = wlan.saved_profiles(adapter_id).unwrap();
+                assert!(
+                    profiles
+                        .iter()
+                        .any(|saved| saved.profile == *profile && saved.ssid == *ssid)
+                );
+            }
+        }
     }
 }

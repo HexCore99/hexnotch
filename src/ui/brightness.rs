@@ -128,15 +128,6 @@ pub(super) fn brightness_bar(
                         ),
                 )
                 .child(
-                    div()
-                        .absolute()
-                        .left(relative(frame.fill))
-                        .ml(px(-5.))
-                        .size(px(10.))
-                        .rounded_full()
-                        .bg(rgb(theme.ink())),
-                )
-                .child(
                     canvas(
                         move |bounds, _, _| painted_bounds.set(bounds),
                         move |_, (), window, _| {
