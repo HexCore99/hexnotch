@@ -23,11 +23,21 @@ use windows::{
 
 #[derive(Clone, Default)]
 pub struct Control {
+    pub(super) reading: Arc<Mutex<Option<(String, u8)>>>,
     pub(super) external: Arc<Mutex<HashMap<String, u8>>>,
+    has_internal: Arc<std::sync::atomic::AtomicBool>,
     internal: Arc<Mutex<Option<u8>>>,
     wake: Option<crossbeam_channel::Sender<()>>,
 }
 impl Control {
+    pub fn current(&self) -> Option<(String, u8)> {
+        let level = super::BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed);
+        if level <= 100 && self.has_internal.load(std::sync::atomic::Ordering::Relaxed) {
+            Some(("Brightness".into(), level))
+        } else {
+            self.reading.lock().unwrap().clone()
+        }
+    }
     pub fn set(&self, display: &str, percent: u8) {
         if display == "Brightness" {
             *self.internal.lock().unwrap() = Some(percent.min(100));
@@ -144,6 +154,9 @@ fn run(
                 .as_ref()
                 .and_then(|o| value(o, "CurrentBrightness"))
         {
+            control
+                .has_internal
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = super::BRIGHTNESS.compare_exchange(
                 255,
                 level,
@@ -172,6 +185,9 @@ fn run(
         // This waits on the event subscription; the timeout only permits shutdown.
         unsafe { events.Next(500, &mut objects, &mut count) }.ok()?;
         if let Some(level) = objects[0].as_ref().and_then(|o| value(o, "Brightness")) {
+            control
+                .has_internal
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             super::BRIGHTNESS.store(level, std::sync::atomic::Ordering::Relaxed);
             let _ = sender.try_send(super::Status::Brightness(level));
         }
@@ -205,7 +221,7 @@ pub(super) fn start() -> (
                 external_stop,
                 external_events,
                 external_enabled,
-                external_control.external,
+                external_control,
                 wake_rx,
             )
         });

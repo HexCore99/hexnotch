@@ -134,9 +134,10 @@ impl Watch {
         settings: Popups,
         ready: bool,
         current: Option<&Status>,
+        panel_open: bool,
     ) -> Option<Status> {
         self.brightness_enabled
-            .store(settings.brightness, Ordering::Relaxed);
+            .store(settings.brightness || panel_open, Ordering::Relaxed);
         while let Ok(event) = self.brightness_events.try_recv() {
             if let Status::Brightness(level) = &event {
                 let changed = self.brightness != *level;
@@ -324,7 +325,10 @@ mod tests {
         let (sender, events) = async_channel::bounded(2);
         watch.brightness_events = events;
         sender.try_send(Status::Brightness(70)).unwrap();
-        assert_eq!(watch.poll(None, Popups::default(), false, None), None);
+        assert_eq!(
+            watch.poll(None, Popups::default(), false, None, false),
+            None
+        );
         assert_eq!(watch.take(Popups::default()), Some(Status::Brightness(70)));
     }
     #[test]
@@ -348,7 +352,7 @@ mod tests {
         watch.enqueue(b.clone());
         watch.enqueue(a.clone());
         assert_eq!(
-            watch.poll(None, Popups::default(), false, Some(&current)),
+            watch.poll(None, Popups::default(), false, Some(&current), false),
             Some(a)
         );
         assert_eq!(watch.take(Popups::default()), Some(b));

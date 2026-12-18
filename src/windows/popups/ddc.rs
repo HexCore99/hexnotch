@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -155,7 +155,7 @@ pub(super) fn run(
     stop: crossbeam_channel::Receiver<()>,
     sender: async_channel::Sender<super::Status>,
     enabled: Arc<AtomicBool>,
-    requests: Arc<Mutex<HashMap<String, u8>>>,
+    control: super::brightness::Control,
     wake: crossbeam_channel::Receiver<()>,
 ) {
     let mut topology = Vec::new();
@@ -168,7 +168,7 @@ pub(super) fn run(
             recv(wake) -> _ => {},
             default(Duration::from_secs(1)) => {},
         }
-        if !enabled.load(Ordering::Relaxed) {
+        if !enabled.load(Ordering::Relaxed) && control.external.lock().unwrap().is_empty() {
             for monitor in &mut monitors {
                 monitor.last = None;
             }
@@ -190,7 +190,8 @@ pub(super) fn run(
             topology = current;
             rescan = Instant::now() + Duration::from_secs(30);
         }
-        let pending = std::mem::take(&mut *requests.lock().unwrap());
+        let pending = std::mem::take(&mut *control.external.lock().unwrap());
+        let mut first = None;
         for monitor in &mut monitors {
             if let Some(&level) = pending.get(&monitor.name)
                 && !monitor.set_brightness(level)
@@ -202,6 +203,7 @@ pub(super) fn run(
                 continue;
             };
             monitor.failures = 0;
+            first.get_or_insert_with(|| (monitor.name.clone(), level));
             if monitor
                 .last
                 .replace(level)
@@ -214,6 +216,7 @@ pub(super) fn run(
                 ));
             }
         }
+        *control.reading.lock().unwrap() = first;
     }
 }
 
