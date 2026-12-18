@@ -9,6 +9,7 @@ pub(crate) struct Icons;
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         let bytes: &[u8] = match path {
+            "hexnotch-window.png" => include_bytes!("../assets/icons/hexnotch-window.png"),
             "focus-chart.svg" => include_bytes!("../assets/icons/focus-chart.svg"),
             "arrow-left.svg" => include_bytes!("../assets/icons/arrow-left.svg"),
             "arrow-right.svg" => include_bytes!("../assets/icons/arrow-right.svg"),
