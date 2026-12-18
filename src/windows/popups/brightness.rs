@@ -23,20 +23,36 @@ use windows::{
 
 #[derive(Clone, Default)]
 pub struct Control {
-    pub(super) reading: Arc<Mutex<Option<(String, u8)>>>,
+    pub(super) reading: Arc<Mutex<HashMap<String, u8>>>,
     pub(super) external: Arc<Mutex<HashMap<String, u8>>>,
+    internal_path: Arc<Mutex<Option<String>>>,
     has_internal: Arc<std::sync::atomic::AtomicBool>,
     internal: Arc<Mutex<Option<u8>>>,
     wake: Option<crossbeam_channel::Sender<()>>,
 }
 impl Control {
-    pub fn current(&self) -> Option<(String, u8)> {
-        let level = super::BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed);
-        if level <= 100 && self.has_internal.load(std::sync::atomic::Ordering::Relaxed) {
-            Some(("Brightness".into(), level))
-        } else {
-            self.reading.lock().unwrap().clone()
+    pub fn current(
+        &self,
+        monitor: &crate::windows::display::Monitor,
+        single: bool,
+    ) -> Option<(String, u8)> {
+        self.read_level(&monitor.label(), monitor.identity(), single)
+    }
+    fn read_level(&self, label: &str, identity: &str, single: bool) -> Option<(String, u8)> {
+        let display = label.trim_end_matches(" (Primary)");
+        let internal = single
+            || self
+                .internal_path
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|path| identity.to_ascii_lowercase().contains(path));
+        if let Some(level) = self.reading.lock().unwrap().get(display).copied() {
+            return Some((display.to_owned(), level));
         }
+        let level = super::BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed);
+        (internal && level <= 100 && self.has_internal.load(std::sync::atomic::Ordering::Relaxed))
+            .then(|| ("Brightness".into(), level))
     }
     pub fn set(&self, display: &str, percent: u8) {
         if display == "Brightness" {
@@ -142,7 +158,7 @@ fn run(
     if let Ok(initial) = unsafe {
         service.ExecQuery(
             &language,
-            &BSTR::from("SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active = TRUE"),
+            &BSTR::from("SELECT CurrentBrightness, InstanceName FROM WmiMonitorBrightness WHERE Active = TRUE"),
             flags,
             None,
         )
@@ -157,6 +173,28 @@ fn run(
             control
                 .has_internal
                 .store(true, std::sync::atomic::Ordering::Relaxed);
+            // Match the WMI instance to its display interface, independent of primary status.
+            let mut instance = VARIANT::default();
+            if let Some(object) = &objects[0]
+                && unsafe {
+                    object.Get(
+                        windows::core::w!("InstanceName"),
+                        0,
+                        &mut instance,
+                        None,
+                        None,
+                    )
+                }
+                .is_ok()
+                && let Ok(text) = BSTR::try_from(&instance)
+            {
+                let path = text.to_string().replace('\\', "#").to_ascii_lowercase();
+                *control.internal_path.lock().unwrap() = Some(
+                    path.rsplit_once('_')
+                        .map_or(path.as_str(), |(p, _)| p)
+                        .to_owned(),
+                );
+            }
             let _ = super::BRIGHTNESS.compare_exchange(
                 255,
                 level,
@@ -242,6 +280,28 @@ pub(super) fn start() -> (
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_display_uses_only_its_own_reading() {
+        let control = super::Control::default();
+        control
+            .reading
+            .lock()
+            .unwrap()
+            .insert("Display 1".into(), 70);
+        assert_eq!(
+            control.read_level("Display 2 (Primary)", "test", false),
+            None
+        );
+        control
+            .reading
+            .lock()
+            .unwrap()
+            .insert("Display 2".into(), 78);
+        assert_eq!(
+            control.read_level("Display 2 (Primary)", "test", false),
+            Some(("Display 2".into(), 78))
+        );
+    }
     #[test]
     fn drag_requests_keep_latest_value_for_each_display() {
         let control = super::Control::default();

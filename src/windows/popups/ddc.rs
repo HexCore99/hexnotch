@@ -191,7 +191,7 @@ pub(super) fn run(
             rescan = Instant::now() + Duration::from_secs(30);
         }
         let pending = std::mem::take(&mut *control.external.lock().unwrap());
-        let mut first = None;
+        let mut readings = HashMap::new();
         for monitor in &mut monitors {
             if let Some(&level) = pending.get(&monitor.name)
                 && !monitor.set_brightness(level)
@@ -203,7 +203,7 @@ pub(super) fn run(
                 continue;
             };
             monitor.failures = 0;
-            first.get_or_insert_with(|| (monitor.name.clone(), level));
+            readings.insert(monitor.name.clone(), level);
             if monitor
                 .last
                 .replace(level)
@@ -216,7 +216,7 @@ pub(super) fn run(
                 ));
             }
         }
-        *control.reading.lock().unwrap() = first;
+        *control.reading.lock().unwrap() = readings;
     }
 }
 

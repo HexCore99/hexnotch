@@ -2,12 +2,14 @@ use super::*;
 use crate::windows::{
     audio::Volume,
     controls::{self as native, Action, Snapshot},
-    popups::BrightnessControl,
 };
 use std::{cell::Cell, rc::Rc};
 
+mod picker;
+use picker::{Kind, Picker};
 #[derive(Default)]
 pub(super) struct Panel {
+    picker: Option<Picker>,
     live: Option<Task<()>>,
     state: Snapshot,
     volume: Option<Volume>,
@@ -25,7 +27,7 @@ impl Panel {
         volume: Option<Volume>,
         check_mic: bool,
         mic: Option<bool>,
-        control: &BrightnessControl,
+        brightness: Option<(String, u8)>,
     ) -> bool {
         let mut changed = false;
         if check_mic && mic != self.mic {
@@ -33,7 +35,6 @@ impl Panel {
             changed = true
         }
         if self.drag.is_none() && self.settle.is_none_or(|t| Instant::now() >= t) {
-            let brightness = control.current();
             changed |= self.volume != volume || self.brightness != brightness;
             self.volume = volume;
             self.brightness = brightness;
@@ -47,10 +48,22 @@ fn percent(y: Pixels, b: Bounds<Pixels>) -> u8 {
     ((1. - f32::from(y - b.origin.y) / h).clamp(0., 1.) * 100.).round() as u8
 }
 
+fn connection_detail(on: Option<bool>, names: &[String]) -> Option<String> {
+    if on != Some(true) {
+        return None;
+    }
+    Some(if names.is_empty() {
+        "Not connected".into()
+    } else {
+        names.join(", ")
+    })
+}
+
 impl Notch {
     pub(super) fn sync_controls(&mut self, cx: &mut Context<Self>) {
         let panel = &mut self.controls;
         if self.mode != Mode::Expanded(Some(Page::Controls)) || self.calendar.is_some() {
+            panel.picker = None;
             panel.live = None;
             panel.drag = None;
             panel.failed = None;
@@ -148,6 +161,7 @@ impl Notch {
         height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let height = height - 28.;
         let p = &self.controls;
         let theme = self.palette;
         let level = if audio {
@@ -176,17 +190,18 @@ impl Notch {
                 .flex_col()
                 .items_center()
                 .justify_between()
-                .py(px(12.))
+                .py(px(8.))
                 .text_color(rgb(color))
                 .child(
                     div()
-                        .text_size(px(15.))
+                        .text_size(px(12.))
                         .font_weight(FontWeight::BOLD)
                         .child(level.map_or("—".into(), |v| format!("{v}%"))),
                 )
                 .child(svg().path(icon).size(px(19.)).text_color(rgb(color)))
         };
-        div()
+        let kind = if audio { Kind::Speaker } else { Kind::Display };
+        let bar = div()
             .id(if audio {
                 "panel-audio"
             } else {
@@ -222,24 +237,80 @@ impl Notch {
                     }),
                 )
             })
+            .when(audio && level.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("mute-icon")
+                        .absolute()
+                        .bottom_0()
+                        .w_full()
+                        .h(px(31.))
+                        .cursor_pointer()
+                        .rounded_full()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_press(cx.listener(|n, _, _, cx| {
+                            cx.stop_propagation();
+                            n.control_action(Action::Mute, cx)
+                        })),
+                )
+            })
             .child(
                 canvas(move |b, _, _| painted.set(b), |_, _, _, _| {})
                     .absolute()
                     .inset_0(),
-            )
+            );
+        div().flex().flex_col().gap(px(4.)).child(bar).child(
+            div()
+                .id(if audio {
+                    "speaker-list"
+                } else {
+                    "display-list"
+                })
+                .w(px(width))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(rgb(theme.card))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(theme.hover)))
+                .child(
+                    svg()
+                        .path(if audio {
+                            "volume-high.svg"
+                        } else {
+                            "monitor.svg"
+                        })
+                        .size(px(13.))
+                        .text_color(rgb(theme.ink())),
+                )
+                .child(
+                    svg()
+                        .path("chevron-down.svg")
+                        .size(px(12.))
+                        .text_color(rgb(theme.muted())),
+                )
+                .on_press(cx.listener(move |n, _, _, cx| n.open_picker(kind, cx))),
+        )
     }
 
     pub(super) fn controls_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         use Action::*;
         let p = &self.controls;
+        if let Some(picker) = &p.picker {
+            return self.picker_panel(picker, width - 2. * PAGE_ARROW_WIDTH, height, cx);
+        }
         let s = &p.state;
         let t = self.palette;
+        let wifi_detail = connection_detail(s.wifi, &s.wifi_names);
+        let bluetooth_detail = connection_detail(s.bluetooth, &s.bluetooth_names);
         let width = width - 2. * PAGE_ARROW_WIDTH;
         let gap = (height * 0.045).clamp(6., 10.);
         let bottom = (height * 0.21).clamp(32., 48.);
         let top = height - bottom - gap;
         let tile_h = (top - gap) / 2.;
-        let slider = width * 0.145;
+        let slider = (width * 0.091).clamp(43., 51.);
         let tile_w = (width - slider * 2. - gap * 4.) / 3.;
         let pad = (tile_w * 0.11).min(13.);
         let font = (tile_w / 7.3).min(tile_h * 0.216).clamp(10., 15.);
@@ -254,7 +325,8 @@ impl Notch {
                 .when(bold, |d| d.font_weight(FontWeight::BOLD))
                 .child(text)
         };
-        let tile = |icon: &'static str,
+        let tile = |tile_w: f32,
+                    icon: &'static str,
                     title: String,
                     action: Option<Action>,
                     on: Option<bool>,
@@ -273,10 +345,11 @@ impl Notch {
             };
             div()
                 .id(icon)
+                .relative()
                 .flex()
                 .flex_col()
                 .justify_center()
-                .pl(px(pad))
+                .px(px(pad))
                 .w(px(tile_w))
                 .h(px(tile_h))
                 .rounded(px((tile_h * 0.24).min(21.)))
@@ -300,8 +373,42 @@ impl Notch {
                             },
                         ))),
                 )
+                .when_some(
+                    match action {
+                        Some(Wifi) => Some(Kind::Wifi),
+                        Some(Bluetooth) => Some(Kind::Bluetooth),
+                        Some(Mic) => Some(Kind::Mic),
+                        _ => None,
+                    },
+                    |d, kind| {
+                        d.child(
+                            div()
+                                .id("devices")
+                                .absolute()
+                                .top(px(3.))
+                                .right(px(4.))
+                                .size(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(rgb(t.border)))
+                                .child(
+                                    svg()
+                                        .path("arrow-right.svg")
+                                        .size(px(15.))
+                                        .text_color(rgb(t.ink())),
+                                )
+                                .on_press(cx.listener(move |n, _, _, cx| {
+                                    cx.stop_propagation();
+                                    n.open_picker(kind, cx)
+                                })),
+                        )
+                    },
+                )
                 .child(label(title, true))
-                .child(label(status.into(), false))
+                .child(label(status.into(), false).min_w_0().truncate())
                 .when_some(action.filter(|_| on.is_some()), |d, a| {
                     d.cursor_pointer()
                         .hover(|d| {
@@ -375,38 +482,34 @@ impl Notch {
                             .child(
                                 row()
                                     .child(tile(
+                                        tile_w,
                                         "wifi.svg",
                                         "Wi-Fi".into(),
                                         Some(Wifi),
                                         s.wifi,
-                                        None,
+                                        wifi_detail.as_deref(),
                                     ))
                                     .child(tile(
+                                        tile_w,
                                         "bluetooth.svg",
                                         "Bluetooth".into(),
                                         Some(Bluetooth),
                                         s.bluetooth,
-                                        None,
+                                        bluetooth_detail.as_deref(),
                                     ))
                                     .child(tile(
-                                        "volume-high.svg",
-                                        "Mute".into(),
-                                        Some(Mute),
-                                        p.volume.map(|v| v.muted),
-                                        p.volume
-                                            .map(|v| if v.muted { "Muted" } else { "Audio on" }),
-                                    )),
-                            )
-                            .child(
-                                row()
-                                    .child(tile(
+                                        tile_w,
                                         "mic.svg",
                                         "Microphone".into(),
                                         Some(Mic),
                                         p.mic.map(|m| !m),
                                         None,
-                                    ))
+                                    )),
+                            )
+                            .child(
+                                row()
                                     .child(tile(
+                                        (tile_w * 3. + gap) / 2.,
                                         "moon.svg",
                                         "Dark mode".into(),
                                         Some(Dark),
@@ -414,6 +517,7 @@ impl Notch {
                                         None,
                                     ))
                                     .child(tile(
+                                        (tile_w * 3. + gap) / 2.,
                                         "battery.svg",
                                         s.battery.map_or("Power".into(), |b| format!("{b}%")),
                                         None,
