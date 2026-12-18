@@ -34,11 +34,12 @@ impl Flight {
             self.resize = (self.panel.1, to, now);
         }
         let (from, to, start) = self.resize;
-        let phase = if reduced {
-            1.
-        } else {
-            ease(now.saturating_duration_since(start).as_secs_f32(), 0., 0.22)
-        };
+        if reduced {
+            self.panel.1 = to;
+            self.resize = (to, to, now);
+            return false;
+        }
+        let phase = ease(now.saturating_duration_since(start).as_secs_f32(), 0., 0.22);
         self.panel.1 = mix(from, to, phase);
         phase < 1. && from != to
     }
@@ -94,6 +95,7 @@ impl Notch {
         let now = Instant::now();
         let layout = settings.layout;
         let duration = settings.animation.duration_ms(open);
+        let reduced = !settings.flyout_search_animation || cx.reduce_motion();
         let screen = self
             .placement_monitor(settings)
             .map_or(window.viewport_size(), |m| m.bounds.size);
@@ -145,9 +147,9 @@ impl Notch {
         }
         flight.panel.0 = width;
         flight.panel.2 = top;
-        let resizing = open && flight.resize_panel(now, target, cx.reduce_motion());
+        let resizing = open && flight.resize_panel(now, target, reduced);
         let height = flight.panel.1;
-        flight.advance(now, open, duration, cx.reduce_motion());
+        flight.advance(now, open, duration, reduced);
         let t = flight.progress;
         if !open && t == 0. {
             self.flyout = None;
@@ -368,6 +370,8 @@ mod tests {
         assert!(!f.resize_panel(now + Duration::from_millis(220), None, false));
         assert_eq!(f.panel, (505., 389., 259.));
         assert!(!f.resize_panel(now, Some(777.), true));
+        assert_eq!(f.panel.1, 777.);
+        assert!(!f.resize_panel(now, None, false));
         assert_eq!(f.panel.1, 777.);
     }
 

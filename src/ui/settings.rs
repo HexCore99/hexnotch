@@ -107,6 +107,7 @@ pub struct SettingsView {
     shortcuts: shortcuts::Shortcuts,
     search_page: Entity<search::SearchPage>,
     update_page: Entity<UpdatePage>,
+    updates: Entity<Updates>,
 }
 
 impl SettingsView {
@@ -145,22 +146,28 @@ impl SettingsView {
                 let icon = crate::windows::tray::SettingsIcon::install(window)
                     .inspect_err(|err| eprintln!("Failed to set Settings icon: {err}"))
                     .ok();
-                cx.new(|cx| Self {
-                    _icon: icon,
-                    page,
-                    shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
-                    general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),
-                    appearance_page: cx.new(|cx| AppearancePage::new(appearance.clone(), cx)),
-                    pages: cx.new(|cx| pages::Pages::new(appearance.clone(), notch.clone(), cx)),
-                    popups_page: cx.new(|_| popups::PopupsPage::new(appearance.clone())),
-                    animation_page: cx.new(|_| AnimationPage::new(appearance.clone())),
-                    display_page: cx.new(|_| DisplayPage::new(appearance.clone())),
-                    notifications_page: cx.new(|_| NotificationsPage::new(appearance.clone())),
-                    clipboard_page: cx.new(|_| clipboard::ClipboardPage::new(appearance.clone())),
-                    prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
-                    search_page: cx.new(|_| search::SearchPage::new(appearance.clone(), notch)),
-                    pomodoro_page: cx.new(|cx| PomodoroPage::new(appearance, cx)),
-                    update_page: cx.new(|cx| UpdatePage::new(updates, cx)),
+                cx.new(|cx| {
+                    cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+                    Self {
+                        _icon: icon,
+                        page,
+                        shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
+                        general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),
+                        appearance_page: cx.new(|cx| AppearancePage::new(appearance.clone(), cx)),
+                        pages: cx
+                            .new(|cx| pages::Pages::new(appearance.clone(), notch.clone(), cx)),
+                        popups_page: cx.new(|_| popups::PopupsPage::new(appearance.clone())),
+                        animation_page: cx.new(|_| AnimationPage::new(appearance.clone())),
+                        display_page: cx.new(|_| DisplayPage::new(appearance.clone())),
+                        notifications_page: cx.new(|_| NotificationsPage::new(appearance.clone())),
+                        clipboard_page: cx
+                            .new(|_| clipboard::ClipboardPage::new(appearance.clone())),
+                        prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
+                        search_page: cx.new(|_| search::SearchPage::new(appearance.clone(), notch)),
+                        pomodoro_page: cx.new(|cx| PomodoroPage::new(appearance, cx)),
+                        update_page: cx.new(|cx| UpdatePage::new(updates.clone(), cx)),
+                        updates,
+                    }
                 })
             },
         )
@@ -177,6 +184,8 @@ impl SettingsView {
 
     fn sidebar_item(&self, page: Page, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
         let selected = self.page == page;
+        let update_available =
+            page == Page::Update && self.updates.read(cx).available_version.is_some();
         let (icon, badge_color) = match page {
             Page::General => (
                 div()
@@ -227,11 +236,17 @@ impl SettingsView {
             .flex_none()
             .rounded_md()
             .cursor_pointer()
-            .when(selected, |item| {
+            .when(selected && !update_available, |item| {
                 item.bg(rgb(0x323238)).font_weight(FontWeight::MEDIUM)
             })
-            .when(!selected, |item| {
+            .when(!selected && !update_available, |item| {
                 item.hover(|style| style.bg(rgb(0x1e1e20)))
+            })
+            .when(update_available, |item| {
+                item.bg(rgb(if selected { 0xeeb942 } else { 0xf6c854 }))
+                    .text_color(rgb(0x211a0a))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|style| style.bg(rgb(0xffd568)))
             })
             .child(
                 div()
@@ -240,7 +255,11 @@ impl SettingsView {
                     .items_center()
                     .justify_center()
                     .rounded_md()
-                    .bg(badge_color)
+                    .bg(if update_available {
+                        rgb(0x76550e)
+                    } else {
+                        badge_color
+                    })
                     .child(icon),
             )
             .child(page.title())

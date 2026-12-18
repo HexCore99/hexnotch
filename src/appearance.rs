@@ -402,6 +402,7 @@ pub struct AppearanceSettings {
     pub shortcuts: crate::windows::hotkeys::Bindings,
     pub recent_apps: Vec<PathBuf>,
     pub flyout_search: bool,
+    pub flyout_search_animation: bool,
     pub search_favorites: Vec<PathBuf>,
     pub search_locations: Vec<PathBuf>,
     #[serde(
@@ -444,6 +445,7 @@ impl Default for AppearanceSettings {
             shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
             flyout_search: true,
+            flyout_search_animation: true,
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
@@ -717,6 +719,7 @@ mod tests {
             shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
             flyout_search: true,
+            flyout_search_animation: true,
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
@@ -890,6 +893,7 @@ mod tests {
         assert_eq!(settings.page_order[7], NotchPage::Search);
         assert!(settings.search_locations.is_empty());
         assert!(settings.flyout_search);
+        assert!(settings.flyout_search_animation);
     }
 
     #[test]
@@ -1000,6 +1004,7 @@ mod tests {
             shortcuts: crate::windows::hotkeys::default_bindings(),
             recent_apps: Vec::new(),
             flyout_search: false,
+            flyout_search_animation: false,
             search_favorites: vec![PathBuf::from("D:/Projects/Notes.txt")],
             search_locations: vec![PathBuf::from(r"D:\Projects")],
             page_order: [

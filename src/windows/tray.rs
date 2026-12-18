@@ -8,7 +8,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuRadioItem, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon,
-    DestroyMenu, HICON, LR_DEFAULTCOLOR, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
+    DestroyMenu, HICON, HMENU, LR_DEFAULTCOLOR, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
     RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
 };
@@ -20,12 +20,15 @@ use super::window::{cursor_screen_position, window_hwnd};
 const CALLBACK: u32 = WM_APP + 41;
 const SETTINGS: usize = 1;
 const QUIT: usize = 2;
+const NORMAL: usize = 3;
+const MINIMAL: usize = 4;
 const DISPLAY_FIRST: usize = 100;
 
 pub enum Command {
     Settings,
     Quit,
     Display(Option<String>),
+    Minimal(bool),
 }
 
 fn app_icon(png: &[u8]) -> windows::core::Result<HICON> {
@@ -85,6 +88,7 @@ pub struct Tray {
     commands: async_channel::Sender<Command>,
     menu_open: Cell<bool>,
     monitor: RefCell<Option<String>>,
+    always_minimal: Cell<bool>,
 }
 
 impl Tray {
@@ -102,6 +106,7 @@ impl Tray {
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 menu_open: Cell::new(false),
                 monitor: RefCell::new(None),
+                always_minimal: Cell::new(false),
             });
             let state = Rc::into_raw(tray.clone());
             if !SetWindowSubclass(hwnd, Some(window_proc), 1, state as usize).as_bool() {
@@ -146,6 +151,10 @@ impl Tray {
         *self.monitor.borrow_mut() = monitor;
     }
 
+    pub fn set_always_minimal(&self, minimal: bool) {
+        self.always_minimal.set(minimal);
+    }
+
     fn show_menu(&self) {
         let Some(point) = cursor_screen_position() else {
             return;
@@ -155,6 +164,7 @@ impl Tray {
         }
         // Keep an owned snapshot while TrackPopupMenu pumps nested messages.
         let selection = self.monitor.borrow().clone();
+        let minimal = self.always_minimal.get();
         let displays = monitors();
         let selected = selected_monitor(&displays, selection.as_deref());
         let mut options = vec![
@@ -178,6 +188,9 @@ impl Tray {
             let Ok(menu) = CreatePopupMenu() else { return };
             self.menu_open.set(true);
             let _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("&Settings"));
+            if let Err(error) = append_mode_menu(menu, minimal) {
+                eprintln!("Could not create the tray notch mode menu: {error}");
+            }
             if let Ok(display_menu) = CreatePopupMenu() {
                 let result = (|| -> windows::core::Result<()> {
                     for (index, (label, _, _)) in options.iter().enumerate() {
@@ -223,6 +236,8 @@ impl Tray {
             let command = match selected.0 as usize {
                 SETTINGS => Command::Settings,
                 QUIT => Command::Quit,
+                NORMAL => Command::Minimal(false),
+                MINIMAL => Command::Minimal(true),
                 id => match id
                     .checked_sub(DISPLAY_FIRST)
                     .and_then(|index| options.get(index))
@@ -232,6 +247,51 @@ impl Tray {
                 },
             };
             let _ = self.commands.try_send(command);
+        }
+    }
+}
+
+fn append_mode_menu(parent: HMENU, minimal: bool) -> windows::core::Result<()> {
+    let menu = unsafe { CreatePopupMenu()? };
+    let result = unsafe {
+        (|| {
+            AppendMenuW(menu, MF_STRING, NORMAL, w!("&Normal"))?;
+            AppendMenuW(menu, MF_STRING, MINIMAL, w!("&Minimal"))?;
+            CheckMenuRadioItem(
+                menu,
+                NORMAL as u32,
+                MINIMAL as u32,
+                if minimal { MINIMAL } else { NORMAL } as u32,
+                0,
+            )?;
+            AppendMenuW(parent, MF_POPUP, menu.0 as usize, w!("&Notch mode"))
+        })()
+    };
+    if result.is_err() {
+        let _ = unsafe { DestroyMenu(menu) };
+    }
+    result
+}
+
+#[test]
+fn tray_notch_mode_menu_checks_only_the_selected_mode() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuState, GetSubMenu, MF_BYCOMMAND, MF_CHECKED,
+    };
+    for minimal in [false, true] {
+        unsafe {
+            let parent = CreatePopupMenu().unwrap();
+            append_mode_menu(parent, minimal).unwrap();
+            let menu = GetSubMenu(parent, 0);
+            assert_eq!(
+                GetMenuState(menu, NORMAL as u32, MF_BYCOMMAND) & MF_CHECKED.0 != 0,
+                !minimal
+            );
+            assert_eq!(
+                GetMenuState(menu, MINIMAL as u32, MF_BYCOMMAND) & MF_CHECKED.0 != 0,
+                minimal
+            );
+            DestroyMenu(parent).unwrap();
         }
     }
 }

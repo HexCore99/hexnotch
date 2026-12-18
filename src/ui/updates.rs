@@ -1,5 +1,7 @@
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -12,11 +14,11 @@ use semver::Version;
 
 use crate::{
     appearance::settings_directory,
-    update::{self, PortableInstall, Release},
+    update::{self, CURRENT_VERSION, PortableInstall, Release},
 };
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
-const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub(super) enum Status {
     Idle,
@@ -30,6 +32,7 @@ pub(super) enum Status {
 pub(super) struct Updates {
     pub status: Status,
     pub release: Option<Release>,
+    pub available_version: Option<Version>,
     pub error: Option<String>,
     pub install: Result<(), &'static str>,
     install_error: Option<String>,
@@ -46,9 +49,13 @@ impl Updates {
         })
         .detach();
         let install_error = env::var("WI_NOTCH_UPDATE_FAILURE").ok();
+        let current = Version::parse(CURRENT_VERSION).unwrap();
+        let available_version =
+            settings_directory().and_then(|dir| cached_available_version(&dir, &current));
         Self {
             status: Status::Idle,
             release: None,
+            available_version,
             error: install_error.clone(),
             install: PortableInstall::detect().map(|_| ()),
             install_error,
@@ -80,6 +87,19 @@ impl Updates {
                     Ok(release) => {
                         if release.is_none() {
                             updates.status = Status::UpToDate;
+                        }
+                        let available_version =
+                            release.as_ref().map(|release| release.version.clone());
+                        if updates.available_version != available_version {
+                            if let Some(directory) = settings_directory()
+                                && let Err(error) =
+                                    save_available_version(&directory, available_version.as_ref())
+                            {
+                                eprintln!(
+                                    "Couldn’t remember the available HexNotch update: {error}"
+                                );
+                            }
+                            updates.available_version = available_version;
                         }
                         updates.release = release;
                         updates.error = updates.install_error.clone();
@@ -169,6 +189,30 @@ impl Updates {
     }
 }
 
+// Store only the version for the persistent indicator. Download metadata
+// still comes from a successful GitHub check.
+fn cached_available_version(directory: &Path, current: &Version) -> Option<Version> {
+    let version = fs::read_to_string(directory.join("available-update")).ok()?;
+    Version::parse(version.trim())
+        .ok()
+        .filter(|version| version > current)
+}
+
+fn save_available_version(directory: &Path, version: Option<&Version>) -> io::Result<()> {
+    let path = directory.join("available-update");
+    if let Some(version) = version {
+        fs::create_dir_all(directory)?;
+        let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+        write!(temp, "{version}")?;
+        temp.persist(path)?;
+    } else if let Err(error) = fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(super) fn claim_notice(version: &Version) -> bool {
     let Some(directory) = settings_directory().map(|directory| directory.join("update-notices"))
     else {
@@ -183,5 +227,33 @@ pub(super) fn claim_notice(version: &Version) -> bool {
             eprintln!("Couldn’t remember the HexNotch update notification: {error}");
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cached_available_version, save_available_version};
+    use semver::Version;
+    use std::io;
+
+    #[test]
+    fn available_update_survives_restart_until_installed() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let installed = Version::new(1, 4, 0);
+        let latest = Version::new(1, 5, 0);
+        save_available_version(directory.path(), Some(&Version::new(1, 4, 1)))?;
+        save_available_version(directory.path(), Some(&latest))?;
+        assert_eq!(
+            cached_available_version(directory.path(), &installed),
+            Some(latest.clone()),
+        );
+        assert_eq!(cached_available_version(directory.path(), &latest), None);
+        assert_eq!(
+            cached_available_version(directory.path(), &Version::new(1, 6, 0)),
+            None
+        );
+        save_available_version(directory.path(), None)?;
+        assert_eq!(cached_available_version(directory.path(), &installed), None);
+        Ok(())
     }
 }
