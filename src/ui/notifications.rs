@@ -500,12 +500,12 @@ impl Notifications {
         div()
             .id("notification-preview")
             .size_full()
-            .px(px(16.0))
-            .pr(px(36.0))
+            .pl(px(14.0))
+            .pr(px(34.0))
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .when(dismiss.is_some(), |preview| preview.cursor_pointer())
             .child(
                 div()
@@ -524,11 +524,15 @@ impl Notifications {
                         )
                     }),
             )
-            .child(message(theme, toast, self.error_message(key), 1))
+            .child(message(theme, toast, self.error_message(key), true))
             .children(self.artwork_thumbnail(key))
             .child(
                 div()
-                    .flex_none()
+                    .absolute()
+                    .right(px(5.0))
+                    .bottom(px(8.0))
+                    .w(px(25.0))
+                    .text_center()
                     .text_size(px(10.0))
                     .text_color(rgb(theme.muted()))
                     .child("now"),
@@ -564,7 +568,7 @@ impl Notifications {
             .px(px(8.0))
             .pr(px(34.0))
             .child(self.icon_tile(theme, toast, Some(app_accent(toast))))
-            .child(message(theme, toast, self.error_message(key), 2))
+            .child(message(theme, toast, self.error_message(key), false))
             .children(self.artwork_thumbnail(key))
             .child(dismiss_button(
                 theme,
@@ -585,9 +589,13 @@ impl Notifications {
 
     fn artwork_thumbnail(&self, key: ToastKey) -> Option<Img> {
         let image = self.artwork.get(&key)?.as_ref()?;
+        let size = image.size(0);
+        // Reserve only the displayed width so square and portrait art don't
+        // take text space with empty horizontal padding.
+        let width = (48.0 * size.width.0 as f32 / size.height.0.max(1) as f32).clamp(1.0, 68.0);
         Some(
             img(image.clone())
-                .w(px(68.0))
+                .w(px(width))
                 .h(px(48.0))
                 .flex_none()
                 .rounded_md()
@@ -769,7 +777,7 @@ fn message(
     theme: super::palette::Palette,
     toast: &Toast,
     error: Option<&str>,
-    lines: usize,
+    preview: bool,
 ) -> Div {
     let subtitle = error.unwrap_or(if toast.body.is_empty() {
         &toast.app_name
@@ -783,15 +791,19 @@ fn message(
         .flex_col()
         .child(
             div()
-                .truncate()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
+                .when(preview, |title| {
+                    title.line_height(px(15.0)).line_clamp(2).text_ellipsis()
+                })
+                .when(!preview, |title| title.truncate())
                 .child(toast.title.clone()),
         )
         .child(
             div()
                 .overflow_hidden()
-                .line_clamp(lines)
+                .line_clamp(2)
+                .when(preview, |body| body.line_height(px(14.0)).text_ellipsis())
                 .text_size(px(11.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(rgb(theme.muted()))

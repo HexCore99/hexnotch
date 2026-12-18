@@ -59,6 +59,14 @@ impl AssetSource for Icons {
             "search.svg" => include_bytes!("../assets/icons/search.svg"),
             "trash.svg" => include_bytes!("../assets/icons/trash.svg"),
             "x.svg" => include_bytes!("../assets/icons/x.svg"),
+            "controls.svg" => include_bytes!("../assets/icons/controls.svg"),
+            "wifi.svg" => include_bytes!("../assets/icons/wifi.svg"),
+            "bluetooth.svg" => include_bytes!("../assets/icons/bluetooth.svg"),
+            "mic.svg" => include_bytes!("../assets/icons/mic.svg"),
+            "moon.svg" => include_bytes!("../assets/icons/moon.svg"),
+            "battery.svg" => include_bytes!("../assets/icons/battery.svg"),
+            "awake.svg" => include_bytes!("../assets/icons/awake.svg"),
+            "screen-off.svg" => include_bytes!("../assets/icons/screen-off.svg"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(bytes)))
@@ -102,6 +110,7 @@ pub(crate) fn page_icon(page: crate::appearance::NotchPage) -> &'static str {
         Page::Clipboard => "clipboard.svg",
         Page::ScreenTime => "clock.svg",
         Page::TaskManager => "monitor.svg",
+        Page::Controls => "controls.svg",
         Page::Search => "search.svg",
     }
 }

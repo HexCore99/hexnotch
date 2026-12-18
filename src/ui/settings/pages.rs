@@ -441,6 +441,7 @@ mod tests {
             ScreenTime,
             TaskManager,
             Search,
+            Controls,
         ];
         s.toggle_page_visibility(Pomodoro);
         insert(&mut s, FileShelf, 0);

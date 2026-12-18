@@ -7,18 +7,18 @@ use ::windows::Win32::Graphics::Gdi::{
 };
 use ::windows::Win32::UI::HiDpi::GetDpiForWindow;
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    HWND_TOPMOST, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI,
-    WS_CAPTION, WS_POPUP,
+    EnumWindows, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible,
+    SW_RESTORE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP,
 };
 use ::windows::Win32::{
     Foundation::{E_FAIL, HWND, RECT},
     Graphics::Dwm::{
-        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
-        DwmSetWindowAttribute,
+        DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE,
+        DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DWMWINDOWATTRIBUTE, DwmGetWindowAttribute, DwmSetWindowAttribute,
     },
     Storage::EnhancedStorage::PKEY_AppUserModel_ID,
     System::Com::StructuredStorage::{PropVariantClear, PropVariantToString},
@@ -143,6 +143,143 @@ fn window_app_id(hwnd: HWND) -> Option<String> {
     Some(String::from_utf16_lossy(&id[..end]))
 }
 
+fn overlaps(a: RECT, b: RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn competing_topmost_window_can_be_reordered_without_activation() {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetForegroundWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+    use ::windows::core::w;
+
+    struct TestWindow(HWND);
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+    let make_window = || {
+        TestWindow(unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("HexNotch z-order test"),
+                WS_POPUP,
+                -30000,
+                -30000,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        })
+    };
+    let show_topmost = |window: &TestWindow| unsafe {
+        SetWindowPos(
+            window.0,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        )
+        .unwrap();
+    };
+
+    let foreground = unsafe { GetForegroundWindow() };
+    let notch = make_window();
+    let competitor = make_window();
+    show_topmost(&notch);
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(notch.0, &mut rect).unwrap() };
+    assert!(!needs_raise(notch.0, rect));
+
+    let started = std::time::Instant::now();
+    for _ in 0..1_000 {
+        assert!(!needs_raise(notch.0, rect));
+    }
+    eprintln!("1,000 unobstructed z-order checks: {:?}", started.elapsed());
+
+    show_topmost(&competitor);
+    assert!(needs_raise(notch.0, rect));
+    assert!(!needs_raise(
+        notch.0,
+        RECT {
+            left: rect.left + 128,
+            right: rect.right + 128,
+            ..rect
+        },
+    ));
+    show_topmost(&notch);
+    assert!(!needs_raise(notch.0, rect));
+    assert!(needs_raise(competitor.0, rect));
+    unsafe {
+        SetWindowPos(
+            notch.0,
+            Some(::windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )
+        .unwrap()
+    };
+    assert!(needs_raise(notch.0, rect));
+    show_topmost(&notch);
+    assert!(!needs_raise(notch.0, rect));
+    assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+}
+
+fn needs_raise(hwnd: HWND, visible: RECT) -> bool {
+    if unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 {
+        return true;
+    }
+
+    // Windows permits several topmost windows. Walk only the windows above
+    // this one, and stop after a bounded number of handles in case one closes.
+    let mut current = hwnd;
+    for _ in 0..128 {
+        let Ok(above) = (unsafe { GetWindow(current, GW_HWNDPREV) }) else {
+            break;
+        };
+        if above == hwnd || above == current {
+            break;
+        }
+        current = above;
+        if !unsafe { IsWindowVisible(above) }.as_bool()
+            || unsafe { IsIconic(above) }.as_bool()
+            || unsafe { GetWindow(above, GW_OWNER) }.ok() == Some(hwnd)
+        {
+            continue;
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(above, &mut rect) }.is_err() || !overlaps(visible, rect) {
+            continue;
+        }
+        let mut cloaked = 0u32;
+        let _ = unsafe {
+            DwmGetWindowAttribute(
+                above,
+                DWMWA_CLOAKED,
+                std::ptr::from_mut(&mut cloaked).cast(),
+                size_of_val(&cloaked) as u32,
+            )
+        };
+        if cloaked == 0 {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn place_notch(
     window: &gpui::Window,
     cx: &gpui::App,
@@ -230,21 +367,49 @@ pub fn place_notch(
     let moved = outer.left != x || outer.top != y;
     let resized = outer_width != new_width || outer_height != new_height;
     let update_position = moved || resized || !unsafe { IsWindowVisible(hwnd) }.as_bool();
-    if !update_position && !update_region {
+    // The HWND surface is wider than the notch. Only reclaim the topmost
+    // position when another visible window covers the actual panel.
+    let raise = needs_raise(
+        hwnd,
+        RECT {
+            left: x + full.left,
+            right: x + full.right,
+            top: y + full.top,
+            bottom: y + full.bottom,
+        },
+    );
+    if !update_position && !update_region && !raise {
         return Ok(());
     }
 
     // Run after current gpui update has finished
     cx.foreground_executor()
         .spawn(async move {
-            if update_position {
-                let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW;
+            if update_position || raise {
+                let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                if !raise {
+                    flags |= SWP_NOZORDER;
+                }
+                if update_position {
+                    flags |= SWP_SHOWWINDOW;
+                }
+                if !moved {
+                    flags |= SWP_NOMOVE;
+                }
                 if !resized {
                     flags |= SWP_NOSIZE;
                 }
-                if let Err(error) =
-                    unsafe { SetWindowPos(hwnd, None, x, y, new_width, new_height, flags) }
-                {
+                if let Err(error) = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        raise.then_some(HWND_TOPMOST),
+                        x,
+                        y,
+                        new_width,
+                        new_height,
+                        flags,
+                    )
+                } {
                     eprintln!("Failed to position the notch: {error}");
                 }
             }

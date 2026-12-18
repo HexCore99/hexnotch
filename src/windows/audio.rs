@@ -182,6 +182,9 @@ pub fn set_output_level(device_id: &str, percent: u8) -> ::windows::core::Result
 }
 
 pub fn microphone_muted() -> Option<bool> {
+    microphone(false)
+}
+pub fn microphone(toggle: bool) -> Option<bool> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
     let result = (|| unsafe {
         let devices: IMMDeviceEnumerator =
@@ -190,7 +193,11 @@ pub fn microphone_muted() -> Option<bool> {
             .GetDefaultAudioEndpoint(::windows::Win32::Media::Audio::eCapture, eMultimedia)
             .ok()?;
         let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_INPROC_SERVER, None).ok()?;
-        Some(endpoint.GetMute().ok()?.as_bool())
+        let muted = endpoint.GetMute().ok()?.as_bool();
+        if toggle {
+            endpoint.SetMute(!muted, std::ptr::null()).ok()?;
+        }
+        Some(muted ^ toggle)
     })();
     unsafe { CoUninitialize() };
     result

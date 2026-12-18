@@ -1,5 +1,6 @@
 mod brightness;
 mod clipboard;
+mod controls;
 mod flyout;
 mod focus_history;
 mod navigation;
@@ -212,6 +213,7 @@ pub struct Notch {
     screen_time: screen_time::ScreenTime,
     flyout: Option<flyout::Flight>,
     search: search::Search,
+    controls: controls::Panel,
     task_manager: task_manager::TaskManager,
     list_images: ListImages,
     volume_feedback: VolumeFeedback,
@@ -514,6 +516,18 @@ impl Notch {
                                 .music_player
                                 .update(cx, |player, cx| player.set_volume(volume, cx));
                         }
+                        let panel_open = notch.mode == Mode::Expanded(Some(Page::Controls))
+                            && notch.calendar.is_none();
+                        if panel_open
+                            && notch.controls.update(
+                                reading.as_ref().map(|r| r.volume),
+                                check_mic,
+                                mic,
+                                &notch.brightness_control,
+                            )
+                        {
+                            cx.notify();
+                        }
                         let settings = notch.appearance.read(cx);
                         let duration = settings.animation.popup_time();
                         let popups = settings.popups;
@@ -550,7 +564,8 @@ impl Notch {
                                 *until > now && notch.flyout.is_none() && !editing_brightness
                             })
                             .map(|(event, _)| event);
-                        if let Some(event) = watcher.poll(mic, popups, status_ready, current_status)
+                        if let Some(event) =
+                            watcher.poll(mic, popups, status_ready, current_status, panel_open)
                         {
                             notch.status = Some((event, now + duration));
                             status_changed = true;
@@ -788,6 +803,7 @@ impl Notch {
             screen_time: screen_time::ScreenTime::default(),
             flyout: None,
             search: search::Search::new(cx),
+            controls: Default::default(),
             task_manager: task_manager::TaskManager::default(),
             list_images: ListImages::default(),
             volume_feedback: VolumeFeedback::default(),
@@ -2128,6 +2144,7 @@ impl Notch {
                 && self.clipboard.dragging.is_none(),
         );
 
+        self.sync_controls(cx);
         self.sync_task_manager(window, cx);
         self.sync_search(cx);
         let page_transition = self.page_switch.and_then(|(started, previous)| {
@@ -2170,6 +2187,7 @@ impl Notch {
         let shelf_height = page_height(Page::FileShelf);
         let clipboard_height = page_height(Page::Clipboard);
         let search_height = page_height(Page::Search);
+        let controls_height = page_height(Page::Controls);
         let task_height = page_height(Page::TaskManager);
         let screen_time_height = page_height(Page::ScreenTime);
         let status = self
@@ -2355,6 +2373,8 @@ impl Notch {
                 clipboard_height
             } else if visible_page == Some(Page::ScreenTime) {
                 screen_time_height
+            } else if visible_page == Some(Page::Controls) {
+                controls_height
             } else if visible_page == Some(Page::TaskManager) {
                 task_height
             } else if visible_page == Some(Page::Search) {
@@ -2785,6 +2805,16 @@ impl Notch {
                 |notch| {
                     notch.child(
                         self.screen_time_panel(page_width, screen_time_height, cx)
+                            .relative()
+                            .opacity(content_opacity),
+                    )
+                },
+            )
+            .when(
+                visible_page == Some(Page::Controls) && page_body_visible,
+                |notch| {
+                    notch.child(
+                        self.controls_panel(page_width, controls_height, cx)
                             .relative()
                             .opacity(content_opacity),
                     )
