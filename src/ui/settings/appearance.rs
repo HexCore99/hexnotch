@@ -214,7 +214,7 @@ fn reset(settings: &mut AppearanceSettings, rows: [usize; 3]) {
 
 impl AppearancePage {
     fn themes(theme: Background, narrow: bool, cx: &Context<Self>) -> Div {
-        let columns = if narrow { 5 } else { Background::THEMES.len() };
+        let columns = if narrow { 6 } else { Background::THEMES.len() };
         div()
             .flex()
             .flex_col()
@@ -268,8 +268,8 @@ impl AppearancePage {
                                             div()
                                                 .text_size(px(20.))
                                                 .line_height(px(28.))
-                                                .text_color(rgb(if bg == Background::Light {
-                                                    0x006a76
+                                                .text_color(rgb(if bg.is_light() {
+                                                    bg.accent()
                                                 } else {
                                                     ACCENT
                                                 }))

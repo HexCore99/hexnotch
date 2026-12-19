@@ -240,8 +240,8 @@ impl Calendar {
     ) -> Stateful<Div> {
         let selected = self.selected(today) == date;
         let current = date == today;
-        let colors = markers.get(&date);
-        let diameter = if height < 28. { 18. } else { 21. };
+        let colors = markers.get(&date).map(Vec::as_slice).unwrap_or_default();
+        let diameter = if height < 28. { 16. } else { 20. };
         div()
             .id(("calendar-day", date.num_days_from_ce() as usize))
             .flex_1()
@@ -267,6 +267,7 @@ impl Calendar {
             .when(self.week, |d| {
                 d.child(
                     div()
+                        .flex_none()
                         .text_size(px(10.))
                         .line_height(px(13.))
                         .text_color(rgb(p.muted()))
@@ -275,6 +276,7 @@ impl Calendar {
             })
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -297,25 +299,43 @@ impl Calendar {
                     })
                     .child(date.day().to_string()),
             )
-            .child(div().h(px(5.)).flex().items_center().gap(px(2.)).when_some(
-                colors,
-                |d, colors| {
-                    d.children(
-                        colors
-                            .iter()
-                            .take(if self.week { 1 } else { 3 })
-                            .map(|&color| {
-                                div().size(px(4.)).rounded_full().bg(rgb(if self.week {
-                                    p.accent()
-                                } else {
-                                    color
-                                }))
-                            }),
-                    )
-                },
-            ))
+            .child(marker_strip(colors, p))
             .on_press(cx.listener(move |n, _, _, cx| n.select_calendar_date(date, today, cx)))
     }
+}
+
+const MAX_VISIBLE_MARKERS: usize = 5;
+
+fn split_markers(colors: &[u32]) -> (&[u32], usize) {
+    let visible = colors.len().min(MAX_VISIBLE_MARKERS);
+    (&colors[..visible], colors.len() - visible)
+}
+
+fn marker_strip(colors: &[u32], p: Palette) -> Div {
+    let (visible, extra) = split_markers(colors);
+    div()
+        .w_full()
+        .h(px(9.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(2.))
+        .children(
+            visible
+                .iter()
+                .map(|&color| div().flex_none().size(px(4.)).rounded_full().bg(rgb(color))),
+        )
+        .when(extra > 0, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_size(px(9.))
+                    .line_height(px(9.))
+                    .text_color(rgb(p.muted()))
+                    .child(format!("+{extra}")),
+            )
+        })
 }
 
 fn control(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
@@ -361,9 +381,20 @@ fn month_grid(month: NaiveDate) -> [Option<NaiveDate>; 42] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Calendar, NaiveDate, first_of_month, month_grid};
+    use super::{Calendar, NaiveDate, first_of_month, month_grid, split_markers};
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn marker_strip_keeps_each_task_color_and_counts_overflow() {
+        let colors = [
+            0xff0000, 0x888888, 0xff0000, 0x888888, 0x888888, 0x00ff00, 0xffbf55,
+        ];
+        assert_eq!(split_markers(&colors[..0]), (&colors[..0], 0));
+        assert_eq!(split_markers(&colors[..2]), (&colors[..2], 0));
+        assert_eq!(split_markers(&colors[..5]), (&colors[..5], 0));
+        assert_eq!(split_markers(&colors), (&colors[..5], 2));
     }
 
     #[test]
