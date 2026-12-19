@@ -229,18 +229,20 @@ pub enum NotchPage {
     TaskManager,
     Search,
     Controls,
+    Tasks,
 }
 
 impl NotchPage {
     pub const fn minimum_height(self) -> u32 {
         match self {
             Self::ScreenTime => 225,
+            Self::Tasks => 340,
             Self::Pomodoro => 261,
             _ => 211,
         }
     }
 
-    pub const DEFAULT_ORDER: [Self; 9] = [
+    pub const DEFAULT_ORDER: [Self; 10] = [
         Self::Music,
         Self::Search,
         Self::Clipboard,
@@ -250,6 +252,7 @@ impl NotchPage {
         Self::Pomodoro,
         Self::PrayerTimes,
         Self::Controls,
+        Self::Tasks,
     ];
 
     pub fn label(self) -> &'static str {
@@ -263,11 +266,12 @@ impl NotchPage {
             Self::TaskManager => "Task Manager",
             Self::Search => "Search",
             Self::Controls => "Control Panel",
+            Self::Tasks => "Tasks",
         }
     }
 }
 
-fn legacy_page_order() -> [NotchPage; 9] {
+fn legacy_page_order() -> [NotchPage; 10] {
     use NotchPage::*;
     [
         Music,
@@ -279,10 +283,11 @@ fn legacy_page_order() -> [NotchPage; 9] {
         TaskManager,
         Search,
         Controls,
+        Tasks,
     ]
 }
 
-fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 9], D::Error>
+fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 10], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -311,7 +316,10 @@ where
             if order.len() == 8 {
                 order.push(NotchPage::Controls);
             }
-            <[NotchPage; 9]>::try_from(order).ok()
+            if order.len() == 9 {
+                order.push(NotchPage::Tasks);
+            }
+            <[NotchPage; 10]>::try_from(order).ok()
         })
         .filter(|order| {
             NotchPage::DEFAULT_ORDER
@@ -409,7 +417,7 @@ pub struct AppearanceSettings {
         default = "legacy_page_order",
         deserialize_with = "deserialize_page_order"
     )]
-    pub page_order: [NotchPage; 9],
+    pub page_order: [NotchPage; 10],
     #[serde(default, deserialize_with = "deserialize_hidden_pages")]
     hidden_pages: Vec<NotchPage>,
     pub idle_collapse_delay_secs: u32,
@@ -480,7 +488,11 @@ impl AppearanceSettings {
         self.page_heights
             .get(&page)
             .copied()
-            .unwrap_or(self.layout.open_height)
+            .unwrap_or(if page == NotchPage::Tasks {
+                crate::notch_geometry::MAX_OPEN_HEIGHT
+            } else {
+                self.layout.open_height
+            })
             .clamp(
                 page.minimum_height(),
                 crate::notch_geometry::MAX_OPEN_HEIGHT,
@@ -628,7 +640,10 @@ mod tests {
         )?;
         let mut s = AppearanceSettings::load_from(dir.path());
         for page in s.page_order {
-            assert_eq!(s.page_height(page), 264);
+            assert_eq!(
+                s.page_height(page),
+                if page == NotchPage::Tasks { 420 } else { 264 }
+            );
         }
         s.page_heights.insert(NotchPage::Clipboard, 350);
         s.page_order.rotate_left(2);
@@ -747,6 +762,7 @@ mod tests {
                 NotchPage::ScreenTime,
                 NotchPage::TaskManager,
                 NotchPage::Controls,
+                NotchPage::Tasks,
             ]
         );
         assert_eq!(
@@ -754,7 +770,8 @@ mod tests {
             [
                 NotchPage::Pomodoro,
                 NotchPage::PrayerTimes,
-                NotchPage::Controls
+                NotchPage::Controls,
+                NotchPage::Tasks,
             ]
         );
         fs::write(directory.path().join("settings.json"), "invalid JSON")?;
@@ -825,6 +842,7 @@ mod tests {
                 NotchPage::TaskManager,
                 NotchPage::Search,
                 NotchPage::Controls,
+                NotchPage::Tasks,
             ]
         );
         assert!(!settings.page_visible(NotchPage::Music));
@@ -851,6 +869,7 @@ mod tests {
                 NotchPage::TaskManager,
                 NotchPage::Search,
                 NotchPage::Controls,
+                NotchPage::Tasks,
             ],
         );
         assert!(!settings.page_visible(NotchPage::FileShelf));
@@ -874,6 +893,18 @@ mod tests {
         assert_eq!(settings.page_order[0], NotchPage::ScreenTime);
         assert_eq!(settings.page_order[6], NotchPage::TaskManager);
         assert!(!settings.page_visible(NotchPage::ScreenTime));
+    }
+
+    #[test]
+    fn nine_page_order_appends_tasks_without_reordering() {
+        let settings: AppearanceSettings = serde_json::from_str(
+            r#"{"page_order":["controls","music","clipboard","screen_time","task_manager","file_shelf","pomodoro","prayer_times","search"],"hidden_pages":["clipboard"]}"#,
+        ).unwrap();
+        assert_eq!(settings.page_order[0], NotchPage::Controls);
+        assert_eq!(settings.page_order[8], NotchPage::Search);
+        assert_eq!(settings.page_order[9], NotchPage::Tasks);
+        assert!(settings.page_visible(NotchPage::Tasks));
+        assert!(!settings.page_visible(NotchPage::Clipboard));
     }
 
     #[test]
@@ -1017,6 +1048,7 @@ mod tests {
                 NotchPage::TaskManager,
                 NotchPage::Search,
                 NotchPage::Controls,
+                NotchPage::Tasks,
             ],
             hidden_pages: vec![NotchPage::Music],
             idle_collapse_delay_secs: 45,

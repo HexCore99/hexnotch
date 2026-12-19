@@ -1,10 +1,64 @@
 # Changelog
 
-## 1.3.0
+User-visible changes to HexNotch and its earlier releases as WiNotch.
 
-- Renamed WiNotch to HexNotch, including the Windows application, downloads and product website.
-- Setup upgrades the existing WiNotch installation in place. Settings and history continue to use the same data folder.
-- The updater uses the renamed GitHub repository. Existing WiNotch v1.2.0 users need a one-time manual upgrade.
-- Added brightness feedback and drag controls for brightness and volume.
+## v1.4.0
 
-See the [v1.3.0 release notes](docs/releases/v1.3.0.md) for upgrade steps and [GitHub Releases](https://github.com/HexCore99/hexnotch/releases) for earlier versions.
+- Added a Quick Controls panel for common Windows controls.
+- Added device selection for audio, network, and display controls.
+- Added a minimal color option and refined notch interactions and hover behavior.
+- Added a setting to choose the flyout search animation.
+- Added choosing notch behavior from system tray
+
+## v1.3.0–v1.3.1
+
+- Renamed WiNotch to HexNotch, including the Windows application, downloads, and product website. Refreshed the app icons and logo.
+- Added live brightness and volume control by dragging their feedback popups. Brightness availability depends on display support.
+- Improved search with Windows Settings and Control Panel entries, a searchable settings catalogue, and an animated flyout search overlay. Flyout search is enabled by default, and Escape dismisses it.
+- Added live page-height previews and polished the search overview.
+- Updated the installer to upgrade existing WiNotch installations in place. Settings and history stay in the same data folder, and the Start menu shortcut and startup registration are updated.
+- Updated the updater to use the renamed GitHub repository. WiNotch v1.2.0 users need a one-time manual upgrade before in-app updates work again.
+
+See the [v1.3.0 release notes](docs/releases/v1.3.0.md) for upgrade steps and [GitHub Releases](https://github.com/HexCore99/hexnotch/releases) for downloads.
+
+## v1.1.0–v1.2.0
+
+- Added Windows 10 22H2 x64 as a distribution target alongside Windows 11 x64.
+- Improved notch hover targets, including the visible shoulders, and added contrast behind monochrome notification icons.
+- Added a tray display menu and made history clearing asynchronous.
+- Added system settings to search and Escape dismissal for search interactions.
+- Added an optional flyout search overlay with an animated ribbon transition, then enabled it by default.
+- Added live previews while adjusting page heights.
+- Added configurable prayer calculation methods and high-latitude rules.
+
+## v0.9.3–v1.0.0
+
+- Added drag-and-drop support for clipboard content and the File Shelf, plus palette-based theming.
+- Added a Windows installer and prevented multiple app instances.
+- Improved notification permission restarts and notification click action recovery.
+- Rebranded the app from Winoch to WiNotch and refreshed the settings UI.
+- Added selectable prayer calculation methods and high-latitude rules.
+- Improved document search and added system settings search entries.
+
+## v0.8.0–v0.9.1
+
+- Added an option to always run as administrator, including elevation and restart support.
+- Added expandable, paginated details for search scanning issues and made calendar layout responsive.
+- Added a GIF and emoji picker to TODO.
+- Added a showcase production pipeline and a separate task manager worker.
+- Improved music timeline recovery, added compact clock ambient marks, and restored notification actions.
+- Updated default settings and improved restarting Explorer after leaving administrator mode.
+
+## v0.6.0–v0.7.7
+
+- Added Search, Task Manager, Screen Time, global shortcuts, and a tray icon.
+- Added a searchable Windows app and file catalogue, scrollbars, and a settings icon.
+- Improved task manager process grouping and listing.
+- Added toggle behavior to notch shortcuts and improved repeated keyboard navigation.
+- Simplified page reordering, added inline page-height sliders, and unified page navigation.
+- Redesigned Appearance settings and updated default settings.
+- Optimized Windows release builds.
+
+## v0.3.0
+
+- Added the Clipboard History page.

@@ -10,6 +10,7 @@ mod screen_time;
 mod search;
 mod shelf;
 mod task_manager;
+mod tasks;
 mod volume;
 
 use crate::ui::button::PressFeedback;
@@ -213,6 +214,7 @@ pub struct Notch {
     pomodoro: Pomodoro,
     shelf: Shelf,
     clipboard: Clipboard,
+    tasks: tasks::TaskPanel,
     screen_time: screen_time::ScreenTime,
     flyout: Option<flyout::Flight>,
     search: search::Search,
@@ -861,6 +863,7 @@ impl Notch {
             pomodoro: Pomodoro::default(),
             shelf,
             clipboard,
+            tasks: tasks::TaskPanel::new(cx),
             screen_time: screen_time::ScreenTime::default(),
             flyout: None,
             search: search::Search::new(cx),
@@ -1235,6 +1238,9 @@ impl Notch {
             self.reactive_wave = ReactiveWave::default();
         }
         self.sync_prayer_refresh(cx);
+        if mode != Mode::Expanded(Some(Page::Tasks)) {
+            self.tasks.close();
+        }
         if mode != Mode::Expanded(Some(Page::Pomodoro)) {
             self.close_pomodoro_menu(cx);
         }
@@ -2389,6 +2395,7 @@ impl Notch {
         let search_height = page_height(Page::Search);
         let controls_height = page_height(Page::Controls);
         let task_height = page_height(Page::TaskManager);
+        let tasks_height = page_height(Page::Tasks);
         let screen_time_height = page_height(Page::ScreenTime);
         let allow_level_hud = self.level_hud_allowed();
         let status = self
@@ -2578,6 +2585,8 @@ impl Notch {
                 shelf_height
             } else if visible_page == Some(Page::Clipboard) {
                 clipboard_height
+            } else if visible_page == Some(Page::Tasks) {
+                tasks_height
             } else if visible_page == Some(Page::ScreenTime) {
                 screen_time_height
             } else if visible_page == Some(Page::Controls) {
@@ -2993,6 +3002,16 @@ impl Notch {
                 |notch| {
                     notch.child(
                         self.clipboard_panel(page_width, clipboard_height, cx)
+                            .relative()
+                            .opacity(content_opacity),
+                    )
+                },
+            )
+            .when(
+                visible_page == Some(Page::Tasks) && page_body_visible,
+                |notch| {
+                    notch.child(
+                        self.tasks_panel(page_width, tasks_height, cx)
                             .relative()
                             .opacity(content_opacity),
                     )

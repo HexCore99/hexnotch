@@ -11,15 +11,20 @@ pub(in crate::ui) struct TextInput {
     placeholder: &'static str,
     focus: FocusHandle,
     password: bool,
+    vertical_padding: f32,
     value: String,
     anchor: usize,
     cursor: usize,
     marked: Option<Range<usize>>,
     select_words: bool,
-    drag_start: Option<(Pixels, usize)>,
+    drag_start: Option<(Point<Pixels>, usize)>,
     caret_visible: bool,
     blink: Option<Task<()>>,
     layout: Option<(ShapedLine, Bounds<Pixels>)>,
+    wrap: bool,
+    wrapped_layout: Option<(WrappedLine, Bounds<Pixels>)>,
+    scroll_y: Pixels,
+    follow_caret: bool,
 }
 
 fn previous_word_start(prefix: &str) -> usize {
@@ -46,7 +51,15 @@ fn word_at(text: &str, index: usize) -> Option<Range<usize>> {
 
 impl EventEmitter<TextChanged> for TextInput {}
 
+const ROW: f32 = 17.;
+
 impl TextInput {
+    pub(in crate::ui) fn wrapped(mut self) -> Self {
+        self.wrap = true;
+        self.vertical_padding = 3.;
+        self
+    }
+
     pub(in crate::ui) fn new(
         id: &'static str,
         placeholder: &'static str,
@@ -58,6 +71,7 @@ impl TextInput {
             placeholder,
             focus: cx.focus_handle(),
             password: false,
+            vertical_padding: 8.,
             value: String::new(),
             anchor: 0,
             cursor: 0,
@@ -67,6 +81,10 @@ impl TextInput {
             caret_visible: true,
             blink: None,
             layout: None,
+            wrap: false,
+            wrapped_layout: None,
+            scroll_y: px(0.),
+            follow_caret: true,
         }
     }
 
@@ -74,6 +92,11 @@ impl TextInput {
         self.notch = Some(notch);
         self
     }
+    pub(in crate::ui) fn vertical_padding(mut self, padding: f32) -> Self {
+        self.vertical_padding = padding;
+        self
+    }
+
     pub(in crate::ui) fn password(mut self) -> Self {
         self.password = true;
         self
@@ -104,6 +127,10 @@ impl TextInput {
         cx.notify();
     }
 
+    pub(in crate::ui) fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.replace(0..self.value.len(), value, cx);
+    }
+
     pub(in crate::ui) fn clear(&mut self, cx: &mut Context<Self>) {
         self.replace(0..self.value.len(), "", cx);
     }
@@ -114,13 +141,25 @@ impl TextInput {
 
     fn move_to(&mut self, index: usize, select: bool) {
         self.reset_caret();
+        self.follow_caret = true;
         self.cursor = index;
         if !select {
             self.anchor = index;
         }
     }
 
-    fn index_at(&self, x: Pixels) -> usize {
+    fn index_at(&self, position: Point<Pixels>) -> usize {
+        if let Some((line, bounds)) = &self.wrapped_layout {
+            let local = position - bounds.origin;
+            let index = if local.y >= line.size(px(ROW)).height {
+                line.len()
+            } else {
+                line.closest_index_for_position(local, px(ROW))
+                    .unwrap_or_else(|i| i)
+            };
+            return self.value.floor_char_boundary(index.min(self.value.len()));
+        }
+        let x = position.x;
         self.layout
             .as_ref()
             .map_or(self.value.len(), |(line, bounds)| {
@@ -209,6 +248,23 @@ impl TextInput {
                     selection.end
                 };
                 self.move_to(target, key.modifiers.shift);
+            }
+            (false, "up" | "down") if self.wrap => {
+                if let Some((line, bounds)) = &self.wrapped_layout
+                    && let Some(offset) = line.position_for_index(self.cursor, px(ROW))
+                {
+                    let direction = if key.key.as_str() == "up" { -1. } else { 1. };
+                    let target =
+                        bounds.origin + offset + point(px(0.), px(ROW * (direction + 0.5)));
+                    self.move_to(
+                        if target.y < bounds.top() {
+                            0
+                        } else {
+                            self.index_at(target)
+                        },
+                        key.modifiers.shift,
+                    );
+                }
             }
             (false, "home") => self.move_to(0, key.modifiers.shift),
             (false, "end") => self.move_to(self.value.len(), key.modifiers.shift),
@@ -320,8 +376,16 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (line, bounds) = self.layout.as_ref()?;
         let range = byte_range(&self.value, range);
+        if let Some((line, bounds)) = &self.wrapped_layout {
+            let start = bounds.origin + line.position_for_index(range.start, px(ROW))?;
+            let end = bounds.origin + line.position_for_index(range.end, px(ROW))?;
+            return Some(Bounds::new(
+                start,
+                size((end.x - start.x).max(px(1.)), px(ROW)),
+            ));
+        }
+        let (line, bounds) = self.layout.as_ref()?;
         Some(Bounds::from_corners(
             point(bounds.left() + line.x_for_index(range.start), bounds.top()),
             point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
@@ -334,7 +398,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.value[..self.index_at(point.x)].encode_utf16().count())
+        Some(self.value[..self.index_at(point)].encode_utf16().count())
     }
 }
 
@@ -377,7 +441,7 @@ impl Render for TextInput {
         } else {
             self.value.clone().into()
         };
-        div()
+        let field = div()
             .id(self.id)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -391,16 +455,17 @@ impl Render for TextInput {
             .bg(rgb(palette.map_or(0x28282a, |p| p.card)))
             .text_color(rgb(ink))
             .overflow_hidden()
-            .p(px(8.0))
+            .px(px(8.))
+            .py(px(self.vertical_padding))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
                     let x = event.position.x;
-                    let index = this.index_at(x);
+                    let index = this.index_at(event.position);
                     this.move_to(index, event.modifiers.shift);
-                    this.drag_start = Some((x, this.anchor));
+                    this.drag_start = Some((event.position, this.anchor));
                     if this.select_words
                         && !event.modifiers.shift
                         && let Some((line, bounds)) = &this.layout
@@ -418,74 +483,180 @@ impl Render for TextInput {
                 if event.pressed_button != Some(MouseButton::Left) {
                     this.drag_start = None;
                 } else if this.focus.is_focused(window)
-                    && let Some((x, anchor)) = this.drag_start
-                    && (event.position.x - x).abs() >= px(3.)
+                    && let Some((start, anchor)) = this.drag_start
+                    && ((event.position.x - start.x).abs() >= px(3.)
+                        || (event.position.y - start.y).abs() >= px(3.))
                 {
                     this.anchor = anchor;
-                    this.move_to(this.index_at(event.position.x), true);
+                    this.move_to(this.index_at(event.position), true);
                     cx.notify();
                 }
-            }))
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        let run = TextRun {
-                            len: display.len(),
-                            font: window.text_style().font(),
-                            color: rgb(if placeholder { muted } else { ink }).into(),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let line = window
-                            .text_system()
-                            .shape_line(display, px(13.0), &[run], None);
-                        let offset =
-                            (line.x_for_index(cursor) - bounds.size.width + px(2.0)).max(px(0.0));
-                        let origin = point(bounds.left() - offset, bounds.top());
-                        (line, Bounds::new(origin, bounds.size))
-                    },
-                    move |bounds, (line, layout), window, cx| {
-                        window.handle_input(
-                            &focus,
-                            ElementInputHandler::new(bounds, entity.clone()),
-                            cx,
-                        );
-                        if focused && !selection.is_empty() {
-                            let left = line.x_for_index(selection.start);
-                            let right = line.x_for_index(selection.end);
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(layout.left() + left.min(right), layout.top()),
-                                    size((right - left).abs(), layout.size.height),
-                                ),
-                                rgba((accent << 8) | 0x55),
-                            ));
+            }));
+        if self.wrap {
+            let scroll = self.scroll_y;
+            let follow_caret = self.follow_caret;
+            return field
+                .on_scroll(cx.listener(|input, event: &ScrollEvent, _, cx| {
+                    if let Some((line, bounds)) = &input.wrapped_layout {
+                        let max_scroll =
+                            (line.size(px(ROW)).height - bounds.size.height).max(px(0.));
+                        let offset = (input.scroll_y - event.delta.pixel_delta(px(ROW)).y)
+                            .clamp(px(0.), max_scroll);
+                        if offset != input.scroll_y {
+                            input.scroll_y = offset;
+                            input.follow_caret = false;
+                            cx.stop_propagation();
+                            cx.notify();
                         }
-                        let _ = line.paint(
-                            layout.origin,
-                            layout.size.height,
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
-                        if show_caret {
-                            let x = layout.left() + line.x_for_index(cursor);
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(x, layout.top() + px(2.0)),
-                                    size(px(1.0), px(16.0)),
-                                ),
-                                rgb(accent),
-                            ));
-                        }
-                        entity.update(cx, |input, _| input.layout = Some((line, layout)));
-                    },
-                )
-                .w_full()
-                .h(px(20.0)),
+                    }
+                }))
+                .child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let run = TextRun {
+                                len: display.len(),
+                                font: window.text_style().font(),
+                                color: rgb(if placeholder { muted } else { ink }).into(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let line = window
+                                .text_system()
+                                .shape_text(
+                                    display,
+                                    px(13.),
+                                    &[run],
+                                    Some((bounds.size.width - px(3.)).max(px(1.))),
+                                    None,
+                                )
+                                .ok()?
+                                .into_iter()
+                                .next()?;
+                            let row = px(ROW);
+                            let caret = line.position_for_index(cursor, row)?;
+                            let max_scroll =
+                                (line.size(row).height - bounds.size.height).max(px(0.));
+                            let offset = if follow_caret {
+                                scroll.min(caret.y).max(caret.y + row - bounds.size.height)
+                            } else {
+                                scroll
+                            }
+                            .clamp(px(0.), max_scroll);
+                            Some((line, caret, offset))
+                        },
+                        move |bounds, shaped, window, cx| {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, entity.clone()),
+                                cx,
+                            );
+                            let Some((line, caret, offset)) = shaped else {
+                                return;
+                            };
+                            let row = px(ROW);
+                            let origin = bounds.origin - point(px(0.), offset);
+                            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                                if focused
+                                    && !selection.is_empty()
+                                    && let Some(start) =
+                                        line.position_for_index(selection.start, row)
+                                    && let Some(end) = line.position_for_index(selection.end, row)
+                                {
+                                    let mut y = start.y.max(row * (offset / row).floor());
+                                    while y <= end.y && y < offset + bounds.size.height {
+                                        let left = if y == start.y { start.x } else { px(0.) };
+                                        let right =
+                                            if y == end.y { end.x } else { bounds.size.width };
+                                        window.paint_quad(fill(
+                                            Bounds::new(
+                                                origin + point(left.min(right), y),
+                                                size((right - left).abs(), row),
+                                            ),
+                                            rgba(accent << 8 | 0x55),
+                                        ));
+                                        y += row;
+                                    }
+                                }
+                                let _ = line.paint(origin, row, TextAlign::Left, None, window, cx);
+                                if show_caret {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            origin + caret + point(px(0.), px(1.)),
+                                            size(px(1.), row - px(2.)),
+                                        ),
+                                        rgb(accent),
+                                    ));
+                                }
+                            });
+                            entity.update(cx, |input, _| {
+                                input.scroll_y = offset;
+                                input.wrapped_layout =
+                                    Some((line, Bounds::new(origin, bounds.size)));
+                            });
+                        },
+                    )
+                    .w_full()
+                    .h(px(ROW * 2.)),
+                );
+        }
+        field.child(
+            canvas(
+                move |bounds, window, _| {
+                    let run = TextRun {
+                        len: display.len(),
+                        font: window.text_style().font(),
+                        color: rgb(if placeholder { muted } else { ink }).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = window
+                        .text_system()
+                        .shape_line(display, px(13.0), &[run], None);
+                    let offset =
+                        (line.x_for_index(cursor) - bounds.size.width + px(2.0)).max(px(0.0));
+                    let origin = point(bounds.left() - offset, bounds.top());
+                    (line, Bounds::new(origin, bounds.size))
+                },
+                move |bounds, (line, layout), window, cx| {
+                    window.handle_input(
+                        &focus,
+                        ElementInputHandler::new(bounds, entity.clone()),
+                        cx,
+                    );
+                    if focused && !selection.is_empty() {
+                        let left = line.x_for_index(selection.start);
+                        let right = line.x_for_index(selection.end);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(layout.left() + left.min(right), layout.top()),
+                                size((right - left).abs(), layout.size.height),
+                            ),
+                            rgba((accent << 8) | 0x55),
+                        ));
+                    }
+                    let _ = line.paint(
+                        layout.origin,
+                        layout.size.height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                    if show_caret {
+                        let x = layout.left() + line.x_for_index(cursor);
+                        window.paint_quad(fill(
+                            Bounds::new(point(x, layout.top() + px(2.0)), size(px(1.0), px(16.0))),
+                            rgb(accent),
+                        ));
+                    }
+                    entity.update(cx, |input, _| input.layout = Some((line, layout)));
+                },
             )
+            .w_full()
+            .h(px(20.0)),
+        )
     }
 }
 
