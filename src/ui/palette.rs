@@ -37,12 +37,16 @@ impl From<Background> for Palette {
             _ => (theme.color(), theme.accent()),
         };
         let ink = theme.ink();
-        let light = theme == Background::Light;
+        let light = theme.is_light();
         Self {
             base,
             accent,
             alpha: if theme == Background::Glass { 210 } else { 255 },
-            card: mix(base, 0xffffff, if light { 0.68 } else { 0.075 }),
+            card: if theme == Background::Cream {
+                mix(base, 0x977548, 0.10)
+            } else {
+                mix(base, 0xffffff, if light { 0.68 } else { 0.075 })
+            },
             control: mix(base, ink, if light { 0.085 } else { 0.135 }),
             hover: mix(base, ink, if light { 0.14 } else { 0.17 }),
             border: mix(base, ink, 0.23),

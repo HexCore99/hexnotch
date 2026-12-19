@@ -95,6 +95,7 @@ pub enum Background {
     Wallpaper,
     Glass,
     Light,
+    Cream,
     Ocean,
     Forest,
     Sunset,
@@ -103,31 +104,28 @@ pub enum Background {
 }
 
 impl Background {
-    pub const THEMES: [(Self, &'static str); 10] = [
+    pub const THEMES: [(Self, &'static str); 11] = [
         (Self::Wallpaper, "Wallpaper"),
         (Self::Glass, "Glass"),
         (Self::Black, "Black"),
         (Self::Charcoal, "Graphite"),
         (Self::Light, "Light"),
+        (Self::Cream, "Cream"),
         (Self::Ocean, "Ocean"),
         (Self::Forest, "Forest"),
         (Self::Sunset, "Sunset"),
         (Self::Rose, "Rose"),
         (Self::Violet, "Violet"),
     ];
+    pub fn is_light(self) -> bool {
+        matches!(self, Self::Light | Self::Cream)
+    }
+
     pub fn ink(self) -> u32 {
-        if self == Self::Light {
-            0x181922
-        } else {
-            0xffffff
-        }
+        if self.is_light() { 0x181922 } else { 0xffffff }
     }
     pub fn muted(self) -> u32 {
-        if self == Self::Light {
-            0x505260
-        } else {
-            0xb0b0b6
-        }
+        if self.is_light() { 0x505260 } else { 0xb0b0b6 }
     }
     pub fn accent(self) -> u32 {
         match self {
@@ -135,6 +133,7 @@ impl Background {
             Self::Glass | Self::Charcoal => 0x2ce0eb,
             Self::Black => 0x7568ff,
             Self::Light => 0x5146ce,
+            Self::Cream => 0x845811,
             Self::Ocean => 0x63cfff,
             Self::Forest => 0x82e5a1,
             Self::Sunset => 0xffa569,
@@ -150,6 +149,7 @@ impl Background {
             Self::Wallpaper => crate::windows::wallpaper::palette().0,
             Self::Glass => 0x26272b,
             Self::Light => 0xe5e6ee,
+            Self::Cream => 0xf3eddf,
             Self::Ocean => 0x142d40,
             Self::Forest => 0x162f25,
             Self::Sunset => 0x502d24,

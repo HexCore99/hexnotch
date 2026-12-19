@@ -22,6 +22,7 @@ const ACCENT: u32 = 0xb49be2;
 
 fn grip() -> Div {
     div()
+        .flex_none()
         .flex()
         .flex_col()
         .gap(px(2.))
@@ -80,6 +81,9 @@ impl SliderPage for Pages {
     const TRACK: f32 = 144.;
     const ROWS: &'static [(&'static str, u32, u32)] =
         &[("Height", 211, MAX_OPEN_HEIGHT); Page::DEFAULT_ORDER.len()];
+    fn range(row: usize) -> (u32, u32) {
+        (Page::DEFAULT_ORDER[row].minimum_height(), MAX_OPEN_HEIGHT)
+    }
     fn clamp_value(row: usize, value: u32) -> u32 {
         value.clamp(Page::DEFAULT_ORDER[row].minimum_height(), MAX_OPEN_HEIGHT)
     }
@@ -240,7 +244,10 @@ impl Pages {
             .child(grip())
             .child(
                 div()
-                    .w(px(11.))
+                    .w(px(19.))
+                    .flex_none()
+                    .text_center()
+                    .whitespace_nowrap()
                     .text_size(px(11.))
                     .text_color(rgb(MUTED_TEXT))
                     .child(if visible {
@@ -372,7 +379,13 @@ impl Pages {
                         super::section_title(if visible { "In your notch" } else { "Hidden" })
                             .flex_1(),
                     )
-                    .child(div().w(px(Self::TRACK)).text_center().child("Page height"))
+                    .child(
+                        div()
+                            .w(px(Self::TRACK))
+                            .flex_none()
+                            .text_center()
+                            .child("Page height"),
+                    )
                     .child(div().flex_1()),
             )
             .child(

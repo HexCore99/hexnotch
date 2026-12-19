@@ -11,7 +11,7 @@ pub(super) struct Drag {
 
 impl Drag {
     fn at<S: SliderPage>(&self, x: Pixels) -> u32 {
-        let (_, min, max) = S::ROWS[self.row];
+        let (min, max) = S::range(self.row);
         let raw = min
             + ((max - min) as f32
                 * (f32::from(x - self.left) / f32::from(self.width).max(1.)).clamp(0., 1.))
@@ -30,6 +30,10 @@ pub(super) trait SliderPage: Sized + 'static {
     const UNIT: &'static str = "px";
     fn drag(&mut self) -> &mut Option<Drag>;
     fn commit(&mut self, row: usize, value: u32, cx: &mut Context<Self>);
+    fn range(row: usize) -> (u32, u32) {
+        let (_, min, max) = Self::ROWS[row];
+        (min, max)
+    }
     fn clamp_value(_row: usize, value: u32) -> u32 {
         value
     }
@@ -99,7 +103,7 @@ pub(super) trait SliderPage: Sized + 'static {
     }
 
     fn slider_track(row: usize, value: u32, enabled: bool, accent: u32, cx: &Context<Self>) -> Div {
-        let (_, min, max) = Self::ROWS[row];
+        let (min, max) = Self::range(row);
         let fraction = (value.clamp(min, max) - min) as f32 / (max - min) as f32;
         let start = Rc::new(Cell::new((px(0.), px(Self::TRACK))));
         let left = start.clone();
@@ -171,24 +175,25 @@ mod tests {
     use super::{Drag, SliderPage};
     use gpui::px;
     #[test]
-    fn page_height_tracks_share_a_pixel_scale_but_keep_safe_minimums() {
+    fn page_height_tracks_use_the_full_width_and_keep_safe_minimums() {
         use crate::{appearance::NotchPage, ui::settings::pages::Pages};
-        let x = Pages::TRACK * (264. - 211.) / (420. - 211.);
         for (row, page) in NotchPage::DEFAULT_ORDER.into_iter().enumerate() {
+            let min = page.minimum_height();
+            let (_, _, max) = Pages::ROWS[row];
             let drag = Drag {
                 row,
                 left: px(0.),
                 width: px(Pages::TRACK),
-                value: 264,
+                value: min,
             };
+            assert_eq!(Pages::range(row), (min, max));
+            assert_eq!(drag.at::<Pages>(px(0.)), min, "{page:?}");
             assert_eq!(
-                drag.at::<Pages>(px(x)),
-                264.max(page.minimum_height()),
-                "{page:?}"
+                drag.at::<Pages>(px(Pages::TRACK / 2.)),
+                min + (max - min).div_ceil(2)
             );
-            assert_eq!(drag.at::<Pages>(px(-20.)), page.minimum_height());
-            assert_eq!(drag.at::<Pages>(px(Pages::TRACK + 20.)), 420);
-            assert_eq!(Pages::ROWS[row], ("Height", 211, 420));
+            assert_eq!(drag.at::<Pages>(px(-20.)), min);
+            assert_eq!(drag.at::<Pages>(px(Pages::TRACK + 20.)), max);
         }
     }
 }

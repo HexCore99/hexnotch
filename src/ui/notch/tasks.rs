@@ -426,6 +426,68 @@ fn icon(p: Palette, path: &'static str) -> Svg {
         .flex_none()
 }
 
+// Keep a card's full layout in the scroll range, but omit both painting and
+// hitboxes when the viewport cuts through it. This also works for wrapped
+// titles and cards with optional due dates, whose heights vary.
+struct WholeTaskCard {
+    child: AnyElement,
+}
+
+impl Element for WholeTaskCard {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let viewport = window.content_mask().bounds;
+        let fully_visible = bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom();
+        if fully_visible {
+            self.child.prepaint(window, cx);
+        }
+        fully_visible
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        fully_visible: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *fully_visible {
+            self.child.paint(window, cx);
+        }
+    }
+}
+
 impl Notch {
     pub(super) fn tasks_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let t = &self.tasks;
@@ -439,9 +501,6 @@ impl Notch {
                 .count()
         };
         let open = count(Filter::Open);
-        if let Some(month) = t.month {
-            return self.task_dates(month, today, width - 2. * PAGE_ARROW_WIDTH, height, cx);
-        }
         if let Some(ids) = &t.clear_preview {
             return self.task_clear_preview(ids, today, width - 2. * PAGE_ARROW_WIDTH, height, cx);
         }
@@ -540,6 +599,8 @@ impl Notch {
                             .id(("lane", index))
                             .flex_1()
                             .min_w_0()
+                            .min_h_0()
+                            .h_full()
                             .flex()
                             .flex_col()
                             .rounded_md()
@@ -551,6 +612,7 @@ impl Notch {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_none()
                                     .items_center()
                                     .gap(px(5.))
                                     .pb(px(5.))
@@ -571,7 +633,9 @@ impl Notch {
                                     .min_h_0()
                                     .overflow_y_scroll()
                                     .when(total == 0, |d| d.child(empty("Drop here", p)))
-                                    .children(cards.map(|i| self.task_card(i, today, cx))),
+                                    .children(cards.map(|i| WholeTaskCard {
+                                        child: self.task_card(i, today, cx).into_any_element(),
+                                    })),
                             )
                     }),
             )
@@ -597,13 +661,7 @@ impl Notch {
                         button(label, p, active)
                             .px(px(9.))
                             .rounded(px(10.))
-                            .h(px(if compact && t.composing {
-                                21.
-                            } else if t.composing {
-                                36.
-                            } else {
-                                41.
-                            }))
+                            .h(px(if compact { 36. } else { 41. }))
                             .border_1()
                             .border_color(if active {
                                 rgba(p.accent() << 8 | 0x66)
@@ -654,6 +712,7 @@ impl Notch {
             )
         };
         div()
+            .relative()
             .w(px(width - 2. * PAGE_ARROW_WIDTH))
             .h(px(height))
             .flex_none()
@@ -684,10 +743,9 @@ impl Notch {
             )
             .child(toolbar.flex_none())
             .child(content.flex_1().min_h_0().overflow_hidden())
-            .child(if t.composing {
-                self.task_editor(today, cx)
-            } else {
-                self.task_actions(count(Filter::Done), cx)
+            .child(self.task_actions(count(Filter::Done), cx))
+            .when(t.composing, |d| {
+                d.child(self.task_popup(today, width - 2. * PAGE_ARROW_WIDTH, height, cx))
             })
     }
 
@@ -700,15 +758,12 @@ impl Notch {
             .items_center()
             .gap(px(7.))
             .child(
-                button("new-task", p, false)
-                    .flex_1()
-                    .h(px(32.))
+                button("new-task", p, true)
+                    .h(px(27.))
                     .border_1()
-                    .border_dashed()
-                    .border_color(rgb(p.border))
-                    .bg(rgba(0))
-                    .rounded(px(9.))
-                    .text_size(px(14.))
+                    .border_color(rgb(p.accent()))
+                    .rounded(px(7.))
+                    .text_size(px(12.))
                     .child("+  New task")
                     .on_press(cx.listener(|n, _, window, cx| {
                         n.tasks.close();
@@ -719,6 +774,7 @@ impl Notch {
                         cx.notify();
                     })),
             )
+            .child(div().flex_1())
             .child(
                 button("clear-done", p, false)
                     .h(px(27.))
@@ -944,9 +1000,6 @@ impl Notch {
     ) -> Div {
         let p = self.palette;
         let t = &self.tasks;
-        if let Some(month) = t.month {
-            return self.task_dates(month, today, body.width, body.height, cx);
-        }
         let date = calendar.selected(today);
         let editing = t.composing && calendar.editing;
         let range = calendar.visible_range(today);
@@ -954,11 +1007,8 @@ impl Notch {
         let mut entries = Vec::new();
         for item in &t.data.items {
             if let Some(due) = item.due {
-                if !editing && range.contains(&due) {
-                    let dots = markers.entry(due).or_default();
-                    if dots.len() < 3 {
-                        dots.push(item.priority.color(p));
-                    }
+                if range.contains(&due) {
+                    markers.entry(due).or_default().push(item.priority.color(p));
                 }
                 if due == date {
                     entries.push(item);
@@ -982,6 +1032,7 @@ impl Notch {
             })
             .children(entries.into_iter().map(|item| self.agenda_row(item, cx)));
         div()
+            .relative()
             .flex_none()
             .w(px(body.width))
             .h(px(body.height))
@@ -1009,7 +1060,7 @@ impl Notch {
                         d.child(div().text_color(rgb(p.warning())).child(error))
                     }),
             )
-            .when(!editing, |d| d.child(calendar.grid(today, &markers, p, cx)))
+            .child(calendar.grid(today, &markers, p, cx))
             .child(
                 div()
                     .flex_none()
@@ -1023,16 +1074,12 @@ impl Notch {
                     .child(date.format("%a, %b %-d").to_string().to_uppercase()),
             )
             .child(list)
-            .when(editing, |d| d.child(self.task_editor(today, cx)))
-            .when(!editing, |d| {
-                d.child(
-                    button("calendar-new", p, false)
-                        .h(px(30.))
-                        .w_full()
+            .child(
+                div().flex().justify_start().child(
+                    button("calendar-new", p, true)
+                        .h(px(27.))
                         .border_1()
-                        .border_dashed()
-                        .border_color(rgb(p.border))
-                        .bg(rgba(0))
+                        .border_color(rgb(p.accent()))
                         .rounded(px(9.))
                         .child(if t.composing {
                             "Resume draft"
@@ -1051,7 +1098,10 @@ impl Notch {
                             n.tasks.title.update(cx, |t, cx| t.focus_field(window, cx));
                             cx.notify();
                         })),
-                )
+                ),
+            )
+            .when(editing, |d| {
+                d.child(self.task_popup(today, body.width, body.height, cx))
             })
     }
 
@@ -1174,6 +1224,81 @@ impl Notch {
         }
     }
 
+    fn task_popup(&self, today: NaiveDate, width: f32, height: f32, cx: &Context<Self>) -> Div {
+        let p = self.palette;
+        let picker = self.tasks.month;
+        let popup_width = if picker.is_some() {
+            width.min(440.)
+        } else {
+            width.min(390.)
+        };
+        let popup_height = (height - 12.).max(0.);
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x00000055))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(popup_width))
+                    .max_h(px(popup_height))
+                    .overflow_hidden()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.color()))
+                    .p(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(if picker.is_some() {
+                                        "Choose due date"
+                                    } else if self.tasks.editing.is_some() {
+                                        "Edit task"
+                                    } else {
+                                        "New task"
+                                    }),
+                            )
+                            .child(
+                                button("close-task-popup", p, false)
+                                    .size(px(25.))
+                                    .px_0()
+                                    .child(icon(p, "x.svg"))
+                                    .on_press(cx.listener(|n, _, _, cx| {
+                                        if n.tasks.month.is_some() {
+                                            n.tasks.month = None;
+                                            cx.notify();
+                                        } else {
+                                            n.tasks.reset(cx);
+                                        }
+                                    })),
+                            ),
+                    )
+                    .when_some(picker, |d, month| {
+                        d.child(self.task_dates(
+                            month,
+                            today,
+                            popup_width - 26.,
+                            (popup_height - 62.).max(0.),
+                            cx,
+                        ))
+                    })
+                    .when(picker.is_none(), |d| d.child(self.task_editor(today, cx))),
+            )
+    }
+
     fn task_editor(&self, today: NaiveDate, cx: &Context<Self>) -> Div {
         let t = &self.tasks;
         let p = self.palette;
@@ -1197,7 +1322,19 @@ impl Notch {
                 }
                 cx.stop_propagation();
             }))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.muted()))
+                    .child("TITLE"),
+            )
             .child(t.title.clone())
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.muted()))
+                    .child("DESCRIPTION"),
+            )
             .child(t.description.clone())
             .child(
                 div()
@@ -1237,6 +1374,7 @@ impl Notch {
                                 }))
                         }),
                     )
+                    .child(div().flex_1())
                     .child(
                         div()
                             .mx(px(5.))
@@ -1260,30 +1398,31 @@ impl Notch {
                                 n.tasks.month = Some(n.tasks.due.unwrap_or(today));
                                 cx.notify();
                             })),
-                    )
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(7.))
+                    .pt(px(5.))
                     .child(
                         button("reset-task", p, false)
-                            .mx(px(4.))
-                            .bg(rgba(0))
-                            .child(icon(p, "x.svg"))
+                            .child("Cancel")
                             .on_press(cx.listener(|n, _, _, cx| n.tasks.reset(cx))),
                     )
                     .child(
                         button("submit-task", p, true)
-                            .size(px(29.))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .child(
-                                icon(
-                                    p,
-                                    if t.editing.is_some() {
-                                        "task-done.svg"
-                                    } else {
-                                        "arrow-right.svg"
-                                    },
-                                )
-                                .text_color(rgb(p.accent())),
-                            )
+                            .h(px(29.))
+                            .px(px(12.))
+                            .bg(rgb(p.accent()))
+                            .text_color(rgb(p.on_accent()))
+                            .child(if t.editing.is_some() {
+                                "Save changes"
+                            } else {
+                                "Add task"
+                            })
                             .on_press(cx.listener(|n, _, _, cx| n.submit_task(cx))),
                     ),
             )
@@ -1403,7 +1542,13 @@ impl Notch {
         let offset = first.weekday().num_days_from_sunday();
         let selected = self.tasks.due;
         let compact = height < 310.;
-        let cell = if compact { 26. } else { 30. };
+        let cell = if height < 240. {
+            21.
+        } else if compact {
+            26.
+        } else {
+            30.
+        };
         let grid_width = 7. * (cell + 4.);
         let arrow = |next: bool| {
             let (id, path) = if next {
@@ -1546,7 +1691,7 @@ impl Notch {
                     .into_iter()
                     .map(|(label, date)| {
                         button(label, p, selected == date)
-                            .h(px(29.))
+                            .h(px(if height < 240. { 23. } else { 29. }))
                             .justify_between()
                             .child(label)
                             .when(selected == date, |d| d.child(icon(p, "task-done.svg")))
