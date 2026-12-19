@@ -106,5 +106,11 @@ jobs:
           else
             notes="$RUNNER_TEMP/hexnotch-release.md"
             echo 'Download **HexNotch-Setup-x64.exe** to install. The versioned executable runs as a portable app.' > "$notes"
+            printf '\n' >> "$notes"
+            awk -v heading="## $tag" '
+              $0 == heading { found = 1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md >> "$notes"
           fi
           gh release create "$tag" dist/HexNotch-Setup-x64.exe "dist/hexnotch-$tag-windows-x64.exe" --verify-tag --title "HexNotch $tag" --generate-notes --notes-file "$notes"
