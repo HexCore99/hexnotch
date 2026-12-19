@@ -2,6 +2,28 @@
 
 User-visible changes to HexNotch and its earlier releases as WiNotch.
 
+## v1.5.0
+
+### Tasks and Kanban
+
+- Added a dedicated Tasks page with list and drag-and-drop Kanban views for To Do, Doing, and Done.
+- Added All, Open, Done, and Late filters, task counts, four priority levels, optional due dates, pinning, and manual ordering.
+- Added task creation, editing, deletion, and completion with a collapsible editor. Long descriptions wrap and scroll while editing.
+- Added a compact animated date picker with quick options for Today, Tomorrow, In a week, and No date.
+- Added bulk completion and a Clear done confirmation that highlights the exact tasks scheduled for deletion.
+
+### Calendar
+
+- Redesigned the expanded Calendar with animated month and week views, priority-colored date indicators, and a scrollable daily agenda.
+- Connected Calendar and Tasks through shared local storage. Creating, editing, completing, or deleting a dated task in either view updates both.
+- Added a Today shortcut and separate month and week browsing, while keeping the selected day's agenda visible until another date is selected.
+- Added one-time migration of existing Calendar tasks into the shared task list, preserving the original Calendar data file as a backup.
+
+### Appearance
+
+- Applied the active HexNotch theme to the new task list, board, calendar, and date picker.
+- Added Tasks to the configurable page order and visibility settings, with a taller default panel for the new layouts.
+
 ## v1.4.0
 
 - Added a Quick Controls panel for common Windows controls.
