@@ -181,7 +181,11 @@ mod tests {
                 width: px(Pages::TRACK),
                 value: 264,
             };
-            assert_eq!(drag.at::<Pages>(px(x)), 264, "{page:?}");
+            assert_eq!(
+                drag.at::<Pages>(px(x)),
+                264.max(page.minimum_height()),
+                "{page:?}"
+            );
             assert_eq!(drag.at::<Pages>(px(-20.)), page.minimum_height());
             assert_eq!(drag.at::<Pages>(px(Pages::TRACK + 20.)), 420);
             assert_eq!(Pages::ROWS[row], ("Height", 211, 420));
