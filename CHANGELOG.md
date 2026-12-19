@@ -2,6 +2,24 @@
 
 User-visible changes to HexNotch and its earlier releases as WiNotch.
 
+## v1.5.1
+
+### Added
+
+- Added the Cream theme in Appearance settings, with a warm off-white background, beige cards, and golden-brown accents.
+
+### Improved
+
+- Moved task creation and editing into a centered popup shared by Tasks and Calendar, with fields for the title, description, priority, and due date.
+- Made the New task button compact and kept it outside the scrolling task area.
+- Improved page-height sliders so the entire track is usable for each page's supported range. Tasks remains adjustable from 340 to 420 pixels.
+
+### Fixed
+
+- Prevented partially visible Kanban cards from appearing at the edges of scrolling columns.
+- Fixed double-digit page numbering and aligned page-height controls in Settings.
+- Aligned the priority-colored task indicators beneath dates in month and week views. Both views now show up to five task dots and a count for additional tasks.
+
 ## v1.5.0
 
 ### Tasks and Kanban
