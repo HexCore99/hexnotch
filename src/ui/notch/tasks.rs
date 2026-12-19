@@ -1,4 +1,5 @@
 use super::{Notch, PAGE_ARROW_WIDTH};
+use crate::ui::calendar::{Calendar, Markers};
 use crate::ui::{button::PressFeedback, palette::Palette, settings::text_input::TextInput};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use gpui::{prelude::*, *};
@@ -87,6 +88,8 @@ impl Item {
 struct Tasks {
     board: bool,
     items: Vec<Item>,
+    #[serde(default)]
+    calendar_imported: bool,
 }
 
 impl Tasks {
@@ -96,12 +99,50 @@ impl Tasks {
             .retain(|item| item.stage != Stage::Done || !ids.contains(&item.id));
     }
 
+    fn read(dir: &Path) -> io::Result<Self> {
+        Ok(match fs::read(dir.join("tasks.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e),
+        })
+    }
+
     fn load(dir: &Path) -> io::Result<Self> {
-        match fs::read(dir.join("tasks.json")) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e),
+        let mut data = Self::read(dir)?;
+        // Keep the old file as a backup. Persist the marker with the imported
+        // items so deleting a task can never bring it back on the next load.
+        if !data.calendar_imported {
+            #[derive(Deserialize)]
+            struct LegacyItem {
+                text: String,
+                done: bool,
+            }
+            let bytes = match fs::read(dir.join("calendar-tasks.json")) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(data),
+                Err(e) => return Err(e),
+            };
+            let old: std::collections::BTreeMap<NaiveDate, Vec<LegacyItem>> =
+                serde_json::from_slice(&bytes)?;
+            let mut id = data.items.iter().map(|i| i.id).max().unwrap_or_default();
+            for (date, entries) in old {
+                for entry in entries {
+                    id = id
+                        .checked_add(1)
+                        .ok_or_else(|| io::Error::other("Task ID overflow"))?;
+                    data.items.push(Item {
+                        id,
+                        title: entry.text,
+                        due: Some(date),
+                        stage: if entry.done { Stage::Done } else { Stage::Todo },
+                        ..Default::default()
+                    });
+                }
+            }
+            data.calendar_imported = true;
+            data.save(dir)?;
         }
+        Ok(data)
     }
 
     fn save(&self, dir: &Path) -> io::Result<()> {
@@ -150,6 +191,7 @@ pub(super) struct TaskPanel {
     month_direction: i8,
     confirm_all: bool,
     scroll: ScrollHandle,
+    agenda_scroll: ScrollHandle,
 }
 
 impl TaskPanel {
@@ -160,7 +202,15 @@ impl TaskPanel {
     }
 
     pub(super) fn new(cx: &mut Context<Notch>) -> Self {
-        let data = crate::appearance::settings_directory().and_then(|dir| Tasks::load(&dir).ok());
+        let dir = crate::appearance::settings_directory();
+        let loaded = dir.as_ref().and_then(|dir| Tasks::load(dir).ok());
+        let (data, error) = match loaded {
+            Some(data) => (data, None),
+            None => match dir.and_then(|dir| Tasks::read(&dir).ok()) {
+                Some(data) => (data, Some("Couldn’t import calendar tasks")),
+                None => (Tasks::default(), Some("Can’t load tasks")),
+            },
+        };
         let owner = cx.weak_entity();
         Self {
             title: cx.new(|cx| {
@@ -173,8 +223,8 @@ impl TaskPanel {
                     .wrapped()
                     .in_notch(owner)
             }),
-            error: data.is_none().then_some("Can’t load tasks"),
-            data: data.unwrap_or_default(),
+            error,
+            data,
             filter: Filter::All,
             editing: None,
             draft: None,
@@ -187,7 +237,13 @@ impl TaskPanel {
             month_direction: 0,
             confirm_all: false,
             scroll: ScrollHandle::new(),
+            agenda_scroll: ScrollHandle::new(),
         }
+    }
+
+    pub(super) fn open_calendar(&mut self) {
+        self.close();
+        self.agenda_scroll.set_offset(point(px(0.), px(0.)));
     }
 
     pub(super) fn close(&mut self) {
@@ -201,7 +257,7 @@ impl TaskPanel {
         let result = (|| -> io::Result<Tasks> {
             let dir = crate::appearance::settings_directory()
                 .ok_or_else(|| io::Error::other("Missing settings directory"))?;
-            let mut data = Tasks::load(&dir)?;
+            let mut data = Tasks::read(&dir)?;
             edit(&mut data);
             data.save(&dir)?;
             Ok(data)
@@ -263,10 +319,10 @@ impl TaskPanel {
         cx.notify();
     }
 
-    fn submit(&mut self, cx: &mut Context<Notch>) {
+    fn submit(&mut self, cx: &mut Context<Notch>) -> bool {
         let title = self.title.read(cx).value().trim().to_owned();
         if title.is_empty() {
-            return;
+            return false;
         }
         let description = self.description.read(cx).value().trim().to_owned();
         let (due, priority, editing) = (self.due, self.priority, self.editing);
@@ -304,6 +360,9 @@ impl TaskPanel {
                 self.scroll.set_offset(point(px(0.), px(0.)));
             }
             self.reset(cx);
+            true
+        } else {
+            false
         }
     }
 }
@@ -862,6 +921,259 @@ impl Notch {
             })
     }
 
+    pub(in crate::ui) fn select_calendar_date(
+        &mut self,
+        date: NaiveDate,
+        today: NaiveDate,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(calendar) = &mut self.calendar {
+            calendar.select(date, today);
+            self.tasks.hovered = None;
+            self.tasks.agenda_scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn calendar_panel(
+        &self,
+        calendar: Calendar,
+        today: NaiveDate,
+        body: Size<f32>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let t = &self.tasks;
+        if let Some(month) = t.month {
+            return self.task_dates(month, today, body.width, body.height, cx);
+        }
+        let date = calendar.selected(today);
+        let editing = t.composing && calendar.editing;
+        let range = calendar.visible_range(today);
+        let mut markers = Markers::new();
+        let mut entries = Vec::new();
+        for item in &t.data.items {
+            if let Some(due) = item.due {
+                if !editing && range.contains(&due) {
+                    let dots = markers.entry(due).or_default();
+                    if dots.len() < 3 {
+                        dots.push(item.priority.color(p));
+                    }
+                }
+                if due == date {
+                    entries.push(item);
+                }
+            }
+        }
+        // Keep the order stable under the pointer when a checkbox changes.
+        let list = div()
+            .id("calendar-agenda")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&t.agenda_scroll)
+            .when(entries.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted()))
+                        .child("No tasks for this day"),
+                )
+            })
+            .children(entries.into_iter().map(|item| self.agenda_row(item, cx)));
+        div()
+            .flex_none()
+            .w(px(body.width))
+            .h(px(body.height))
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .pb(px(3.))
+            .overflow_hidden()
+            .text_size(px(13.))
+            .text_color(rgb(p.ink()))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(24.))
+                    .border_b_1()
+                    .border_color(rgba(p.overlay(0x16)))
+                    .text_color(rgb(p.muted()))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(icon(p, "calendar.svg").size(px(15.)))
+                    .child("Calendar")
+                    .when_some(t.error, |d, error| {
+                        d.child(div().text_color(rgb(p.warning())).child(error))
+                    }),
+            )
+            .when(!editing, |d| d.child(calendar.grid(today, &markers, p, cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(4.))
+                    .border_t_1()
+                    .border_color(rgba(p.accent() << 8 | 0x52))
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted()))
+                    .child(date.format("%a, %b %-d").to_string().to_uppercase()),
+            )
+            .child(list)
+            .when(editing, |d| d.child(self.task_editor(today, cx)))
+            .when(!editing, |d| {
+                d.child(
+                    button("calendar-new", p, false)
+                        .h(px(30.))
+                        .w_full()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(rgb(p.border))
+                        .bg(rgba(0))
+                        .rounded(px(9.))
+                        .child(if t.composing {
+                            "Resume draft"
+                        } else {
+                            "+  New task"
+                        })
+                        .on_press(cx.listener(move |n, _, window, cx| {
+                            n.tasks.close();
+                            if let Some(cal) = &mut n.calendar {
+                                cal.editing = true;
+                            }
+                            if !n.tasks.composing {
+                                n.tasks.composing = true;
+                                n.tasks.due = Some(date);
+                            }
+                            n.tasks.title.update(cx, |t, cx| t.focus_field(window, cx));
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
+    fn agenda_row(&self, item: &Item, cx: &Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let id = item.id;
+        let done = item.stage == Stage::Done;
+        let hovered = self.tasks.hovered == Some(id);
+        div()
+            .id(("agenda-row", id))
+            .rounded(px(7.))
+            .px(px(7.))
+            .mb(px(3.))
+            .bg(if hovered {
+                rgb(p.hover)
+            } else {
+                task_surface(p)
+            })
+            .on_hover(cx.listener(move |n, over: &bool, _, cx| {
+                if *over {
+                    n.tasks.hovered = Some(id);
+                } else if n.tasks.hovered == Some(id) {
+                    n.tasks.hovered = None;
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(29.))
+                    .child(
+                        button(("agenda-check", id), p, done)
+                            .size(px(16.))
+                            .px_0()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .when(done, |d| {
+                                d.bg(rgb(p.accent()))
+                                    .child(icon(p, "task-done.svg").text_color(rgb(p.on_accent())))
+                            })
+                            .on_press(cx.listener(move |n, _, _, cx| {
+                                n.tasks.change(cx, |data| {
+                                    data.update(id, |i| {
+                                        i.stage = if done { Stage::Todo } else { Stage::Done }
+                                    })
+                                });
+                            })),
+                    )
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(rgb(item.priority.color(p))),
+                    )
+                    .child(
+                        div()
+                            .id(("agenda-title", id))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .cursor_pointer()
+                            .when(done, |d| {
+                                d.line_through().text_color(rgb(p.muted())).opacity(0.7)
+                            })
+                            .child(item.title.clone())
+                            .on_click(cx.listener(move |n, _, window, cx| {
+                                if let Some(cal) = &mut n.calendar {
+                                    cal.editing = true;
+                                }
+                                n.tasks.edit(id, window, cx)
+                            })),
+                    )
+                    .when(hovered, |d| {
+                        d.child(
+                            button(("agenda-delete", id), p, false)
+                                .px(px(4.))
+                                .child(icon(p, "trash.svg").text_color(rgb(p.muted())))
+                                .on_press(cx.listener(move |n, _, _, cx| {
+                                    if n.tasks.change(cx, |data| data.items.retain(|i| i.id != id))
+                                        && n.tasks.editing == Some(id)
+                                    {
+                                        n.tasks.reset(cx);
+                                    }
+                                })),
+                        )
+                    }),
+            )
+            .when(hovered && !item.description.is_empty(), |d| {
+                d.child(
+                    div()
+                        .pl(px(27.))
+                        .pb(px(5.))
+                        .w_full()
+                        .overflow_hidden()
+                        .whitespace_normal()
+                        .line_height(px(15.))
+                        .line_clamp(3)
+                        .text_ellipsis()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted()))
+                        .child(item.description.clone()),
+                )
+            })
+    }
+
+    fn submit_task(&mut self, cx: &mut Context<Self>) {
+        let due = self.tasks.due;
+        if self.tasks.submit(cx)
+            && let Some(calendar) = &mut self.calendar
+        {
+            calendar.editing = false;
+            if let Some(date) = due {
+                calendar.select(date, Local::now().date_naive());
+            }
+            self.tasks.agenda_scroll.set_offset(point(px(0.), px(0.)));
+        }
+    }
+
     fn task_editor(&self, today: NaiveDate, cx: &Context<Self>) -> Div {
         let t = &self.tasks;
         let p = self.palette;
@@ -872,7 +1184,7 @@ impl Notch {
             .flex_none()
             .on_key_down(cx.listener(|n, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "enter" => n.tasks.submit(cx),
+                    "enter" => n.submit_task(cx),
                     "tab" => {
                         let next = if event.keystroke.modifiers.shift {
                             &n.tasks.title
@@ -972,7 +1284,7 @@ impl Notch {
                                 )
                                 .text_color(rgb(p.accent())),
                             )
-                            .on_press(cx.listener(|n, _, _, cx| n.tasks.submit(cx))),
+                            .on_press(cx.listener(|n, _, _, cx| n.submit_task(cx))),
                     ),
             )
     }
@@ -1324,6 +1636,46 @@ mod tests {
     use super::{Filter, Item, NaiveDate, Priority, Stage, Tasks, fs, io};
 
     #[test]
+    fn invalid_legacy_calendar_does_not_overwrite_existing_tasks() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let existing = r#"{"board":true,"items":[]}"#;
+        fs::write(dir.join("tasks.json"), existing)?;
+        fs::write(dir.join("calendar-tasks.json"), "not JSON")?;
+        assert!(Tasks::load(dir).is_err());
+        assert!(Tasks::read(dir)?.board);
+        assert_eq!(fs::read_to_string(dir.join("tasks.json"))?, existing);
+        Ok(())
+    }
+
+    #[test]
+    fn calendar_import_merges_once_and_preserves_existing_tasks() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let legacy =
+            r#"{"2026-10-07":[{"text":"Legacy","done":true},{"text":"Second","done":false}]}"#;
+        fs::write(dir.join("calendar-tasks.json"), legacy)?;
+        fs::write(
+            dir.join("tasks.json"),
+            r#"{"board":true,"items":[{"id":9,"title":"Keep","priority":"High","description":"notes","stage":"Doing","pinned":true,"due":null}]}"#,
+        )?;
+        let mut data = Tasks::load(dir)?;
+        assert!(data.board);
+        assert_eq!(data.items.len(), 3);
+        assert_eq!(data.items[0].stage, Stage::Doing);
+        assert_eq!(data.items[0].due, None);
+        assert_eq!(data.items[1].id, 10);
+        assert_eq!(data.items[1].stage, Stage::Done);
+        assert_eq!(data.items[2].stage, Stage::Todo);
+        assert_eq!(data.items[2].due, NaiveDate::from_ymd_opt(2026, 10, 7));
+        data.clear_done(&[10]);
+        data.save(dir)?;
+        assert_eq!(Tasks::load(dir)?.items.len(), 2);
+        assert_eq!(fs::read_to_string(dir.join("calendar-tasks.json"))?, legacy);
+        Ok(())
+    }
+
+    #[test]
     fn clear_only_removes_previewed_tasks_that_are_still_done() {
         let mut data = Tasks::default();
         for (id, stage) in [Stage::Done, Stage::Doing, Stage::Done]
@@ -1358,10 +1710,10 @@ mod tests {
     }
 
     #[test]
-    fn ordering_and_board_changes_persist_separately_from_calendar() -> io::Result<()> {
+    fn ordering_and_board_changes_persist_without_modifying_the_legacy_file() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let calendar = dir.path().join("calendar-tasks.json");
-        fs::write(&calendar, "unchanged")?;
+        fs::write(&calendar, "{}")?;
         let mut data = Tasks::load(dir.path())?;
         assert!(data.items.is_empty());
         data.board = true;
@@ -1395,7 +1747,7 @@ mod tests {
         assert_eq!(item.title, "Call Ana");
         assert_eq!(item.description, "Check pricing");
         assert_eq!(item.due, NaiveDate::from_ymd_opt(2026, 10, 7));
-        assert_eq!(fs::read_to_string(calendar)?, "unchanged");
+        assert_eq!(fs::read_to_string(calendar)?, "{}");
         Ok(())
     }
 }

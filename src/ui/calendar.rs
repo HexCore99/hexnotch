@@ -1,511 +1,340 @@
-use crate::ui::button::PressFeedback;
+use super::{button::PressFeedback, notch::Notch, palette::Palette};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use gpui::{prelude::*, *};
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{collections::BTreeMap, time::Duration};
 
-use super::{notch::Notch, settings::text_input::TextInput};
-
-const COLUMN_GAP: f32 = 12.;
-const PADDING: f32 = 4.;
-
-struct CalendarLayout {
-    agenda: f32,
-    title: f32,
-    weekdays: f32,
-    footer: f32,
-    row: f32,
-    day: f32,
-}
-
-impl CalendarLayout {
-    fn new(body: Size<f32>) -> Self {
-        let available = (body.width - 2. * COLUMN_GAP - 1.).max(0.);
-        let agenda = (available * 0.44).round();
-        let height = (body.height - 2. * PADDING).max(0.);
-        let scale = (height / 212.).min(1.);
-        let title = (28. * scale).round();
-        let weekdays = (20. * scale).round();
-        let footer = (18. * scale).round();
-        let row = ((height - title - weekdays - footer) / 6.).max(0.);
-        let day = row.min((available - agenda) / 7.).min(32.).floor();
-        Self {
-            agenda,
-            title,
-            weekdays,
-            footer,
-            row,
-            day,
-        }
-    }
-}
-const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Item {
-    text: String,
-    done: bool,
-}
-
-type Tasks = BTreeMap<NaiveDate, Vec<Item>>;
-
-fn load(directory: &Path) -> io::Result<Tasks> {
-    match fs::read(directory.join("calendar-tasks.json")) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Tasks::new()),
-        Err(e) => Err(e),
-    }
-}
-
-fn save(directory: &Path, tasks: &Tasks) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
-    let temp = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(temp.as_file(), tasks)?;
-    temp.persist(directory.join("calendar-tasks.json"))?;
-    Ok(())
-}
-
-pub(super) struct Agenda {
-    pub(super) input: Entity<TextInput>,
-    tasks: Tasks,
-    error: Option<&'static str>,
-    scroll: ScrollHandle,
-}
-
-impl Agenda {
-    pub(super) fn new(cx: &mut Context<Notch>) -> Self {
-        let owner = cx.weak_entity();
-        let tasks = crate::appearance::settings_directory().and_then(|dir| load(&dir).ok());
-        Self {
-            input: cx.new(|cx| TextInput::new("calendar-entry", "Add a task", cx).in_notch(owner)),
-            error: tasks.is_none().then_some("Can’t load tasks"),
-            tasks: tasks.unwrap_or_default(),
-            scroll: ScrollHandle::new(),
-        }
-    }
-
-    pub(super) fn reset(&self, cx: &mut Context<Notch>) {
-        self.input.update(cx, |input, cx| input.clear(cx));
-        self.scroll.set_offset(point(px(0.), px(0.)));
-    }
-
-    fn change(
-        &mut self,
-        date: NaiveDate,
-        change: impl FnOnce(&mut Vec<Item>),
-        cx: &mut Context<Notch>,
-    ) -> bool {
-        let result = (|| -> io::Result<Tasks> {
-            let dir = crate::appearance::settings_directory()
-                .ok_or_else(|| io::Error::other("Missing settings folder"))?;
-            let mut tasks = load(&dir)?;
-            let list = tasks.entry(date).or_default();
-            change(list);
-            if list.is_empty() {
-                tasks.remove(&date);
-            }
-            save(&dir, &tasks)?;
-            Ok(tasks)
-        })();
-        cx.notify();
-        match result {
-            Ok(tasks) => {
-                self.tasks = tasks;
-                self.error = None;
-                true
-            }
-            Err(_) => {
-                self.error = Some("Couldn’t save tasks");
-                false
-            }
-        }
-    }
-
-    fn add(&mut self, date: NaiveDate, cx: &mut Context<Notch>) {
-        let text = self.input.read(cx).value().trim().to_owned();
-        if !text.is_empty()
-            && self.change(date, |list| list.insert(0, Item { text, done: false }), cx)
-        {
-            self.reset(cx);
-        }
-    }
-
-    fn panel(
-        &self,
-        date: NaiveDate,
-        today: NaiveDate,
-        theme: super::palette::Palette,
-        width: f32,
-        cx: &Context<Notch>,
-    ) -> Div {
-        let muted = theme.muted();
-        let items = self.tasks.get(&date).map_or(&[][..], Vec::as_slice);
-        let count = items.iter().filter(|t| !t.done).count();
-        let status = self.error.map(str::to_owned).unwrap_or_else(|| {
-            if items.is_empty() {
-                date.format("%B %Y").to_string()
-            } else {
-                format!("{} of {} done", items.len() - count, items.len())
-            }
-        });
-        let header = div()
-            .flex()
-            .gap(px(8.))
-            .items_center()
-            .child(
-                div()
-                    .text_size(px(32.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(date.day().to_string()),
-            )
-            .child(
-                div()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(rgb(theme.accent()))
-                            .child(date.format("%A").to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(rgb(if self.error.is_some() {
-                                theme.warning()
-                            } else {
-                                muted
-                            }))
-                            .child(status),
-                    ),
-            );
-        let list = div()
-            .id("calendar-tasks")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .when(items.is_empty(), |d| {
-                d.flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(muted))
-                    .text_size(px(12.))
-                    .child(if date == today {
-                        "No tasks today"
-                    } else {
-                        "No tasks on this day"
-                    })
-            })
-            .children(items.iter().enumerate().map(|(index, item)| {
-                div()
-                    .id(("task", index))
-                    .flex()
-                    .py(px(5.))
-                    .gap(px(4.))
-                    .items_center()
-                    .child(
-                        div()
-                            .id("toggle")
-                            .size(px(16.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(rgb(if item.done { theme.accent() } else { 0x777783 }))
-                            .cursor_pointer()
-                            .hover(|d| d.border_color(rgb(theme.accent())))
-                            .when(item.done, |d| {
-                                d.bg(rgb(theme.accent()))
-                                    .text_color(rgb(theme.on_accent()))
-                                    .text_size(px(12.))
-                                    .child("✓")
-                            })
-                            .on_press(cx.listener(move |n, _, _, cx| {
-                                n.agenda.change(
-                                    date,
-                                    |tasks| {
-                                        if let Some(t) = tasks.get_mut(index) {
-                                            t.done = !t.done
-                                        }
-                                    },
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .when(item.done, |d| d.text_color(rgb(muted)).line_through())
-                            .child(item.text.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("delete")
-                            .text_size(px(15.))
-                            .text_color(rgb(muted))
-                            .px(px(3.))
-                            .cursor_pointer()
-                            .hover(|d| d.text_color(rgb(theme.warning())))
-                            .child("×")
-                            .on_press(cx.listener(move |n, _, _, cx| {
-                                n.agenda.change(
-                                    date,
-                                    |tasks| {
-                                        if index < tasks.len() {
-                                            tasks.remove(index);
-                                        }
-                                    },
-                                    cx,
-                                );
-                            })),
-                    )
-            }));
-        div()
-            .w(px(width))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .child(header)
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .on_key_down(cx.listener(move |n, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "enter" {
-                            n.agenda.add(date, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(div().flex_1().min_w_0().child(self.input.clone()))
-                    .child(
-                        div()
-                            .id("add-task")
-                            .size(px(26.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(theme.selected))
-                            .text_color(rgb(theme.accent()))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(rgb(theme.hover)))
-                            .text_size(px(19.))
-                            .child("+")
-                            .on_press(cx.listener(move |n, _, _, cx| n.agenda.add(date, cx))),
-                    ),
-            )
-    }
-}
+pub(super) type Markers = BTreeMap<NaiveDate, Vec<u32>>;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Calendar {
     selected: Option<NaiveDate>,
+    // Browsing doesn't change the agenda until a day is selected.
+    browsing: Option<NaiveDate>,
+    week: bool,
+    pub(super) editing: bool,
+    direction: i8,
 }
 
 impl Calendar {
-    fn month(self, today: NaiveDate) -> NaiveDate {
-        first_of_month(self.selected.unwrap_or(today))
+    pub(super) fn selected(self, today: NaiveDate) -> NaiveDate {
+        self.selected.unwrap_or(today)
     }
 
-    pub fn show_month(&mut self, month: NaiveDate, today: NaiveDate) {
-        self.selected = (month != first_of_month(today)).then_some(month);
+    pub(super) fn select(&mut self, date: NaiveDate, today: NaiveDate) {
+        self.selected = (date != today).then_some(date);
+        self.browsing = None;
+        self.direction = 0;
     }
 
-    fn select(notch: &mut Notch, date: NaiveDate, today: NaiveDate, cx: &mut Context<Notch>) {
-        if let Some(cal) = &mut notch.calendar {
-            if cal.selected.unwrap_or(today) != date {
-                notch.agenda.reset(cx);
-            }
-            cal.selected = (date != today).then_some(date);
-            cx.notify();
+    fn visible(self, today: NaiveDate) -> NaiveDate {
+        self.browsing.unwrap_or_else(|| self.selected(today))
+    }
+
+    pub(super) fn visible_range(self, today: NaiveDate) -> std::ops::RangeInclusive<NaiveDate> {
+        if self.week {
+            let days = self.week_days(today);
+            days[0].unwrap_or(NaiveDate::MIN)..=days[6].unwrap_or(NaiveDate::MAX)
+        } else {
+            let first = first_of_month(self.visible(today));
+            first
+                ..=first
+                    .checked_add_months(Months::new(1))
+                    .and_then(|d| d.pred_opt())
+                    .unwrap_or(NaiveDate::MAX)
         }
     }
 
-    pub(super) fn panel(
+    fn adjacent(self, today: NaiveDate, next: bool) -> Option<NaiveDate> {
+        let date = self.visible(today);
+        if self.week {
+            if next {
+                date.checked_add_days(Days::new(7))
+            } else {
+                date.checked_sub_days(Days::new(7))
+            }
+        } else {
+            let (previous, following) = adjacent_months(first_of_month(date));
+            if next { following } else { previous }
+        }
+    }
+
+    fn week_days(self, today: NaiveDate) -> [Option<NaiveDate>; 7] {
+        let date = self.visible(today);
+        let weekday = date.weekday().num_days_from_sunday() as i64;
+        std::array::from_fn(|i| date.checked_add_signed(chrono::Duration::days(i as i64 - weekday)))
+    }
+
+    pub(super) fn grid(
         self,
         today: NaiveDate,
-        agenda: &Agenda,
-        theme: super::palette::Palette,
-        body: Size<f32>,
+        markers: &Markers,
+        p: Palette,
         cx: &Context<Notch>,
     ) -> Div {
-        let layout = CalendarLayout::new(body);
-        let muted = theme.muted();
-        let selected = self.selected.unwrap_or(today);
-        let month = self.month(today);
-        let (previous, next) = adjacent_months(month);
-        let days = month_grid(month);
-        let grid = div()
-            .flex_1()
+        let visible = self.visible(today);
+        let month = first_of_month(visible);
+        let arrow = |next: bool| {
+            let (id, path) = if next {
+                ("calendar-next", "arrow-right.svg")
+            } else {
+                ("calendar-prev", "arrow-left.svg")
+            };
+            control(id, p)
+                .size(px(26.))
+                .px_0()
+                .child(symbol(path, p.muted()))
+                .when_some(self.adjacent(today, next), |d, date| {
+                    d.on_press(cx.listener(move |n, _, _, cx| {
+                        if let Some(cal) = &mut n.calendar {
+                            cal.browsing = Some(date);
+                            cal.direction = if next { 1 } else { -1 };
+                            cx.notify();
+                        }
+                    }))
+                })
+        };
+        let toolbar = div()
             .flex()
-            .flex_col()
+            .items_center()
+            .gap(px(5.))
+            .flex_none()
             .child(
                 div()
-                    .h(px(layout.title))
-                    .flex_none()
+                    .flex_1()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(visible.format("%B %Y").to_string()),
+            )
+            .child(
+                control("calendar-today", p)
+                    .px(px(10.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .child("Today")
+                    .on_press(
+                        cx.listener(move |n, _, _, cx| n.select_calendar_date(today, today, cx)),
+                    ),
+            )
+            .child(
+                div()
                     .flex()
-                    .justify_between()
-                    .items_center()
-                    .text_size(px(13.))
-                    .child(month_arrow(
-                        theme,
-                        "previous-month",
-                        "‹",
-                        previous,
-                        today,
-                        layout.title,
-                        cx,
-                    ))
-                    .child(month.format("%B %Y").to_string())
-                    .child(month_arrow(
-                        theme,
-                        "next-month",
-                        "›",
-                        next,
-                        today,
-                        layout.title,
-                        cx,
+                    .gap(px(2.))
+                    .rounded(px(8.))
+                    .p(px(2.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .children([(false, "calendar.svg"), (true, "calendar-week.svg")].map(
+                        |(week, path)| {
+                            let active = week == self.week;
+                            control(("calendar-mode", week as usize), p)
+                                .w(px(29.))
+                                .h(px(23.))
+                                .px_0()
+                                .bg(if active {
+                                    rgba(p.accent() << 8 | 0x30)
+                                } else {
+                                    rgba(0)
+                                })
+                                .child(symbol(path, if active { p.accent() } else { p.muted() }))
+                                .on_press(cx.listener(move |n, _, _, cx| {
+                                    if let Some(cal) = &mut n.calendar
+                                        && cal.week != week
+                                    {
+                                        cal.week = week;
+                                        cal.direction = 0;
+                                        cal.browsing = None;
+                                        cx.notify();
+                                    }
+                                }))
+                        },
                     )),
             )
-            .child(
-                div()
-                    .flex()
-                    .h(px(layout.weekdays))
-                    .flex_none()
-                    .items_center()
-                    .text_size(px(10.))
-                    .text_color(rgb(muted))
-                    .children(WEEKDAYS.map(|day| cell().child(day))),
-            )
-            .children(days.as_chunks::<7>().0.iter().map(|week| {
-                div()
-                    .flex()
-                    .h(px(layout.row))
-                    .flex_none()
-                    .children(week.iter().map(|&day| {
-                        cell().when_some(day, |cell, date| {
-                            let marked = agenda.tasks.contains_key(&date);
-                            cell.child(
-                                div()
-                                    .id(("day", date.day()))
-                                    .relative()
-                                    .size(px(layout.day))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .text_size(px(if layout.day < 20. { 10. } else { 12. }))
-                                    .cursor_pointer()
-                                    .when(date == today, |d| {
-                                        d.text_color(rgb(theme.accent()))
-                                            .border_1()
-                                            .border_color(rgb(theme.accent()))
-                                    })
-                                    .when(date == selected, |d| {
-                                        d.bg(rgb(theme.accent())).text_color(rgb(theme.on_accent()))
-                                    })
-                                    .when(date != selected, |d| {
-                                        d.hover(|d| d.bg(rgba(theme.overlay(0x22))))
-                                    })
-                                    .child(date.day().to_string())
-                                    .when(marked, |d| {
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .bottom(px(0.))
-                                                .size(px(if layout.day < 20. { 2. } else { 3. }))
-                                                .rounded_full()
-                                                .bg(rgb(if date == selected {
-                                                    theme.on_accent()
-                                                } else {
-                                                    theme.accent()
-                                                })),
-                                        )
-                                    })
-                                    .on_press(cx.listener(move |n, _, _, cx| {
-                                        Self::select(n, date, today, cx)
-                                    })),
-                            )
-                        })
+            .child(arrow(false))
+            .child(arrow(true));
+
+        let dates = if self.week {
+            div()
+                .flex()
+                .gap(px(5.))
+                .children(self.week_days(today).into_iter().map(|date| {
+                    match date {
+                        Some(date) => self
+                            .day(date, today, markers, p, 58., cx)
+                            .into_any_element(),
+                        None => div().flex_1().into_any_element(),
+                    }
+                }))
+        } else {
+            let days = month_grid(month);
+            let rows = if days[35].is_some() { 6 } else { 5 };
+            let height = if rows == 6 { 25. } else { 29. };
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .h(px(21.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted()))
+                        .children(
+                            ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+                                .map(|s| div().flex_1().text_center().child(s)),
+                        ),
+                )
+                .children(days.as_chunks::<7>().0.iter().take(rows).map(|row| {
+                    div().flex().h(px(height)).children(row.iter().map(|date| {
+                        match date {
+                            Some(date) => self
+                                .day(*date, today, markers, p, height, cx)
+                                .into_any_element(),
+                            None => div().flex_1().into_any_element(),
+                        }
                     }))
-            }))
+                }))
+        };
+        let direction = self.direction as f32;
+        let first = if self.week {
+            self.week_days(today)[0].unwrap_or(visible)
+        } else {
+            month
+        };
+        let id = if self.week {
+            "calendar-week"
+        } else {
+            "calendar-month"
+        };
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(7.))
+            .child(toolbar)
+            .child(if cx.reduce_motion() {
+                dates.into_any_element()
+            } else {
+                dates
+                    .with_animation(
+                        (id, first.num_days_from_ce() as usize),
+                        Animation::new(Duration::from_millis(165))
+                            .with_easing(|t| 1. - (1. - t).powi(3)),
+                        move |d, t| {
+                            d.relative()
+                                .left(px(direction * 12. * (1. - t)))
+                                .opacity(0.45 + 0.55 * t)
+                        },
+                    )
+                    .into_any_element()
+            })
+    }
+
+    fn day(
+        self,
+        date: NaiveDate,
+        today: NaiveDate,
+        markers: &Markers,
+        p: Palette,
+        height: f32,
+        cx: &Context<Notch>,
+    ) -> Stateful<Div> {
+        let selected = self.selected(today) == date;
+        let current = date == today;
+        let colors = markers.get(&date);
+        let diameter = if height < 28. { 18. } else { 21. };
+        div()
+            .id(("calendar-day", date.num_days_from_ce() as usize))
+            .flex_1()
+            .min_w_0()
+            .h(px(height))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(self.week, |d| {
+                d.bg(rgb(p.card))
+                    .border_1()
+                    .border_color(rgba(0))
+                    .gap(px(2.))
+            })
+            .when(selected, |d| {
+                d.bg(rgba(p.accent() << 8 | 0x26))
+                    .when(self.week, |d| d.border_color(rgb(p.accent())))
+            })
+            .hover(move |s| s.bg(rgb(p.hover)))
+            .when(self.week, |d| {
+                d.child(
+                    div()
+                        .text_size(px(10.))
+                        .line_height(px(13.))
+                        .text_color(rgb(p.muted()))
+                        .child(date.format("%a").to_string().to_uppercase()),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .text_size(px(10.))
-                    .text_color(rgb(muted))
-                    .h(px(layout.footer))
-                    .flex_none()
-                    .child(format!("Week {}", selected.iso_week().week()))
-                    .child(
-                        div()
-                            .id("today")
-                            .cursor_pointer()
-                            .text_color(rgb(theme.accent()))
-                            .child("Today")
-                            .on_press(
-                                cx.listener(move |n, _, _, cx| Self::select(n, today, today, cx)),
-                            ),
-                    ),
-            );
-        div()
-            .w(px(body.width))
-            .h(px(body.height))
-            .flex_none()
-            .flex()
-            .py(px(PADDING))
-            .gap(px(COLUMN_GAP))
-            .child(agenda.panel(selected, today, theme, layout.agenda, cx))
-            .child(div().w(px(1.)).flex_none().bg(rgba(theme.overlay(0x20))))
-            .child(grid)
+                    .justify_center()
+                    .rounded_full()
+                    .when(!self.week, |d| {
+                        d.size(px(diameter))
+                            .line_height(px(diameter))
+                            .text_size(px(12.))
+                            .when(current, |d| {
+                                d.bg(rgb(p.accent()))
+                                    .text_color(rgb(p.on_accent()))
+                                    .font_weight(FontWeight::BOLD)
+                            })
+                    })
+                    .when(self.week, |d| {
+                        d.text_size(px(16.))
+                            .line_height(px(21.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(current || selected, |d| d.text_color(rgb(p.accent())))
+                    })
+                    .child(date.day().to_string()),
+            )
+            .child(div().h(px(5.)).flex().items_center().gap(px(2.)).when_some(
+                colors,
+                |d, colors| {
+                    d.children(
+                        colors
+                            .iter()
+                            .take(if self.week { 1 } else { 3 })
+                            .map(|&color| {
+                                div().size(px(4.)).rounded_full().bg(rgb(if self.week {
+                                    p.accent()
+                                } else {
+                                    color
+                                }))
+                            }),
+                    )
+                },
+            ))
+            .on_press(cx.listener(move |n, _, _, cx| n.select_calendar_date(date, today, cx)))
     }
 }
 
-fn cell() -> Div {
-    div()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex()
-        .items_center()
-        .justify_center()
-}
-
-fn month_arrow(
-    theme: super::palette::Palette,
-    id: &'static str,
-    icon: &'static str,
-    month: Option<NaiveDate>,
-    today: NaiveDate,
-    height: f32,
-    cx: &Context<Notch>,
-) -> Stateful<Div> {
+fn control(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(30.))
-        .h(px(height))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
-        .text_size(px(height.min(26.)))
-        .child(icon)
-        .when(month.is_none(), |arrow| arrow.opacity(0.4))
-        .when_some(month, |arrow, month| {
-            arrow
-                .cursor_pointer()
-                .hover(|style| style.bg(rgba(theme.overlay(0x20))))
-                .on_press(cx.listener(move |notch, _, _, cx| {
-                    notch.show_calendar_month(month, today, cx);
-                }))
-        })
+        .h(px(26.))
+        .rounded(px(7.))
+        .bg(rgb(p.card))
+        .text_size(px(12.))
+        .text_color(rgb(p.muted()))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(p.hover)))
+}
+
+fn symbol(path: &'static str, color: u32) -> Svg {
+    svg().path(path).size(px(15.)).text_color(rgb(color))
 }
 
 fn first_of_month(date: NaiveDate) -> NaiveDate {
@@ -532,86 +361,49 @@ fn month_grid(month: NaiveDate) -> [Option<NaiveDate>; 42] {
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
-
-    use super::{Calendar, adjacent_months, month_grid};
-
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    use super::{Calendar, NaiveDate, first_of_month, month_grid};
+    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
     }
 
     #[test]
-    fn calendar_fits_six_weeks_at_all_open_sizes() {
-        use crate::notch_geometry::{CHROME_HEIGHT, MAX_OPEN_HEIGHT, MAX_OPEN_WIDTH};
-        for width in [480, 620, MAX_OPEN_WIDTH] {
-            for height in 211..=MAX_OPEN_HEIGHT {
-                let body = gpui::size(width as f32 - 48., height as f32 - CHROME_HEIGHT);
-                let layout = super::CalendarLayout::new(body);
-                let grid = body.width - layout.agenda - 2. * super::COLUMN_GAP - 1.;
-                assert!(layout.agenda >= 175. && grid >= 7. * layout.day);
-                assert!(layout.day >= 15. && layout.day <= layout.row);
-                let used = layout.title
-                    + layout.weekdays
-                    + layout.footer
-                    + 6. * layout.row
-                    + 2. * super::PADDING;
-                assert!((used - body.height).abs() < 0.01);
-            }
-        }
-    }
-
-    #[test]
-    fn tasks_survive_reopening_and_removing_another_date() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = date(2026, 12, 31);
-        let second = date(2027, 1, 1);
-        let mut tasks = super::load(dir.path()).unwrap();
-        for day in [first, second] {
-            tasks.insert(
-                day,
-                vec![super::Item {
-                    text: "Review notes".into(),
-                    done: day == second,
-                }],
-            );
-        }
-        super::save(dir.path(), &tasks).unwrap();
-        let mut restored = super::load(dir.path()).unwrap();
-        assert!(!restored[&first][0].done);
-        restored.remove(&first);
-        super::save(dir.path(), &restored).unwrap();
-        let saved = super::load(dir.path()).unwrap();
-        assert!(!saved.contains_key(&first));
-        assert!(saved[&second][0].done);
-        assert_eq!(saved[&second][0].text, "Review notes");
-    }
-
-    #[test]
-    fn sunday_first_grid_handles_leap_february_and_six_row_months() {
-        let leap_february = month_grid(date(2024, 2, 1));
-        assert_eq!(leap_february[..4], [None; 4]);
-        assert_eq!(leap_february[4], Some(date(2024, 2, 1)));
-        assert_eq!(leap_february[32], Some(date(2024, 2, 29)));
-        assert!(leap_february[33..].iter().all(Option::is_none));
-
+    fn sunday_first_month_handles_leap_dates_and_six_rows() {
+        let feb = month_grid(date(2024, 2, 1));
+        assert_eq!(feb[..4], [None; 4]);
+        assert_eq!(feb[4], Some(date(2024, 2, 1)));
+        assert_eq!(feb[32], Some(date(2024, 2, 29)));
+        assert!(feb[33..].iter().all(Option::is_none));
         let may = month_grid(date(2026, 5, 1));
         assert_eq!(may[35], Some(date(2026, 5, 31)));
         assert_eq!(may[36], None);
     }
 
     #[test]
-    fn navigation_crosses_years_and_current_month_follows_today() {
-        let december = date(2026, 12, 1);
-        let january = date(2027, 1, 1);
-        assert_eq!(adjacent_months(december).1, Some(january));
-        assert_eq!(adjacent_months(january).0, Some(december));
+    fn week_browsing_crosses_years_without_changing_agenda() {
+        let today = date(2026, 12, 30);
+        let mut c = Calendar {
+            week: true,
+            ..Default::default()
+        };
+        assert_eq!(c.week_days(today)[0], Some(date(2026, 12, 27)));
+        assert_eq!(c.week_days(today)[6], Some(date(2027, 1, 2)));
+        c.browsing = c.adjacent(today, true);
+        assert_eq!(c.week_days(today)[0], Some(date(2027, 1, 3)));
+        assert_eq!(c.selected(today), today);
+        assert_eq!(c.adjacent(today, false), Some(today));
+        c.select(date(2027, 1, 4), today);
+        assert_eq!(c.selected(today), date(2027, 1, 4));
+        c.select(today, today);
+        assert_eq!(c.selected(date(2026, 12, 31)), date(2026, 12, 31));
+    }
 
-        let mut calendar = Calendar::default();
-        assert_eq!(calendar.month(date(2026, 12, 31)), december);
-        assert_eq!(calendar.month(january), january);
-        calendar.show_month(december, january);
-        assert_eq!(calendar.month(date(2027, 2, 1)), december);
-        calendar.show_month(january, january);
-        assert_eq!(calendar.month(date(2027, 2, 1)), date(2027, 2, 1));
+    #[test]
+    fn month_navigation_does_not_change_the_selected_day() {
+        let today = date(2026, 12, 31);
+        let mut c = Calendar::default();
+        c.browsing = c.adjacent(today, true);
+        assert_eq!(c.visible(today), date(2027, 1, 1));
+        assert_eq!(c.adjacent(today, false), Some(first_of_month(today)));
+        assert_eq!(c.selected(today), today);
     }
 }

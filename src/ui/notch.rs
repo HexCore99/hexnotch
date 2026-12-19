@@ -23,7 +23,7 @@ use std::{
 
 use super::animation::{PageDirection, SizeAnimation, page_transition_frame};
 use super::brightness::{BrightnessFeedback, brightness_bar};
-use super::calendar::{self, Calendar};
+use super::calendar::Calendar;
 use super::music_player::MusicPlayer;
 use super::notifications::{
     MAX_LIST_HEIGHT, Notifications, PREVIEW_HEIGHT, TOOLBAR_HEIGHT, render_artwork,
@@ -205,7 +205,6 @@ pub struct Notch {
     clock: Entity<Clock>,
     ambient: Option<(AmbientStyle, Instant)>,
     pub(super) calendar: Option<Calendar>,
-    pub(super) agenda: calendar::Agenda,
     music_player: Entity<MusicPlayer>,
     prayer_schedule: Option<Schedule>,
     prayer_refresh: Option<Task<()>>,
@@ -854,7 +853,6 @@ impl Notch {
             clock,
             ambient: None,
             calendar: None,
-            agenda: calendar::Agenda::new(cx),
             music_player: cx.new(|_| MusicPlayer::new(style)),
             prayer_schedule: None,
             prayer_refresh: None,
@@ -981,10 +979,6 @@ impl Notch {
             Shortcut::Clipboard => self
                 .clipboard
                 .search
-                .update(cx, |input, cx| input.focus_field(window, cx)),
-            Shortcut::Calendar => self
-                .agenda
-                .input
                 .update(cx, |input, cx| input.focus_field(window, cx)),
             _ => window.blur(cx),
         }
@@ -1459,22 +1453,9 @@ impl Notch {
             }
         } else {
             self.calendar = Some(Calendar::default());
-            self.agenda.reset(cx);
+            self.tasks.open_calendar();
         }
         cx.notify();
-    }
-
-    pub(super) fn show_calendar_month(
-        &mut self,
-        month: NaiveDate,
-        today: NaiveDate,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(calendar) = &mut self.calendar {
-            calendar.show_month(month, today);
-            self.agenda.reset(cx);
-            cx.notify();
-        }
     }
 
     fn date_label(&self, today: NaiveDate, cx: &Context<Self>) -> Stateful<Div> {
@@ -2385,7 +2366,7 @@ impl Notch {
         let calendar_open = self.calendar.is_some();
         let screen_height = f32::from(screen.height);
         let calendar_height =
-            (layout.open_height as f32 - CHROME_HEIGHT).min((screen_height - reserved).max(0.));
+            (MAX_OPEN_HEIGHT as f32 - CHROME_HEIGHT).min((screen_height - reserved).max(0.));
         let page_height = |page| {
             (settings.page_height(page) as f32 - CHROME_HEIGHT)
                 .min((screen_height - reserved).max(0.))
@@ -2942,15 +2923,13 @@ impl Notch {
             })
             .when_some(shown_calendar, |notch, calendar| {
                 notch.child(
-                    calendar
-                        .panel(
-                            today,
-                            &self.agenda,
-                            theme,
-                            size(page_width - 2. * PAGE_ARROW_WIDTH, calendar_height),
-                            cx,
-                        )
-                        .opacity(player_opacity),
+                    self.calendar_panel(
+                        calendar,
+                        today,
+                        size(page_width - 2. * PAGE_ARROW_WIDTH, calendar_height),
+                        cx,
+                    )
+                    .opacity(player_opacity),
                 )
             })
             .when(
