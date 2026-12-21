@@ -20,6 +20,14 @@ impl Administrator {
         }
     }
 
+    pub fn status(&self) -> &'static str {
+        if self.elevated {
+            "HexNotch is running as administrator."
+        } else {
+            "HexNotch is running with standard permissions."
+        }
+    }
+
     fn toggle(&mut self, cx: &mut Context<Self>) {
         if self.restarting {
             return;
@@ -100,19 +108,14 @@ impl Render for Administrator {
             "Permissions",
             [setting_row("Always run as administrator", controls)],
         )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(MUTED_TEXT))
-                .child(if self.elevated {
-                    "HexNotch is running as administrator."
-                } else {
-                    "HexNotch is running with standard permissions."
-                })
-                .when(pending && !self.restarting, |d| {
-                    d.child(" Restart to apply this change.")
-                }),
-        )
+        .when(pending && !self.restarting, |d| {
+            d.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED_TEXT))
+                    .child("Restart to apply this change."),
+            )
+        })
         .when_some(self.restart_error.clone(), |d, error| {
             d.child(
                 div()

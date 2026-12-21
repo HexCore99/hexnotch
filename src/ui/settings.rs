@@ -337,12 +337,6 @@ impl Render for SettingsView {
             Page::Shortcuts => self.shortcuts_panel(cx).into_any_element(),
             Page::Meter => page_stack()
                 .child(self.administrator.clone())
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED_TEXT))
-                        .child("Direct CPU readings also require PawnIO."),
-                )
                 .child(self.shortcuts_panel(cx))
                 .child(self.meter_page.clone())
                 .into_any_element(),
