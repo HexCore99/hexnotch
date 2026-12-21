@@ -25,6 +25,17 @@ impl SessionManager {
             .and_then(|playback| playback.PlaybackStatus())
             .is_ok_and(|status| status == PlaybackStatus::Playing)
     }
+
+    pub async fn pause_current(&self) -> Option<()> {
+        let session = self.0.GetCurrentSession().ok()?;
+        let playback = session.GetPlaybackInfo().ok()?;
+        if playback.PlaybackStatus().ok()? == PlaybackStatus::Playing
+            && playback.Controls().ok()?.IsPauseEnabled().ok()?
+        {
+            session.TryPauseAsync().ok()?.await.ok()?;
+        }
+        Some(())
+    }
 }
 
 #[derive(Clone, Copy)]
