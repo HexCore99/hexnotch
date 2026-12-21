@@ -181,6 +181,7 @@ mod tests {
             Page::Search,
             Page::Controls,
             Page::Tasks,
+            Page::Timer,
         ];
         check_cycle(&settings, &settings.page_order);
     }
@@ -196,7 +197,7 @@ mod tests {
         settings.toggle_page_visibility(Page::Controls);
         settings.toggle_page_visibility(Page::Tasks);
         settings.toggle_page_visibility(Page::Pomodoro);
-        check_cycle(&settings, &[Page::Music, Page::Pomodoro]);
+        check_cycle(&settings, &[Page::Music, Page::Pomodoro, Page::Timer]);
     }
 
     #[test]

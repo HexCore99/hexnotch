@@ -11,6 +11,7 @@ mod search;
 mod shelf;
 mod task_manager;
 mod tasks;
+mod timer;
 mod volume;
 
 use crate::ui::button::PressFeedback;
@@ -211,6 +212,7 @@ pub struct Notch {
     prayer_reminders: PrayerReminders,
     prayer_banner: Option<(PrayerReminder, Instant)>,
     pomodoro: Pomodoro,
+    timer: timer::Countdown,
     shelf: Shelf,
     clipboard: Clipboard,
     tasks: tasks::TaskPanel,
@@ -404,6 +406,7 @@ impl Notch {
             this.sync_screen_time(cx);
             this.sync_prayer_settings(cx);
             this.sync_pomodoro_reminder(cx);
+            this.sync_timer_alarm(cx);
             this.sync_idle_policy(cx);
             this.refresh_cursor_display(cx);
             this.sync_placement(window, cx);
@@ -859,6 +862,7 @@ impl Notch {
             prayer_reminders,
             prayer_banner: None,
             pomodoro: Pomodoro::default(),
+            timer: timer::Countdown::new(cx),
             shelf,
             clipboard,
             tasks: tasks::TaskPanel::new(cx),
@@ -1392,6 +1396,8 @@ impl Notch {
             && !self.hovered
             && self.playback_started.is_none()
             && !self.pomodoro.in_cycle()
+            && !self.timer.running()
+            && !self.timer.awaiting_dismissal()
             && self.appearance.read(cx).auto_minimal
         {
             self.idle_since.get_or_insert_with(Instant::now);
@@ -1417,7 +1423,9 @@ impl Notch {
             && (was_always_minimal
                 || !auto_minimal
                 || self.playback_started.is_some()
-                || self.pomodoro.in_cycle())
+                || self.pomodoro.in_cycle()
+                || self.timer.running()
+                || self.timer.awaiting_dismissal())
         {
             self.set_mode(self.hover_mode(), cx);
         }
@@ -1601,6 +1609,7 @@ impl Notch {
     fn finish_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(next) = self.next_preview.take()
             && !self.pomodoro.awaiting_choice()
+            && !self.timer.awaiting_dismissal()
             && self.prayer_banner.is_none()
         {
             self.show_preview(next, cx);
@@ -1705,6 +1714,7 @@ impl Notch {
                 && self.appearance.read(cx).popups.notifications
                 && !self.always_minimal
                 && !self.pomodoro.awaiting_choice()
+                && !self.timer.awaiting_dismissal()
                 && self.prayer_banner.is_none()
                 && matches!(
                     self.mode,
@@ -1935,6 +1945,7 @@ impl Notch {
             Mode::Expanded(Some(Page::Clipboard)) => Some(SettingsPage::Clipboard),
             Mode::Expanded(Some(Page::PrayerTimes)) => Some(SettingsPage::PrayerTimes),
             Mode::Expanded(Some(Page::Pomodoro)) => Some(SettingsPage::Pomodoro),
+            Mode::Expanded(Some(Page::Timer)) => Some(SettingsPage::Notifications),
             _ => None,
         };
         self.open_settings_page(page, cx);
@@ -2183,6 +2194,7 @@ mod tests {
 impl Notch {
     fn update_banner(&mut self, now: Instant, cx: &mut Context<Self>) -> Option<String> {
         if self.pomodoro.awaiting_choice()
+            || self.timer.awaiting_dismissal()
             || self.prayer_banner.is_some()
             || self.calendar.is_some()
             || !matches!(self.mode, Mode::Compact | Mode::Collapsed)
@@ -2217,14 +2229,15 @@ impl Notch {
         let surface = Self::surface_size(self.compact_size.1, screen, settings.flyout_search);
         let page_width = f32::from(screen.width).min(settings.layout.open_width as f32);
         let update_banner = self.update_banner(now, cx);
-        let pomodoro_prompt =
-            !matches!(self.mode, Mode::Preview(_)) && self.pomodoro.awaiting_choice();
-        let prompt_height = if pomodoro_prompt { PROMPT_HEIGHT } else { 0.0 };
+        let timer_prompt = self.timer.awaiting_dismissal();
+        let alert_prompt = !matches!(self.mode, Mode::Preview(_))
+            && (self.pomodoro.awaiting_choice() || timer_prompt);
+        let prompt_height = if alert_prompt { PROMPT_HEIGHT } else { 0.0 };
         let panel_top = HEADER_HEIGHT + prompt_height;
         let reserved = panel_top + FOOTER_HEIGHT;
         let resting_size = match self.mode {
             Mode::Compact => Some(self.compact_size),
-            Mode::Collapsed if pomodoro_prompt => Some(self.compact_size),
+            Mode::Collapsed if alert_prompt => Some(self.compact_size),
             Mode::Collapsed => Some(COLLAPSED_SIZE),
             _ => None,
         };
@@ -2269,6 +2282,7 @@ impl Notch {
             && !self.status.as_ref().is_some_and(|(_, until)| *until > now);
         let hovered = !brightness_hud
             && !volume_hud
+            && !(timer_prompt && matches!(self.mode, Mode::Compact | Mode::Collapsed))
             && !self.clipboard.dismissed
             && update_banner.is_none()
             && window_hovered
@@ -2377,6 +2391,7 @@ impl Notch {
         let controls_height = page_height(Page::Controls);
         let task_height = page_height(Page::TaskManager);
         let tasks_height = page_height(Page::Tasks);
+        let timer_height = page_height(Page::Timer);
         let screen_time_height = page_height(Page::ScreenTime);
         let allow_level_hud = self.level_hud_allowed();
         let status = self
@@ -2403,11 +2418,11 @@ impl Notch {
             .filter(|_| allow_level_hud && settings.popups.volume && status.is_none());
         let standalone_reminder = self
             .prayer_banner
-            .filter(|_| !pomodoro_prompt && matches!(self.mode, Mode::Compact | Mode::Collapsed));
+            .filter(|_| !alert_prompt && matches!(self.mode, Mode::Compact | Mode::Collapsed));
         let volume_hud = (volume.is_some() || status.is_some())
             .then_some(())
             .filter(|_| {
-                !pomodoro_prompt
+                !alert_prompt
                     && standalone_reminder.is_none()
                     && update_banner.is_none()
                     && matches!(self.mode, Mode::Compact | Mode::Collapsed)
@@ -2421,7 +2436,7 @@ impl Notch {
         } else {
             match self.mode {
                 Mode::Compact => self.compact_size,
-                Mode::Collapsed if pomodoro_prompt => self.compact_size,
+                Mode::Collapsed if alert_prompt => self.compact_size,
                 Mode::Collapsed => COLLAPSED_SIZE,
                 Mode::Expanded(Some(page)) => (page_width, settings.page_height(page) as f32),
                 Mode::Expanded(None) => (page_width, CHROME_HEIGHT),
@@ -2441,14 +2456,22 @@ impl Notch {
         } else {
             0.
         };
-        let target = (
-            if pomodoro_prompt {
-                page_width
-            } else {
-                target.0.min(page_width)
-            },
-            (target.1 + extra_height + prompt_height).min(screen_height),
-        );
+        let standalone_timer = timer_prompt && matches!(self.mode, Mode::Compact | Mode::Collapsed);
+        let target = if standalone_timer {
+            (
+                timer::ALERT_WIDTH.min(page_width),
+                timer::ALERT_HEIGHT.min(screen_height),
+            )
+        } else {
+            (
+                if alert_prompt {
+                    page_width
+                } else {
+                    target.0.min(page_width)
+                },
+                (target.1 + extra_height + prompt_height).min(screen_height),
+            )
+        };
         let current_size = (self.width, self.height);
         if target != self.target_size {
             let expanding =
@@ -2557,7 +2580,7 @@ impl Notch {
             .list_height()
             .min((screen_height - reserved - toolbar_height).max(0.0));
         // The prompt keeps the notch wide while the panel beneath it shrinks.
-        let panel_expansion = if pomodoro_prompt && shown_mode != Mode::Expanded(None) {
+        let panel_expansion = if alert_prompt && shown_mode != Mode::Expanded(None) {
             let panel_height = if shown_calendar.is_some() {
                 calendar_height
             } else if shown_mode == Mode::Notifications {
@@ -2568,6 +2591,8 @@ impl Notch {
                 clipboard_height
             } else if visible_page == Some(Page::Tasks) {
                 tasks_height
+            } else if visible_page == Some(Page::Timer) {
+                timer_height
             } else if visible_page == Some(Page::ScreenTime) {
                 screen_time_height
             } else if visible_page == Some(Page::Controls) {
@@ -2664,6 +2689,13 @@ impl Notch {
             .text_color(rgb(theme.ink()))
             .font_weight(FontWeight(600.0));
 
+        if standalone_timer {
+            let opacity = ((width - 190.) / 80.).clamp(0., 1.);
+            return notch
+                .justify_center()
+                .child(self.timer_prompt(cx).opacity(opacity));
+        }
+
         if let Some((reminder, _)) = standalone_reminder {
             return notch
                 .justify_center()
@@ -2729,7 +2761,7 @@ impl Notch {
             );
         }
 
-        if self.mode == Mode::Collapsed && self.height <= COLLAPSED_SIZE.1 && !pomodoro_prompt {
+        if self.mode == Mode::Collapsed && self.height <= COLLAPSED_SIZE.1 && !alert_prompt {
             return notch;
         }
 
@@ -2762,7 +2794,7 @@ impl Notch {
             );
         }
 
-        let header_opacity = if self.height < self.compact_size.1 && !pomodoro_prompt {
+        let header_opacity = if self.height < self.compact_size.1 && !alert_prompt {
             ((self.height - COLLAPSED_SIZE.1) / (self.compact_size.1 - COLLAPSED_SIZE.1))
                 .clamp(0.0, 1.0)
         } else {
@@ -2794,7 +2826,10 @@ impl Notch {
                     .relative()
                     .left(px(volume.stretch / 2.0)),
             )
-        } else if self.mode == Mode::Compact && self.pomodoro.in_cycle() && date_opacity == 0.0 {
+        } else if self.mode == Mode::Compact
+            && (self.timer.running() || self.pomodoro.in_cycle())
+            && date_opacity == 0.0
+        {
             header
                 .relative()
                 .w_full()
@@ -2808,7 +2843,11 @@ impl Notch {
                         .bottom(px(0.0))
                         .flex()
                         .items_center()
-                        .child(self.compact_pomodoro(now)),
+                        .child(if self.timer.running() {
+                            self.compact_timer(now)
+                        } else {
+                            self.compact_pomodoro(now)
+                        }),
                 )
         } else {
             let header = header
@@ -2820,8 +2859,9 @@ impl Notch {
             let opening = previous_mark.is_some()
                 && matches!(self.mode, Mode::Expanded(_) | Mode::Notifications);
             if ambient != AmbientStyle::None
+                && !self.timer.running()
                 && (self.mode == Mode::Compact || opening)
-                && !pomodoro_prompt
+                && !alert_prompt
                 && !calendar_open
                 && self.shown_preview.is_none()
                 && opacity > 0.
@@ -2915,8 +2955,12 @@ impl Notch {
         });
         notch
             .child(header)
-            .when(pomodoro_prompt, |notch| {
-                notch.child(self.pomodoro_prompt(cx))
+            .when(alert_prompt, |notch| {
+                notch.child(if timer_prompt {
+                    self.timer_prompt(cx)
+                } else {
+                    self.pomodoro_prompt(cx)
+                })
             })
             .when(top_inset > 0., |n| {
                 n.child(div().flex_none().h(px(top_inset)))
@@ -2962,6 +3006,15 @@ impl Notch {
                         self.pomodoro_panel(now, page_width, cx)
                             .relative()
                             .flex_none()
+                            .opacity(content_opacity),
+                    )
+                },
+            )
+            .when(
+                visible_page == Some(Page::Timer) && page_body_visible,
+                |notch| {
+                    notch.child(
+                        self.timer_panel(now, page_width, timer_height, cx)
                             .opacity(content_opacity),
                     )
                 },
@@ -3121,7 +3174,7 @@ impl Notch {
                 notch.child(
                     div()
                         .absolute()
-                        .top(px(if pomodoro_prompt { panel_top } else { 0.0 }))
+                        .top(px(if alert_prompt { panel_top } else { 0.0 }))
                         .right(px(0.0))
                         .bottom(px(0.0))
                         .left(px(0.0))

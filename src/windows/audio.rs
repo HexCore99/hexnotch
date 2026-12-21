@@ -26,7 +26,18 @@ use ::windows::Win32::{
         },
     },
 };
-use ::windows::core::PCWSTR;
+use ::windows::{
+    Foundation::{TimeSpan, TypedEventHandler},
+    Media::{
+        Core::MediaSource,
+        Playback::{MediaPlayer, MediaPlayerAudioCategory},
+    },
+    Storage::{
+        StorageFile,
+        Streams::{DataWriter, InMemoryRandomAccessStream},
+    },
+    core::{HSTRING, PCWSTR},
+};
 
 use crate::appearance::{AlertSound, NotificationSounds};
 
@@ -47,6 +58,74 @@ const VOLUME_DOWN: u8 = 2;
 static PRESSED_VOLUME_KEYS: AtomicU8 = AtomicU8::new(0);
 
 const SOUND_FLAGS: SND_FLAGS = SND_FLAGS(SND_ASYNC.0 | SND_NODEFAULT.0 | SND_SYSTEM.0);
+const TIMER_WAV: &[u8] = include_bytes!("../../assets/sounds/pomodoro.wav");
+
+pub struct TimerAlarm {
+    player: MediaPlayer,
+    ended: async_channel::Receiver<()>,
+}
+
+impl TimerAlarm {
+    pub async fn start(custom_file: Option<&Path>) -> ::windows::core::Result<Self> {
+        let source = match custom_file {
+            Some(path) => Self::file_source(path).await,
+            None => None,
+        };
+        let source = match source {
+            Some(source) => source,
+            None => {
+                let stream = InMemoryRandomAccessStream::new()?;
+                let writer = DataWriter::CreateDataWriter(&stream.GetOutputStreamAt(0)?)?;
+                writer.WriteBytes(TIMER_WAV)?;
+                writer.StoreAsync()?.await?;
+                writer.DetachStream()?;
+                stream.Seek(0)?;
+                MediaSource::CreateFromStream(&stream, &HSTRING::from("audio/wav"))?
+            }
+        };
+        let (sender, ended) = async_channel::bounded(1);
+        let alarm = Self {
+            player: MediaPlayer::new()?,
+            ended,
+        };
+        let player = &alarm.player;
+        player.CommandManager()?.SetIsEnabled(false)?;
+        player.SystemMediaTransportControls()?.SetIsEnabled(false)?;
+        player.SetAudioCategory(MediaPlayerAudioCategory::Alerts)?;
+        player.MediaEnded(&TypedEventHandler::new(move |_, _| {
+            let _ = sender.try_send(());
+            Ok(())
+        }))?;
+        player.SetSource(&source)?;
+        player.Play()?;
+        Ok(alarm)
+    }
+
+    pub async fn wait_for_end(&self) -> bool {
+        self.ended.recv().await.is_ok()
+    }
+
+    pub fn replay(&self) -> ::windows::core::Result<()> {
+        self.player
+            .PlaybackSession()?
+            .SetPosition(TimeSpan { Duration: 0 })?;
+        self.player.Play()
+    }
+
+    async fn file_source(path: &Path) -> Option<MediaSource> {
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))
+            .ok()?
+            .await
+            .ok()?;
+        MediaSource::CreateFromStorageFile(&file).ok()
+    }
+}
+
+impl Drop for TimerAlarm {
+    fn drop(&mut self) {
+        let _ = self.player.Close();
+    }
+}
 
 pub fn play_alert_sound(sound: AlertSound, settings: &NotificationSounds) {
     let setting = settings.get(sound);
@@ -83,7 +162,7 @@ fn play_builtin_sound(sound: AlertSound, flags: SND_FLAGS) -> bool {
     let wav: &'static [u8] = match sound {
         AlertSound::Notification => include_bytes!(concat!(env!("OUT_DIR"), "/notification.wav")),
         AlertSound::Prayer => include_bytes!("../../assets/sounds/prayer.wav"),
-        AlertSound::Pomodoro => include_bytes!("../../assets/sounds/pomodoro.wav"),
+        AlertSound::Pomodoro | AlertSound::Timer => TIMER_WAV,
     };
     unsafe { PlaySoundW(PCWSTR(wav.as_ptr().cast()), None, flags | SND_MEMORY).as_bool() }
 }

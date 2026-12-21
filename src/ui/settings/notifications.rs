@@ -80,7 +80,8 @@ impl NotificationsPage {
         label: &'static str,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let setting = self.settings.read(cx).notification_sounds.get(sound);
+        let settings = self.settings.read(cx);
+        let setting = settings.notification_sounds.get(sound);
         let filename = setting
             .custom_file
             .as_ref()
@@ -125,7 +126,22 @@ impl NotificationsPage {
                             })))
                         }),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain((sound == AlertSound::Timer).then(|| {
+                setting_row(
+                    "Repeat until dismissed",
+                    setting_switch("timer-repeat-sound", settings.timer_repeat_sound)
+                        .on_press(cx.listener(|page, _, _, cx| {
+                            page.save_failed = update_settings(
+                                &page.settings,
+                                |settings| settings.timer_repeat_sound = !settings.timer_repeat_sound,
+                                cx,
+                            ).is_err();
+                            cx.notify();
+                        })),
+                )
+            })),
         ))
     }
 }
@@ -136,6 +152,7 @@ impl Render for NotificationsPage {
             .child(self.sound_group(AlertSound::Notification, "Windows notifications", cx))
             .child(self.sound_group(AlertSound::Prayer, "Prayer reminders", cx))
             .child(self.sound_group(AlertSound::Pomodoro, "Pomodoro", cx))
+            .child(self.sound_group(AlertSound::Timer, "Timer", cx))
             .children(self.error.map(|message| {
                 div()
                     .text_size(px(12.0))

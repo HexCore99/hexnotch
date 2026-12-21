@@ -172,6 +172,7 @@ pub enum AlertSound {
     Notification,
     Prayer,
     Pomodoro,
+    Timer,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -180,6 +181,7 @@ pub struct NotificationSounds {
     notification: SoundSetting,
     prayer: SoundSetting,
     pomodoro: SoundSetting,
+    timer: SoundSetting,
 }
 
 impl NotificationSounds {
@@ -188,6 +190,7 @@ impl NotificationSounds {
             AlertSound::Notification => &self.notification,
             AlertSound::Prayer => &self.prayer,
             AlertSound::Pomodoro => &self.pomodoro,
+            AlertSound::Timer => &self.timer,
         }
     }
 
@@ -196,6 +199,7 @@ impl NotificationSounds {
             AlertSound::Notification => &mut self.notification,
             AlertSound::Prayer => &mut self.prayer,
             AlertSound::Pomodoro => &mut self.pomodoro,
+            AlertSound::Timer => &mut self.timer,
         }
     }
 }
@@ -230,6 +234,7 @@ pub enum NotchPage {
     Search,
     Controls,
     Tasks,
+    Timer,
 }
 
 impl NotchPage {
@@ -237,12 +242,13 @@ impl NotchPage {
         match self {
             Self::ScreenTime => 225,
             Self::Tasks => 340,
+            Self::Timer => 300,
             Self::Pomodoro => 261,
             _ => 211,
         }
     }
 
-    pub const DEFAULT_ORDER: [Self; 10] = [
+    pub const DEFAULT_ORDER: [Self; 11] = [
         Self::Music,
         Self::Search,
         Self::Clipboard,
@@ -253,6 +259,7 @@ impl NotchPage {
         Self::PrayerTimes,
         Self::Controls,
         Self::Tasks,
+        Self::Timer,
     ];
 
     pub fn label(self) -> &'static str {
@@ -267,11 +274,12 @@ impl NotchPage {
             Self::Search => "Search",
             Self::Controls => "Control Panel",
             Self::Tasks => "Tasks",
+            Self::Timer => "Timer",
         }
     }
 }
 
-fn legacy_page_order() -> [NotchPage; 10] {
+fn legacy_page_order() -> [NotchPage; 11] {
     use NotchPage::*;
     [
         Music,
@@ -284,10 +292,11 @@ fn legacy_page_order() -> [NotchPage; 10] {
         Search,
         Controls,
         Tasks,
+        Timer,
     ]
 }
 
-fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 10], D::Error>
+fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 11], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -319,7 +328,10 @@ where
             if order.len() == 9 {
                 order.push(NotchPage::Tasks);
             }
-            <[NotchPage; 10]>::try_from(order).ok()
+            if order.len() == 10 && !order.contains(&NotchPage::Timer) {
+                order.push(NotchPage::Timer);
+            }
+            <[NotchPage; 11]>::try_from(order).ok()
         })
         .filter(|order| {
             NotchPage::DEFAULT_ORDER
@@ -417,7 +429,7 @@ pub struct AppearanceSettings {
         default = "legacy_page_order",
         deserialize_with = "deserialize_page_order"
     )]
-    pub page_order: [NotchPage; 10],
+    pub page_order: [NotchPage; 11],
     #[serde(default, deserialize_with = "deserialize_hidden_pages")]
     hidden_pages: Vec<NotchPage>,
     pub idle_collapse_delay_secs: u32,
@@ -427,6 +439,8 @@ pub struct AppearanceSettings {
     pub prayer_reminders: ReminderSettings,
     pub pomodoro_session_names: Vec<String>,
     pub pomodoro_repeat_sound: bool,
+    pub timer_presets: Vec<u64>,
+    pub timer_repeat_sound: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -467,6 +481,8 @@ impl Default for AppearanceSettings {
             },
             pomodoro_session_names: Vec::new(),
             pomodoro_repeat_sound: true,
+            timer_presets: Vec::new(),
+            timer_repeat_sound: true,
         }
     }
 }
@@ -488,10 +504,10 @@ impl AppearanceSettings {
         self.page_heights
             .get(&page)
             .copied()
-            .unwrap_or(if page == NotchPage::Tasks {
-                crate::notch_geometry::MAX_OPEN_HEIGHT
-            } else {
-                self.layout.open_height
+            .unwrap_or(match page {
+                NotchPage::Tasks => crate::notch_geometry::MAX_OPEN_HEIGHT,
+                NotchPage::Timer => self.layout.open_height.max(340),
+                _ => self.layout.open_height,
             })
             .clamp(
                 page.minimum_height(),
@@ -642,7 +658,11 @@ mod tests {
         for page in s.page_order {
             assert_eq!(
                 s.page_height(page),
-                if page == NotchPage::Tasks { 420 } else { 264 }
+                match page {
+                    NotchPage::Tasks => 420,
+                    NotchPage::Timer => 340,
+                    _ => 264,
+                }
             );
         }
         s.page_heights.insert(NotchPage::Clipboard, 350);
@@ -748,6 +768,8 @@ mod tests {
             },
             pomodoro_session_names: Vec::new(),
             pomodoro_repeat_sound: true,
+            timer_presets: Vec::new(),
+            timer_repeat_sound: true,
         };
 
         let fresh = AppearanceSettings::load_from(directory.path());
@@ -763,6 +785,7 @@ mod tests {
                 NotchPage::TaskManager,
                 NotchPage::Controls,
                 NotchPage::Tasks,
+                NotchPage::Timer,
             ]
         );
         assert_eq!(
@@ -772,6 +795,7 @@ mod tests {
                 NotchPage::PrayerTimes,
                 NotchPage::Controls,
                 NotchPage::Tasks,
+                NotchPage::Timer,
             ]
         );
         fs::write(directory.path().join("settings.json"), "invalid JSON")?;
@@ -797,6 +821,7 @@ mod tests {
             AlertSound::Notification,
             AlertSound::Prayer,
             AlertSound::Pomodoro,
+            AlertSound::Timer,
         ] {
             let sound = settings.notification_sounds.get(sound);
             assert!(sound.enabled);
@@ -819,6 +844,7 @@ mod tests {
         assert!(settings.prayer_reminders.before && settings.prayer_reminders.at_start);
         assert!(settings.pomodoro_session_names.is_empty());
         assert!(settings.pomodoro_repeat_sound);
+        assert!(settings.timer_repeat_sound);
         Ok(())
     }
 
@@ -843,6 +869,7 @@ mod tests {
                 NotchPage::Search,
                 NotchPage::Controls,
                 NotchPage::Tasks,
+                NotchPage::Timer,
             ]
         );
         assert!(!settings.page_visible(NotchPage::Music));
@@ -870,6 +897,7 @@ mod tests {
                 NotchPage::Search,
                 NotchPage::Controls,
                 NotchPage::Tasks,
+                NotchPage::Timer,
             ],
         );
         assert!(!settings.page_visible(NotchPage::FileShelf));
@@ -905,6 +933,18 @@ mod tests {
         assert_eq!(settings.page_order[9], NotchPage::Tasks);
         assert!(settings.page_visible(NotchPage::Tasks));
         assert!(!settings.page_visible(NotchPage::Clipboard));
+    }
+
+    #[test]
+    fn ten_page_order_appends_timer_without_reordering() {
+        let settings: AppearanceSettings = serde_json::from_str(
+            r#"{"page_order":["tasks","controls","search","task_manager","screen_time","clipboard","file_shelf","pomodoro","prayer_times","music"],"hidden_pages":["tasks"]}"#,
+        ).unwrap();
+        assert_eq!(settings.page_order[0], NotchPage::Tasks);
+        assert_eq!(settings.page_order[9], NotchPage::Music);
+        assert_eq!(settings.page_order[10], NotchPage::Timer);
+        assert!(settings.page_visible(NotchPage::Timer));
+        assert!(!settings.page_visible(NotchPage::Tasks));
     }
 
     #[test]
@@ -1049,6 +1089,7 @@ mod tests {
                 NotchPage::Search,
                 NotchPage::Controls,
                 NotchPage::Tasks,
+                NotchPage::Timer,
             ],
             hidden_pages: vec![NotchPage::Music],
             idle_collapse_delay_secs: 45,
@@ -1064,6 +1105,8 @@ mod tests {
             },
             pomodoro_session_names: vec!["Study (DSA)".to_owned(), "Work".to_owned()],
             pomodoro_repeat_sound: false,
+            timer_presets: vec![15, 60],
+            timer_repeat_sound: false,
         };
 
         settings.save_to(&directory)?;

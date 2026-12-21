@@ -456,6 +456,7 @@ mod tests {
             Search,
             Controls,
             Tasks,
+            Timer,
         ];
         s.toggle_page_visibility(Pomodoro);
         insert(&mut s, FileShelf, 0);
