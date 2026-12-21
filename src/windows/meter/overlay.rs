@@ -1,4 +1,7 @@
-use super::{Background, LABELS, Monitor, Options};
+use super::{
+    LABELS, Monitor, Options, format_value,
+    positioning::{Geometry, POSITION_RANGE, Positioning, move_window},
+};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
@@ -10,24 +13,12 @@ use windows::{
 
 pub(super) struct Overlay {
     hwnd: HWND,
-    colors: (u32, u32),
+    positioning: Option<Positioning>,
     last: Option<(Options, Monitor, Vec<String>)>,
 }
 fn premultiply(rgb: u32, alpha: u32) -> u32 {
     let c = |shift: u32| ((rgb >> shift) & 255) * alpha / 255;
     alpha << 24 | c(16) << 16 | c(8) << 8 | c(0)
-}
-fn color(rgb: u32) -> COLORREF {
-    COLORREF((rgb & 255) << 16 | rgb & 0xff00 | (rgb >> 16) & 255)
-}
-fn format_value(i: usize, v: Option<f64>) -> String {
-    let Some(v) = v else { return "—".into() };
-    match i {
-        3 => format!("{v:.1}ms"),
-        4 | 5 => format!("{v:.0}%"),
-        6 | 7 => format!("{v:.1}G"),
-        _ => format!("{v:.0}"),
-    }
 }
 impl Overlay {
     pub fn new() -> Option<Self> {
@@ -54,9 +45,12 @@ impl Overlay {
         .ok()?;
         Some(Self {
             hwnd,
+            positioning: Positioning::install(hwnd),
             last: None,
-            colors: (0, 0),
         })
+    }
+    pub fn take_position(&mut self) -> Option<[u32; 2]> {
+        self.positioning.as_ref()?.take_position()
     }
     #[cfg(test)]
     pub(super) fn verify_position(&self, x: i32, y: i32) {
@@ -76,10 +70,8 @@ impl Overlay {
         }
     }
     pub fn draw(&mut self, m: &Monitor, o: Options, values: &[Option<f64>; 12]) {
-        let colors = (o.theme.map_or(0, Background::color), o.label_color());
-        if colors != self.colors {
-            self.last = None;
-            self.colors = colors
+        if self.positioning.as_ref().is_some_and(Positioning::moving) {
+            return;
         }
         let strings: Vec<_> = o.selected().map(|i| format_value(i, values[i])).collect();
         if self
@@ -91,18 +83,38 @@ impl Overlay {
         }
         let px = |v: f32| (v * m.scale).round() as i32;
         let width = f32::from(m.bounds.size.width);
-        let grid = o.grid(((width - 12.) / 134.) as usize);
+        let grid = o.layout(((width - 12.) / 134.) as usize);
         let size = SIZE {
             cx: px(12. + grid.iter().map(Vec::len).max().unwrap_or(1) as f32 * 134.),
             cy: px(12. + grid.len() as f32 * 29.),
         };
+        let origin = POINT {
+            x: px(m.bounds.origin.x.into()),
+            y: px(m.bounds.origin.y.into()),
+        };
+        let travel = POINT {
+            x: (px(width) - size.cx).max(0),
+            y: (px(m.bounds.size.height.into()) - size.cy).max(0),
+        };
+        let position = o.position();
+        let offset = |travel: i32, relative: u32| {
+            let range = i64::from(POSITION_RANGE);
+            ((i64::from(travel) * i64::from(relative) + range / 2) / range) as i32
+        };
         let pos = POINT {
-            x: px(m.bounds.origin.x.into())
-                + ((px(width) - size.cx).max(0) as f32 * o.x.min(100) as f32 / 100.).round() as i32,
-            y: px(m.bounds.origin.y.into())
-                + ((px(m.bounds.size.height.into()) - size.cy).max(0) as f32 * o.y.min(100) as f32
-                    / 100.)
-                    .round() as i32,
+            x: origin.x + offset(travel.x, position[0]),
+            y: origin.y + offset(travel.y, position[1]),
+        };
+        let geometry = Geometry {
+            rect: RECT {
+                left: pos.x,
+                top: pos.y,
+                right: pos.x + size.cx,
+                bottom: pos.y + size.cy,
+            },
+            origin,
+            travel,
+            position,
         };
         if let Some((prev, display, text)) = &self.last
             && *display == *m
@@ -110,26 +122,19 @@ impl Overlay {
             && (Options {
                 x: o.x,
                 y: o.y,
+                precise_position: o.precise_position,
                 ..*prev
             }) == o
         {
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    None,
-                    pos.x,
-                    pos.y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
-                );
+            if move_window(self.hwnd, pos) {
+                if let Some(input) = &self.positioning {
+                    input.update_geometry(geometry);
+                }
+                self.last = Some((o, m.clone(), strings));
             }
-            self.last = Some((o, m.clone(), strings));
             return;
         }
-        // Draw glyphs off-screen. For Transparent, the grayscale coverage
-        // becomes the alpha mask, so antialiased edges have no color fringe.
-        let transparent = o.theme.is_none();
+        // Draw glyphs in grayscale to produce an alpha mask without color fringes.
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -153,11 +158,6 @@ impl Overlay {
                 return;
             }
             let old = SelectObject(dc, bitmap.into());
-            let key = if transparent { 0 } else { 0x010203 };
-            let brush = GetStockObject(DC_BRUSH);
-            let old_brush = SelectObject(dc, brush);
-            let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-            SetDCBrushColor(dc, color(key));
             FillRect(
                 dc,
                 &RECT {
@@ -166,11 +166,10 @@ impl Overlay {
                     right: size.cx,
                     bottom: size.cy,
                 },
-                HBRUSH(brush.0),
+                HBRUSH(GetStockObject(BLACK_BRUSH).0),
             );
-            SetDCBrushColor(dc, color(colors.0));
-            let _ = RoundRect(dc, 0, 0, size.cx + 1, size.cy + 1, px(21.), px(21.));
             SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(0xffffff));
             let font = |height| {
                 CreateFontW(
                     -px(height),
@@ -192,13 +191,16 @@ impl Overlay {
             let label = font(12.);
             let number = font(16.);
             let old_font = SelectObject(dc, label.into());
-            let mut data = strings.iter();
+            let mut data = [""; LABELS.len()];
+            for (i, value) in o.selected().zip(&strings) {
+                data[i] = value;
+            }
             for (row, indices) in grid.iter().enumerate() {
                 let y = 6. + row as f32 * 29.;
-                for (col, &i) in indices.iter().enumerate() {
+                for (col, &metric) in indices.iter().enumerate() {
+                    let Some(i) = metric else { continue };
                     let x = 6. + col as f32 * 134.;
                     SelectObject(dc, label.into());
-                    SetTextColor(dc, color(if transparent { 0xffffff } else { colors.1 }));
                     let _ = TextOutW(
                         dc,
                         px(x + 6.),
@@ -206,52 +208,39 @@ impl Overlay {
                         &LABELS[i].encode_utf16().collect::<Vec<_>>(),
                     );
                     SelectObject(dc, number.into());
-                    SetTextColor(dc, color(o.ink()));
                     let _ = TextOutW(
                         dc,
                         px(x + 70.),
                         px(y + 4.),
-                        &data.next().unwrap().encode_utf16().collect::<Vec<_>>(),
+                        &data[i].encode_utf16().collect::<Vec<_>>(),
                     );
                 }
             }
             let _ = GdiFlush();
             let pixels =
                 std::slice::from_raw_parts_mut(bits.cast::<u32>(), (size.cx * size.cy) as usize);
-            if transparent {
-                let width = size.cx as usize;
-                let cell = px(134.) as usize;
-                let tones: Vec<_> = (0..width)
-                    .map(|x| {
-                        if (x.saturating_sub(px(6.) as usize)) % cell < px(66.) as usize {
-                            colors.1
-                        } else {
-                            o.ink()
-                        }
-                    })
-                    .collect();
-                // Walk backwards so the previous scanline still holds the
-                // original coverage for a one-pixel drop shadow.
-                for i in (0..pixels.len()).rev() {
-                    let a = pixels[i] & 255;
-                    let shadow = if i >= width {
-                        (pixels[i - width] & 255) * (255 - a) / 320
+            let width = size.cx as usize;
+            let cell = px(134.) as usize;
+            let label_color = o.label_color();
+            let tones: Vec<_> = (0..width)
+                .map(|x| {
+                    if (x.saturating_sub(px(6.) as usize)) % cell < px(66.) as usize {
+                        label_color
                     } else {
-                        0
-                    };
-                    pixels[i] = premultiply(tones[i % width], a) + (shadow << 24);
-                }
-            } else {
-                let glass = o.theme == Some(Background::Glass);
-                for pixel in pixels {
-                    *pixel = if *pixel == key {
-                        0
-                    } else if glass && *pixel == colors.0 {
-                        premultiply(*pixel, 210)
-                    } else {
-                        *pixel | 0xff000000
-                    };
-                }
+                        0xffffff
+                    }
+                })
+                .collect();
+            // Walk backwards so the previous scanline still holds the
+            // original coverage for a one-pixel drop shadow.
+            for i in (0..pixels.len()).rev() {
+                let a = pixels[i] & 255;
+                let shadow = if i >= width {
+                    (pixels[i - width] & 255) * (255 - a) / 320
+                } else {
+                    0
+                };
+                pixels[i] = premultiply(tones[i % width], a) + (shadow << 24);
             }
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -271,8 +260,6 @@ impl Overlay {
                 ULW_ALPHA,
             );
             SelectObject(dc, old_font);
-            SelectObject(dc, old_brush);
-            SelectObject(dc, old_pen);
             SelectObject(dc, old);
             let _ = DeleteObject(label.into());
             let _ = DeleteObject(number.into());
@@ -291,6 +278,9 @@ impl Overlay {
                         SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
                     );
                 }
+                if let Some(input) = &self.positioning {
+                    input.update_geometry(geometry);
+                }
                 self.last = Some((o, m.clone(), strings));
             }
         }
@@ -298,8 +288,122 @@ impl Overlay {
 }
 impl Drop for Overlay {
     fn drop(&mut self) {
+        drop(self.positioning.take());
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+    fn pump_input() {
+        let until = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < until {
+            let mut msg = MSG::default();
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    #[ignore = "interactive: uses the mouse and Ctrl on the Windows desktop"]
+    fn live_vertical_overlay_drag() {
+        let monitor = crate::windows::display::monitors()
+            .into_iter()
+            .find(|m| m.primary)
+            .unwrap();
+        let mut view = Overlay::new().unwrap();
+        let mut options = Options {
+            x: 20,
+            y: 30,
+            mask: 0xfff,
+            grouped: true,
+            vertical_groups: true,
+            ..Options::default()
+        };
+        let values = [
+            144., 137., 98., 6.9, 34., 92., 12.8, 6.4, 62., 54., 58., 31.,
+        ]
+        .map(Some);
+        view.draw(&monitor, options, &values);
+        pump_input();
+        let mut rect = RECT::default();
+        let mut cursor = POINT::default();
+        unsafe {
+            GetWindowRect(view.hwnd, &mut rect).unwrap();
+            GetCursorPos(&mut cursor).unwrap();
+        }
+        view.verify_position(rect.left, rect.top);
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_LCONTROL,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let mouse = |flags, dx, dy| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let send = |input| unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+        let x = rect.left + 20;
+        let y = rect.top + 20;
+        let foreground = unsafe { GetForegroundWindow() };
+        unsafe { SetCursorPos(x, y).unwrap() };
+        let ctrl_down = send(key(KEYBD_EVENT_FLAGS(0)));
+        pump_input();
+        let left_down = send(mouse(MOUSEEVENTF_LEFTDOWN, 0, 0));
+        pump_input();
+        let steps = std::array::from_fn::<_, 3, _>(|_| {
+            let sent = send(mouse(MOUSEEVENTF_MOVE, 10, 7));
+            pump_input();
+            let mut pointer = POINT::default();
+            let mut bounds = RECT::default();
+            let observed = unsafe {
+                GetCursorPos(&mut pointer).and_then(|_| GetWindowRect(view.hwnd, &mut bounds))
+            };
+            (sent, observed, pointer, bounds)
+        });
+        let left_up = send(mouse(MOUSEEVENTF_LEFTUP, 0, 0));
+        let ctrl_up = send(key(KEYEVENTF_KEYUP));
+        pump_input();
+        unsafe { SetCursorPos(cursor.x, cursor.y).unwrap() };
+        assert_eq!([ctrl_down, left_down, left_up, ctrl_up], [1; 4]);
+        let mut previous = POINT { x, y };
+        for (sent, observed, pointer, bounds) in steps {
+            assert_eq!(sent, 1);
+            observed.unwrap();
+            assert!(
+                pointer.x > previous.x && pointer.y > previous.y,
+                "relative mouse input did not advance the cursor: {previous:?} → {pointer:?}"
+            );
+            assert_eq!((bounds.left, bounds.top), (pointer.x - 20, pointer.y - 20));
+            previous = pointer;
+        }
+        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+        let (left, top) = (previous.x - 20, previous.y - 20);
+        view.verify_position(left, top);
+        options.set_position(view.take_position().unwrap());
+        view.draw(&monitor, options, &values);
+        view.verify_position(left, top);
     }
 }

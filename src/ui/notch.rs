@@ -1917,6 +1917,15 @@ impl Notch {
     }
 
     fn sync_meter(&mut self, cx: &mut App) {
+        if let Some(position) = self.meter.take_position()
+            && let Err(err) = super::settings::update_settings(
+                &self.appearance,
+                |s| s.meter.set_position(position),
+                cx,
+            )
+        {
+            eprintln!("Failed to save FPS meter position: {err}");
+        }
         let settings = self.appearance.read(cx);
         if !settings.meter.enabled && !self.meter.active() {
             return;
