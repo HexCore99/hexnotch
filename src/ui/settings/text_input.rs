@@ -54,6 +54,11 @@ impl EventEmitter<TextChanged> for TextInput {}
 const ROW: f32 = 17.;
 
 impl TextInput {
+    pub(in crate::ui) fn tab_stop(mut self) -> Self {
+        self.focus = self.focus.tab_stop(true).tab_index(0);
+        self
+    }
+
     pub(in crate::ui) fn wrapped(mut self) -> Self {
         self.wrap = true;
         self.vertical_padding = 3.;

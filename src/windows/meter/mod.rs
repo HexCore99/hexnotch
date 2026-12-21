@@ -1,11 +1,14 @@
 mod frames;
+mod games;
 mod overlay;
 mod positioning;
 mod sensors;
 
 use super::{display::Monitor, task_manager::sys};
+pub use games::{GameRules, foreground_executable, is_executable};
 use positioning::POSITION_RANGE;
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 // Call after dropping the meter so the SDK can close before Windows tears down its threads.
 pub fn finish_capture() {
@@ -221,10 +224,12 @@ fn move_item(order: &mut [usize], item: usize, to: usize) {
 
 #[derive(Default)]
 pub struct Meter {
+    detector: games::Detector,
     overlay: Option<overlay::Overlay>,
     sensors: Option<sensors::Worker>,
     trace: Option<frames::Trace>,
     tracing: bool,
+    last_frame_target: Option<Instant>,
     values: [Option<f64>; 12],
 }
 impl Meter {
@@ -242,22 +247,80 @@ impl Meter {
             view.draw(m, options, &self.values)
         }
     }
+    #[cfg(test)]
     pub fn sync(&mut self, options: Options, monitor: Option<&Monitor>) {
+        self.sync_with_rules(options, &GameRules::default(), monitor);
+    }
+
+    pub fn sync_with_rules(
+        &mut self,
+        options: Options,
+        rules: &GameRules,
+        monitor: Option<&Monitor>,
+    ) {
         let Some(m) = monitor.filter(|_| options.enabled) else {
             *self = Self::default();
             return;
         };
-        let frames = options.mask & 15 != 0 || options.mask & 0xfff == 0;
+        let (hwnd, pid) = games::foreground();
+        let game = if options.games || !rules.excluded.is_empty() {
+            self.detector.classify(pid, options.games, rules)
+        } else {
+            games::Match::Unknown
+        };
+        let probe = game == games::Match::NeedsFrames && games::fullscreen(hwnd);
+        let allowed =
+            game != games::Match::Excluded && (!options.games || game == games::Match::Game);
+        self.sync_readings(
+            options,
+            m,
+            if allowed || probe { pid } else { 0 },
+            allowed,
+            probe,
+        );
+    }
+
+    #[cfg(test)]
+    fn sync_target(&mut self, options: Options, m: &Monitor, pid: u32) {
+        self.sync_readings(options, m, pid, !options.games || pid != 0, false);
+    }
+
+    fn sync_readings(
+        &mut self,
+        options: Options,
+        m: &Monitor,
+        pid: u32,
+        allowed: bool,
+        probe: bool,
+    ) {
+        let show_fps = options.mask & 15 != 0 || options.mask & 0xfff == 0;
+        if pid != 0 {
+            self.last_frame_target = Some(Instant::now());
+        }
+        // Keep capture warm across brief focus changes without tracing the
+        // desktop indefinitely in Games mode.
+        let frames = probe
+            || show_fps
+                && (!options.games
+                    || self
+                        .last_frame_target
+                        .is_some_and(|at| at.elapsed() < Duration::from_secs(4)));
         if self.tracing != frames {
             self.tracing = frames;
             self.trace = if frames { frames::Trace::start() } else { None };
         }
-        let rates = self
+        let (rates, sustained) = self
             .trace
             .as_ref()
-            .map(|t| t.sample(options.games))
+            .map(|t| t.sample(pid))
             .unwrap_or_default();
-        self.values[..4].copy_from_slice(&rates);
+        self.values[..4].copy_from_slice(if show_fps { &rates } else { &[None; 4] });
+        if !(allowed || probe && sustained) {
+            self.overlay = None;
+            self.sensors = None;
+            self.values[4..].fill(None);
+            return;
+        }
         let mask = options.mask & 0xff0;
         if self.sensors.as_ref().map_or(0, |s| s.mask) != mask {
             self.sensors = (mask != 0).then(|| sensors::Worker::start(mask));
@@ -279,6 +342,44 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "shows the overlay on an interactive Windows desktop"]
+    fn live_tracking_modes_control_overlay_visibility() {
+        let monitor = crate::windows::display::monitors()
+            .into_iter()
+            .find(|m| m.primary)
+            .unwrap();
+        let mut meter = Meter::default();
+        let mut options = Options {
+            enabled: true,
+            games: true,
+            mask: 1 << 6,
+            x: 0,
+            y: 0,
+            ..Default::default()
+        };
+        meter.sync_target(options, &monitor, 0);
+        assert!(meter.overlay.is_none());
+        assert!(meter.sensors.is_none());
+
+        meter.sync_target(options, &monitor, 42);
+        meter.overlay.as_ref().unwrap().verify_position(0, 0);
+
+        meter.sync_target(options, &monitor, 0);
+        meter.preview(options, &monitor);
+        assert!(meter.overlay.is_none());
+        assert!(meter.sensors.is_none());
+
+        options.games = false;
+        meter.sync_target(options, &monitor, 0);
+        meter.overlay.as_ref().unwrap().verify_position(0, 0);
+
+        options.games = true;
+        meter.sync_target(options, &monitor, 0);
+        assert!(meter.overlay.is_none());
+    }
+
     #[test]
     #[ignore = "shows the actual overlay on an interactive Windows desktop"]
     fn live_meter() {

@@ -42,7 +42,7 @@ struct GitHubAsset {
     browser_download_url: String,
 }
 
-fn agent(timeout: Duration, redirects: u32) -> ureq::Agent {
+pub(crate) fn agent(timeout: Duration, redirects: u32) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(redirects)

@@ -1,0 +1,14 @@
+name = "hexnotch-feedback"
+main = "index.mjs"
+compatibility_date = "2026-12-21"
+compatibility_flags = ["fetch_redirect_error"]
+
+[[ratelimits]]
+name = "REPORTS_PER_IP"
+namespace_id = "91801"
+simple = { limit = 4, period = 60 }
+
+[[ratelimits]]
+name = "REPORTS_PER_LOCATION"
+namespace_id = "91802"
+simple = { limit = 12, period = 60 }

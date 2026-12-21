@@ -3,10 +3,34 @@ use super::{
     slider::{Drag, SliderPage},
     *,
 };
-use crate::windows::meter::{GROUPS, LABELS, METRIC_GROUP, Options, format_value};
+use crate::windows::meter::{GROUPS, LABELS, METRIC_GROUP, Options, format_value, is_executable};
+use std::path::PathBuf;
 use std::time::Instant;
 const ROW: f32 = 36.;
 const AQUA: u32 = 0x61e4ec;
+
+pub(super) fn tip_callout(icon: &'static str, text: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(0x345652))
+        .bg(rgb(0x213331))
+        .px(px(11.))
+        .py(px(8.))
+        .text_size(px(12.))
+        .text_color(rgb(0xe1f2ef))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(14.))
+                .flex_none()
+                .text_color(rgb(AQUA)),
+        )
+        .child(div().min_w_0().child(text))
+}
 
 #[derive(Clone, Copy)]
 struct Motion {
@@ -23,6 +47,7 @@ pub(super) struct MeterPage {
     last_frame: Instant,
     picker: Picker,
     failed: bool,
+    app_error: Option<&'static str>,
     fps_unavailable: Entity<bool>,
     notch: WeakEntity<crate::ui::notch::Notch>,
     admin: bool,
@@ -50,6 +75,7 @@ impl MeterPage {
             settings,
             drag: None,
             failed: false,
+            app_error: None,
             fps_unavailable,
             notch,
             admin: crate::windows::startup::is_administrator(),
@@ -58,6 +84,93 @@ impl MeterPage {
     fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Options)) {
         self.failed = update_settings(&self.settings, |s| edit(&mut s.meter), cx).is_err();
         cx.notify();
+    }
+    fn choose_app(&mut self, include: bool, cx: &mut Context<Self>) {
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose an executable".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let selection = selection.await;
+            let _ = this.update(cx, |page, cx| {
+                page.app_error = match selection {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next().filter(|p| is_executable(p)) {
+                            page.failed = update_settings(
+                                &page.settings,
+                                |s| s.meter_games.set(path, include),
+                                cx,
+                            )
+                            .is_err();
+                            None
+                        } else {
+                            Some("Choose an .exe file.")
+                        }
+                    }
+                    Ok(Ok(None)) => None,
+                    _ => Some("Couldn’t open the executable picker."),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn app_group(
+        title: &'static str,
+        button: &'static str,
+        paths: &[PathBuf],
+        include: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let rows = paths.iter().enumerate().map(|(i, path)| {
+            let label = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            let full_path = path.display().to_string();
+            let path = path.clone();
+            setting_row(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .py(px(5.))
+                    .child(div().truncate().child(label))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED_TEXT))
+                            .child(full_path),
+                    ),
+                div()
+                    .id((title, i))
+                    .child(
+                        action("Remove", true).on_press(cx.listener(move |page, _, _, cx| {
+                            page.failed = update_settings(
+                                &page.settings,
+                                |s| s.meter_games.remove(&path),
+                                cx,
+                            )
+                            .is_err();
+                            cx.notify();
+                        })),
+                    ),
+            )
+        });
+        let add = setting_row(
+            if paths.is_empty() {
+                "No executables added"
+            } else {
+                "Add an executable"
+            },
+            action(button, true)
+                .on_press(cx.listener(move |page, _, _, cx| page.choose_app(include, cx))),
+        );
+        setting_group(title, rows.chain([add]))
     }
     fn pointer(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(Motion {
@@ -152,6 +265,9 @@ impl ColorPage for MeterPage {
 impl Render for MeterPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut o = self.settings.read(cx).meter;
+        let rules = &self.settings.read(cx).meter_games;
+        let included = Self::app_group("My games", "Add game", &rules.included, true, cx);
+        let excluded = Self::app_group("Excluded apps", "Exclude app", &rules.excluded, false, cx);
         if let Some(Motion { id, top, group, .. }) = self.motion {
             let to = (top / ROW).round() as usize;
             if group {
@@ -162,13 +278,27 @@ impl Render for MeterPage {
         }
         let row = || div().flex().flex_wrap().items_center().gap(px(6.));
         let group = |items: Div| items.p(px(10.)).rounded_xl().bg(rgb(0x28282a));
-        let targets = row().children([("Games", true), ("Any foreground app", false)].map(
-            |(label, games)| {
-                chip(label, o.games == games).on_press(
-                    cx.listener(move |page, _, _, cx| page.change(cx, |o| o.games = games)),
+        let targets = row()
+            .when(o.games, |d| {
+                d.child(
+                    div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded_md()
+                        .bg(rgb(0x473922))
+                        .text_color(rgb(0xffd28b))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Beta"),
                 )
-            },
-        ));
+            })
+            .children(
+                [("Games", true), ("Any foreground app", false)].map(|(label, games)| {
+                    chip(label, o.games == games).on_press(
+                        cx.listener(move |page, _, _, cx| page.change(cx, |o| o.games = games)),
+                    )
+                }),
+            );
         let metrics = [
             "FPS",
             "Average FPS",
@@ -410,36 +540,40 @@ impl Render for MeterPage {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .max_w(px(100.))
                                 .when_some(i, |cell, i| cell.child(preview_cell(i)))
                         }))
                 })
                 .collect()
-        } else if o.grouped {
+        } else {
             o.grid(LABELS.len())
                 .into_iter()
                 .map(|indices| {
-                    row().gap_x(px(18.)).children(
-                        indices
-                            .chunk_by(|&a, &b| METRIC_GROUP[a] == METRIC_GROUP[b])
-                            .map(|group| {
-                                row()
-                                    .gap(px(10.))
-                                    .children(group.iter().copied().map(preview_cell))
-                            }),
-                    )
+                    let preview_row = row().gap_x(px(18.));
+                    if o.grouped {
+                        preview_row.children(
+                            indices
+                                .chunk_by(|&a, &b| METRIC_GROUP[a] == METRIC_GROUP[b])
+                                .map(|group| {
+                                    row()
+                                        .gap(px(10.))
+                                        .children(group.iter().copied().map(preview_cell))
+                                }),
+                        )
+                    } else {
+                        preview_row.children(indices.into_iter().map(preview_cell))
+                    }
                 })
                 .collect()
-        } else {
-            vec![
-                row()
-                    .gap_x(px(18.))
-                    .children(o.selected().map(preview_cell)),
-            ]
         };
         let preview = div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(if o.grouped && o.vertical_groups {
+                2.
+            } else {
+                4.
+            }))
             .rounded_xl()
             .text_color(rgb(0xffffff))
             .p(px(12.))
@@ -493,6 +627,12 @@ impl Render for MeterPage {
                 }))
             })
             .child(header)
+            .when(o.games, |d| d.child(included))
+            .child(excluded)
+            .when(o.games, |d| {
+                d.child(note("Set shortcuts to add or exclude the current app while it’s in the foreground."))
+            })
+            .when_some(self.app_error, |d, error| d.child(note(error)))
             .child(preview)
             .child(Self::colors(
                 &self.picker,
@@ -520,7 +660,7 @@ impl Render for MeterPage {
                     Self::slider(1, o.y, true, AQUA, cx),
                 ],
             ))
-            .child(note("Hold Ctrl and left-drag the meter to move it."))
+            .child(tip_callout("menu-info.svg", "Hold Ctrl and left-drag the meter to move it."))
             .when(self.failed, |p| p.child(save_error()))
     }
 }

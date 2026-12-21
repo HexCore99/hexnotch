@@ -38,6 +38,7 @@ jobs:
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
           WI_NOTCH_PORTABLE_RELEASE: '1'
+          HEXNOTCH_FEEDBACK_URL: ${{ vars.HEXNOTCH_FEEDBACK_URL }}
         run: |
           $metadataJson = cargo +stable metadata --locked --no-deps --format-version 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

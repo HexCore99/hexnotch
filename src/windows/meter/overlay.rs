@@ -83,10 +83,16 @@ impl Overlay {
         }
         let px = |v: f32| (v * m.scale).round() as i32;
         let width = f32::from(m.bounds.size.width);
-        let grid = o.layout(((width - 12.) / 134.) as usize);
+        let (cell_width, row_height, value_offset) = if o.grouped && o.vertical_groups {
+            (114., 23., 50.)
+        } else {
+            (134., 29., 70.)
+        };
+        let grid = o.layout(((width - 12.) / cell_width) as usize);
+        let columns = grid.iter().map(Vec::len).max().unwrap_or(1);
         let size = SIZE {
-            cx: px(12. + grid.iter().map(Vec::len).max().unwrap_or(1) as f32 * 134.),
-            cy: px(12. + grid.len() as f32 * 29.),
+            cx: px(12. + columns as f32 * cell_width),
+            cy: px(12. + grid.len() as f32 * row_height),
         };
         let origin = POINT {
             x: px(m.bounds.origin.x.into()),
@@ -196,10 +202,10 @@ impl Overlay {
                 data[i] = value;
             }
             for (row, indices) in grid.iter().enumerate() {
-                let y = 6. + row as f32 * 29.;
+                let y = 6. + row as f32 * row_height;
                 for (col, &metric) in indices.iter().enumerate() {
                     let Some(i) = metric else { continue };
-                    let x = 6. + col as f32 * 134.;
+                    let x = 6. + col as f32 * cell_width;
                     SelectObject(dc, label.into());
                     let _ = TextOutW(
                         dc,
@@ -210,7 +216,7 @@ impl Overlay {
                     SelectObject(dc, number.into());
                     let _ = TextOutW(
                         dc,
-                        px(x + 70.),
+                        px(x + value_offset),
                         px(y + 4.),
                         &data[i].encode_utf16().collect::<Vec<_>>(),
                     );
@@ -220,17 +226,12 @@ impl Overlay {
             let pixels =
                 std::slice::from_raw_parts_mut(bits.cast::<u32>(), (size.cx * size.cy) as usize);
             let width = size.cx as usize;
-            let cell = px(134.) as usize;
             let label_color = o.label_color();
-            let tones: Vec<_> = (0..width)
-                .map(|x| {
-                    if (x.saturating_sub(px(6.) as usize)) % cell < px(66.) as usize {
-                        label_color
-                    } else {
-                        0xffffff
-                    }
-                })
-                .collect();
+            let mut tones = vec![0xffffff; width];
+            for col in 0..columns {
+                let x = 6. + col as f32 * cell_width;
+                tones[px(x) as usize..px(x + value_offset - 4.) as usize].fill(label_color);
+            }
             // Walk backwards so the previous scanline still holds the
             // original coverage for a one-pixel drop shadow.
             for i in (0..pixels.len()).rev() {
