@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod controls;
 pub mod display;
 pub mod file_drag;
+mod gpu;
 pub mod hotkeys;
 pub mod media;
 pub mod meter;

@@ -2,7 +2,9 @@ use super::sys;
 use crate::windows::{popups::brightness::connect_namespace, task_manager::calc};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use std::time::Duration;
-use windows::Win32::Foundation::LUID;
+mod core_temp;
+mod cpu;
+use crate::windows::gpu::Gpu;
 use windows::{
     Win32::System::{
         Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
@@ -26,19 +28,14 @@ impl Worker {
                 mask & 0xf00 != 0 && unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
             let mut hardware = None;
             let mut pdh = None;
-            let mut nvml = None;
+            let mut gpu = Gpu::default();
+            let mut cpu = None;
             let mut prev = sys::system_times();
-            let nvidia = if mask & 0xa00 != 0 {
-                sys::nvidia_luid()
-            } else {
-                None
-            };
-            let mut adapters = Vec::new();
             let mut tick = 0;
             loop {
                 if tick % 30 == 0 {
-                    if mask & 0x200 != 0 {
-                        adapters = adapter_ids();
+                    if mask & 0x500 != 0 && cpu.is_none() {
+                        cpu = cpu::Cpu::open();
                     }
                     if com && hardware.is_none() {
                         hardware = connect_namespace(r"ROOT\LibreHardwareMonitor")
@@ -55,27 +52,35 @@ impl Worker {
                 prev = now;
                 let (used, total) = sys::memory();
                 values[2] = (total > 0).then_some(used as f64 / 1073741824.);
+                let mut instances = Vec::new();
                 if let Some(query) = &pdh {
                     query.collect();
-                    let instances = query.gpu_instances();
+                    instances = query.gpu_instances();
                     values[1] = calc::gpu_percent(&instances).map(f64::from);
                     values[3] = query.vram_bytes().map(|b| b / 1073741824.);
-                    values[5] = adapters
-                        .iter()
-                        .filter(|id| calc::luid_busy(&instances, id.LowPart))
-                        .find_map(|&id| gpu_temperature(id));
-                    if nvidia.is_some_and(|id| calc::luid_busy(&instances, id)) {
-                        let driver = nvml.get_or_insert_with(sys::Nvml::load);
-                        if let Some(driver) = driver {
-                            values[5] = values[5].or_else(|| driver.temperature().map(f64::from));
-                            values[7] = driver.watts();
-                        }
+                }
+                if mask & 0xa00 != 0 {
+                    (values[5], values[7]) = gpu.sample(&instances, mask & 0x800 != 0);
+                }
+                if let Some(cpu) = &mut cpu {
+                    if mask & 0x100 != 0 {
+                        values[4] = cpu.temperature();
+                    }
+                    if mask & 0x400 != 0 {
+                        values[6] = cpu.watts();
                     }
                 }
                 if let Some(service) = &hardware
                     && read_sensors(service, &mut values).is_err()
                 {
                     hardware = None
+                }
+                if ((mask & 0x100 != 0 && values[4].is_none())
+                    || (mask & 0x400 != 0 && values[6].is_none()))
+                    && let Some((temp, power)) = core_temp::sample()
+                {
+                    values[4] = values[4].or(temp);
+                    values[6] = values[6].or(power);
                 }
                 let _ = tx.try_send(values);
                 tick += 1;
@@ -97,50 +102,6 @@ impl Worker {
             _stop: stop,
         }
     }
-}
-
-fn adapter_ids() -> Vec<LUID> {
-    use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
-    };
-    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
-        return vec![];
-    };
-    (0..16)
-        .map_while(|i| unsafe { factory.EnumAdapters1(i).ok() })
-        .filter_map(|a| {
-            let d = unsafe { a.GetDesc1() }.ok()?;
-            (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0).then_some(d.AdapterLuid)
-        })
-        .collect()
-}
-fn gpu_temperature(id: LUID) -> Option<f64> {
-    use windows::Wdk::Graphics::Direct3D::*;
-    let mut adapter = D3DKMT_OPENADAPTERFROMLUID {
-        AdapterLuid: id,
-        ..Default::default()
-    };
-    unsafe { D3DKMTOpenAdapterFromLuid(&mut adapter) }
-        .ok()
-        .ok()?;
-    let mut data = D3DKMT_ADAPTER_PERFDATA::default();
-    let mut query = D3DKMT_QUERYADAPTERINFO {
-        hAdapter: adapter.hAdapter,
-        Type: KMTQAITYPE_ADAPTERPERFDATA,
-        pPrivateDriverData: std::ptr::from_mut(&mut data).cast(),
-        PrivateDriverDataSize: size_of_val(&data) as u32,
-    };
-    let status = unsafe { D3DKMTQueryAdapterInfo(&mut query) };
-    unsafe {
-        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
-            hAdapter: adapter.hAdapter,
-        });
-    }
-    status.ok().ok()?;
-    // WDDM reports tenths of a degree. Power here is a percentage, not watts.
-    (1..=1500)
-        .contains(&data.Temperature)
-        .then_some(data.Temperature as f64 / 10.)
 }
 
 fn read_sensors(
@@ -177,7 +138,8 @@ fn read_sensors(
         };
         if let Ok(v) = f64::try_from(&value)
             && v.is_finite()
-            && v >= 0.
+            && v > 0.
+            && v <= if power { 2000. } else { 150. }
         {
             if primary {
                 values[4 + index].get_or_insert(v);
@@ -195,15 +157,23 @@ fn read_sensors(
 // Keep package readings ahead of individual cores regardless of WMI row order.
 fn sensor_slot(name: &str, power: bool) -> Option<(usize, bool)> {
     match (power, name) {
-        (false, "CPU Package" | "Core (Tctl/Tdie)" | "CPU (Tctl/Tdie)" | "CPU Tctl/Tdie") => {
-            Some((0, true))
-        }
+        (
+            false,
+            "CPU Package" | "Core (Tctl/Tdie)" | "CPU (Tctl/Tdie)" | "CPU Tctl/Tdie"
+            | "Core (Tdie)" | "CPU Die (average)",
+        ) => Some((0, true)),
         (false, n) if n.starts_with("CPU Core #") || n.starts_with("Core #") => Some((0, false)),
         (false, "GPU Core" | "GPU Temperature" | "GPU Package") => Some((1, true)),
         (true, "CPU Package" | "CPU Package Power" | "Package") => Some((2, true)),
-        (true, "GPU Total Board Power" | "GPU Board Power" | "GPU Package" | "GPU Power") => {
-            Some((3, true))
-        }
+        (
+            true,
+            "GPU Total Board Power"
+            | "GPU Board Power"
+            | "GPU Package Power"
+            | "GPU Total"
+            | "GPU Package"
+            | "GPU Power",
+        ) => Some((3, true)),
         (true, "GPU Core" | "GPU ASIC Power") => Some((3, false)),
         _ => None,
     }

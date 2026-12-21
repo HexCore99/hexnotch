@@ -129,19 +129,36 @@ pub(super) trait SliderPage: Sized + 'static {
                     ),
             )
             .child(
-                div()
-                    .absolute()
-                    .top(px(8.))
-                    .left(relative(fraction))
-                    .ml(px(-6.))
-                    .size(px(12.))
-                    .rounded_full()
-                    .bg(rgb(0xffffff)),
-            )
-            .child(
                 canvas(
-                    move |b, _, _| start.set((b.origin.x, b.size.width)),
-                    |_, (), _, _| {},
+                    move |bounds, w, cx| {
+                        start.set((bounds.origin.x, bounds.size.width));
+                        let state = w.use_keyed_state(("slider-thumb", row), cx, |_, _| {
+                            Cell::new((fraction, None::<std::time::Instant>))
+                        });
+                        let cell = state.read(cx);
+                        let (previous, mut changed) = cell.get();
+                        if fraction != previous {
+                            changed = (!cx.reduce_motion()).then(std::time::Instant::now);
+                            cell.set((fraction, changed));
+                        }
+                        let mut radius = 6.;
+                        if let Some(start) = changed
+                            && !cx.reduce_motion()
+                        {
+                            let t = start.elapsed().as_secs_f32() / 0.24;
+                            if t < 1. {
+                                radius += 2. * (1. - t).powi(2);
+                                w.request_animation_frame();
+                            }
+                        }
+                        let center = bounds.origin
+                            + point(bounds.size.width * fraction, bounds.size.height / 2.);
+                        let r = px(radius);
+                        Bounds::new(center - point(r, r), size(r * 2., r * 2.))
+                    },
+                    |_, thumb, w, _| {
+                        w.paint_quad(fill(thumb, rgb(0xffffff)).corner_radii(px(8.)));
+                    },
                 )
                 .absolute()
                 .inset_0(),

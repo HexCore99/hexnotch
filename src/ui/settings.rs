@@ -1,11 +1,13 @@
 mod animation;
 mod appearance;
 mod clipboard;
+mod color;
 mod display;
 mod general;
 mod meter;
 mod notifications;
 mod pages;
+mod permissions;
 mod pomodoro;
 mod popups;
 mod prayer;
@@ -15,12 +17,13 @@ mod slider;
 pub(super) mod text_input;
 mod update;
 
-use crate::ui::button::PressFeedback;
+mod motion;
 use animation::AnimationPage;
 use appearance::AppearancePage;
 use display::DisplayPage;
 use general::GeneralPage;
 use gpui::{prelude::*, *};
+use motion::{Button, PressFeedback};
 use notifications::NotificationsPage;
 use pomodoro::PomodoroPage;
 use prayer::PrayerPage;
@@ -38,19 +41,19 @@ const MUTED_TEXT: u32 = 0xa8a8aa;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
     General,
-    Appearance,
-    Animation,
-    Popups,
-    Pages,
-    Display,
-    Notifications,
-    Clipboard,
-    PrayerTimes,
-    Pomodoro,
-    Search,
-    Meter,
     Shortcuts,
     Update,
+    Appearance,
+    Pages,
+    Display,
+    Animation,
+    Popups,
+    Clipboard,
+    Search,
+    Meter,
+    Pomodoro,
+    PrayerTimes,
+    Notifications,
 }
 
 impl Page {
@@ -83,7 +86,7 @@ impl Page {
             Self::Popups => "Choose which events briefly appear in the notch.",
             Self::Notifications => "Preview each alert or choose a custom WAV file.",
             Self::Clipboard => "Choose how many items to keep and whether to save them on this PC.",
-            Self::Meter => "Drag readings or groups to reorder them.",
+            Self::Meter => "Missing FPS or GPU readings? Try running HexNotch as administrator.",
             Self::Search => "Search includes subfolders. Installed apps are always searchable.",
             Self::PrayerTimes => "Choose your city and when to receive prayer reminders.",
             Self::Pomodoro => "Name your focus sessions and customize break reminders.",
@@ -98,6 +101,7 @@ impl Page {
 pub struct SettingsView {
     _icon: Option<crate::windows::tray::SettingsIcon>,
     page: Page,
+    transition: Option<(std::time::Instant, f32)>,
     general_page: Entity<GeneralPage>,
     appearance_page: Entity<AppearancePage>,
     animation_page: Entity<AnimationPage>,
@@ -110,6 +114,7 @@ pub struct SettingsView {
     pomodoro_page: Entity<PomodoroPage>,
     shortcuts: shortcuts::Shortcuts,
     meter_page: Entity<meter::MeterPage>,
+    administrator: Entity<permissions::Administrator>,
     search_page: Entity<search::SearchPage>,
     update_page: Entity<UpdatePage>,
     updates: Entity<Updates>,
@@ -154,9 +159,12 @@ impl SettingsView {
                     .ok();
                 cx.new(|cx| {
                     cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+                    let administrator =
+                        cx.new(|cx| permissions::Administrator::new(appearance.clone(), cx));
                     Self {
                         _icon: icon,
                         page,
+                        transition: None,
                         shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
                         general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),
                         appearance_page: cx.new(|cx| AppearancePage::new(appearance.clone(), cx)),
@@ -177,7 +185,10 @@ impl SettingsView {
                                 cx,
                             )
                         }),
-                        search_page: cx.new(|_| search::SearchPage::new(appearance.clone(), notch)),
+                        administrator: administrator.clone(),
+                        search_page: cx.new(|_| {
+                            search::SearchPage::new(appearance.clone(), notch, administrator)
+                        }),
                         pomodoro_page: cx.new(|cx| PomodoroPage::new(appearance, cx)),
                         update_page: cx.new(|cx| UpdatePage::new(updates.clone(), cx)),
                         updates,
@@ -192,11 +203,23 @@ impl SettingsView {
             self.pages.update(cx, |pages, cx| pages.end_preview(cx));
         }
         self.shortcuts.recording = None;
+        if self.page != page {
+            self.transition = (!cx.reduce_motion()).then(|| {
+                (
+                    std::time::Instant::now(),
+                    if (page as usize) > (self.page as usize) {
+                        1.
+                    } else {
+                        -1.
+                    },
+                )
+            });
+        }
         self.page = page;
         cx.notify();
     }
 
-    fn sidebar_item(&self, page: Page, compact: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn sidebar_item(&self, page: Page, compact: bool, cx: &Context<Self>) -> Button {
         let selected = self.page == page;
         let update_available =
             page == Page::Update && self.updates.read(cx).available_version.is_some();
@@ -287,6 +310,19 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = window.viewport_size().height < px(644.);
+        let mut offset = 0.;
+        let mut opacity = 1.;
+        if let Some((start, direction)) = self.transition {
+            let t = start.elapsed().as_secs_f32() / 0.235;
+            if t < 1. && !cx.reduce_motion() {
+                let rest = (1. - t).powi(3);
+                offset = direction * 26. * rest;
+                opacity = 1. - 0.68 * rest;
+                window.request_animation_frame();
+            } else {
+                self.transition = None;
+            }
+        }
         let content = match self.page {
             Page::General => self.general_page.clone().into_any_element(),
             Page::Appearance => self.appearance_page.clone().into_any_element(),
@@ -300,6 +336,13 @@ impl Render for SettingsView {
             Page::Pomodoro => self.pomodoro_page.clone().into_any_element(),
             Page::Shortcuts => self.shortcuts_panel(cx).into_any_element(),
             Page::Meter => page_stack()
+                .child(self.administrator.clone())
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED_TEXT))
+                        .child("Direct CPU readings also require PawnIO."),
+                )
                 .child(self.shortcuts_panel(cx))
                 .child(self.meter_page.clone())
                 .into_any_element(),
@@ -308,6 +351,21 @@ impl Render for SettingsView {
         };
         div()
             .size_full()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                let key = &event.keystroke;
+                if key.key == "tab"
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && this.shortcuts.recording.is_none()
+                {
+                    if key.modifiers.shift {
+                        w.focus_prev(cx);
+                    } else {
+                        w.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .rounded_xl()
             .overflow_hidden()
@@ -408,6 +466,8 @@ impl Render for SettingsView {
                                     .window_control_area(WindowControlArea::Drag)
                                     .text_size(px(22.0))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .left(px(offset * 0.5))
+                                    .opacity(opacity)
                                     .child(self.page.title()),
                             )
                             .child(
@@ -436,6 +496,8 @@ impl Render for SettingsView {
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(rgb(MUTED_TEXT))
+                            .left(px(offset * 0.7))
+                            .opacity(opacity)
                             .child(self.page.description()),
                     )
                     .child(
@@ -444,7 +506,14 @@ impl Render for SettingsView {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(div().pb(px(20.)).child(content)),
+                            .overflow_x_hidden()
+                            .child(
+                                div()
+                                    .left(px(offset))
+                                    .opacity(opacity)
+                                    .pb(px(20.))
+                                    .child(content),
+                            ),
                     ),
             )
     }
@@ -485,7 +554,7 @@ fn page_stack() -> Div {
     div().flex().flex_col().gap(px(16.))
 }
 
-fn action(label: &'static str, enabled: bool) -> Stateful<Div> {
+fn action_base(label: &'static str) -> Stateful<Div> {
     div()
         .id(label)
         .flex_none()
@@ -498,6 +567,10 @@ fn action(label: &'static str, enabled: bool) -> Stateful<Div> {
         .text_size(px(12.))
         .bg(rgb(CONTROL_BACKGROUND))
         .child(label)
+}
+
+fn action(label: &'static str, enabled: bool) -> Stateful<Div> {
+    action_base(label)
         .when(!enabled, |d| d.opacity(0.45))
         .when(enabled, |d| {
             d.cursor_pointer()
@@ -564,21 +637,15 @@ fn setting_switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .flex_none()
         .w(px(34.0))
         .h(px(20.0))
-        .px(px(3.0))
-        .flex()
-        .items_center()
-        .when(on, |toggle| toggle.justify_end())
-        .rounded_full()
-        .bg(rgb(if on { 0x30c759 } else { 0x47474a }))
         .cursor_pointer()
-        .child(div().size(px(14.0)).rounded_full().bg(rgb(0xffffff)))
+        .child(motion::switch_track(on))
 }
 
 fn step_button(
     increase: bool,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     let label = if increase { "+" } else { "−" };
     setting_button(label, enabled, on_click)
 }
@@ -587,7 +654,7 @@ fn setting_button(
     label: &'static str,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     div()
         .id(label)
         .size(px(26.0))
@@ -603,8 +670,8 @@ fn setting_button(
             button
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                .on_press(on_click)
         })
+        .on_press_if(enabled, on_click)
 }
 
 fn save_error() -> Div {
@@ -612,4 +679,13 @@ fn save_error() -> Div {
         .text_size(px(12.0))
         .text_color(rgb(0xffa59c))
         .child("Couldn’t save settings. Changes apply for this session.")
+}
+
+fn chip(label: &'static str, on: bool) -> Stateful<Div> {
+    action_base(label)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.88))
+        .border_1()
+        .border_color(rgb(if on { 0x558982 } else { CONTROL_BACKGROUND }))
+        .when(on, |d| d.bg(rgb(0x1b403d)).text_color(rgb(0x98f7df)))
 }

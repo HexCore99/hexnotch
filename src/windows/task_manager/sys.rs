@@ -10,7 +10,7 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, FILETIME, FreeLibrary, HMODULE, STATUS_INFO_LENGTH_MISMATCH,
     UNICODE_STRING,
 };
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Storage::FileSystem::{
@@ -292,16 +292,6 @@ impl Drop for Pdh {
     fn drop(&mut self) {
         unsafe { PdhCloseQuery(self.query) };
     }
-}
-
-/// Low part of the LUID of the first NVIDIA adapter, if there is one.
-pub fn nvidia_luid() -> Option<u32> {
-    const NVIDIA: u32 = 0x10DE;
-    let f: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-    (0..8).find_map(|i| {
-        let d = unsafe { f.EnumAdapters1(i).ok()?.GetDesc1().ok()? };
-        (d.VendorId == NVIDIA).then_some(d.AdapterLuid.LowPart)
-    })
 }
 
 type NvmlFn0 = unsafe extern "C" fn() -> i32;

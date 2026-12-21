@@ -1,4 +1,4 @@
-use crate::ui::button::PressFeedback;
+use super::motion::PressFeedback;
 use gpui::{prelude::*, *};
 use windows::ApplicationModel::StartupTaskState;
 
@@ -107,15 +107,16 @@ impl GeneralPage {
             .when(self.startup_pending || status.is_some(), |toggle| {
                 toggle.opacity(0.5).cursor_default()
             })
-            .when(!self.startup_pending && status.is_none(), |toggle| {
-                toggle.on_press(cx.listener(move |page, _, _, cx| {
+            .on_press_if(
+                !self.startup_pending && status.is_none(),
+                cx.listener(move |page, _, _, cx| {
                     if page.packaged {
                         page.update_packaged_startup(page.startup_state.map(|_| !enabled), cx);
                     } else {
                         page.set_portable_startup(!enabled, cx);
                     }
-                }))
-            });
+                }),
+            );
         setting_group("Startup", [setting_row("Open on startup", toggle)]).when_some(
             self.startup_error.or(status),
             |group, message| {
@@ -139,7 +140,7 @@ impl GeneralPage {
         cx.notify();
     }
 
-    fn delay_button(increase: bool, enabled: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn delay_button(increase: bool, enabled: bool, cx: &Context<Self>) -> super::Button {
         step_button(
             increase,
             enabled,

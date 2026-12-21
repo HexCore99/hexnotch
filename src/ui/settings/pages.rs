@@ -1,9 +1,9 @@
+use super::motion::PressFeedback;
 use super::{
     MUTED_TEXT, save_error, setting_switch,
     slider::{Drag, SliderPage},
     update_settings,
 };
-use crate::ui::button::PressFeedback;
 use crate::{
     appearance::{AppearanceSettings, NotchPage as Page},
     icons::page_icon,

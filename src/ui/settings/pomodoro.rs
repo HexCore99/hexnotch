@@ -1,4 +1,4 @@
-use crate::ui::button::PressFeedback;
+use super::motion::PressFeedback;
 use gpui::{prelude::*, *};
 
 use super::{
@@ -152,8 +152,8 @@ impl PomodoroPage {
                 session_control("remove-session")
                     .tooltip(super::tip("Remove this session name."))
                     .cursor_pointer()
-                    .on_press(cx.listener(move |page, _, _, cx| page.remove(index, cx)))
-                    .child("−"),
+                    .child("−")
+                    .on_press(cx.listener(move |page, _, _, cx| page.remove(index, cx))),
             )
     }
 }
@@ -204,12 +204,12 @@ impl Render for PomodoroPage {
                             .items_center()
                             .gap(px(8.0))
                             .child(div().flex_1().min_w(px(0.0)).child(self.input.clone()))
-                            .child(super::action("Add", can_add).h(px(36.)).when(
-                                can_add,
-                                |button| {
-                                    button.on_press(cx.listener(|page, _, _, cx| page.add(cx)))
-                                },
-                            )),
+                            .child(
+                                super::action("Add", can_add).h(px(36.)).on_press_if(
+                                    can_add,
+                                    cx.listener(|page, _, _, cx| page.add(cx)),
+                                ),
+                            ),
                     ),
             )
             .when_some(self.error, |page, error| {

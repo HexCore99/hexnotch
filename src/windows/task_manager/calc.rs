@@ -171,12 +171,24 @@ pub fn gpu_percent(instances: &[(String, f64)]) -> Option<f32> {
     Some(busiest.min(100.0) as f32)
 }
 
-/// Whether any engine on the adapter with this LUID low part is doing work.
-pub fn luid_busy(instances: &[(String, f64)], luid_low: u32) -> bool {
-    let tag = format!("_0x{luid_low:08x}_");
+/// Rank adapters by total active engine time, including work in other processes.
+pub fn luid_activity(instances: &[(String, f64)], luid_low: u32) -> f64 {
     instances
         .iter()
-        .any(|(name, v)| *v > 0.0 && name.to_ascii_lowercase().contains(&tag))
+        .filter_map(|(name, v)| {
+            if *v <= 0. || !v.is_finite() {
+                return None;
+            }
+            let (_, luid) = name.split_once("_luid_")?;
+            let low = luid.split('_').nth(1)?;
+            let id = u32::from_str_radix(
+                low.strip_prefix("0x").or_else(|| low.strip_prefix("0X"))?,
+                16,
+            )
+            .ok()?;
+            (id == luid_low).then_some(*v)
+        })
+        .sum()
 }
 
 #[cfg(test)]
@@ -358,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn luid_busy_reads_engine_instances_for_that_adapter() {
+    fn luid_activity_reads_engine_instances_for_that_adapter() {
         let inst = [
             (
                 "pid_1_luid_0x00000000_0x0000D5A1_phys_0_eng_0_engtype_3D".to_string(),
@@ -369,7 +381,7 @@ mod tests {
                 4.0,
             ),
         ];
-        assert!(!luid_busy(&inst, 0xD5A1));
-        assert!(luid_busy(&inst, 0x11ABC));
+        assert_eq!(luid_activity(&inst, 0xD5A1), 0.);
+        assert_eq!(luid_activity(&inst, 0x11ABC), 4.);
     }
 }

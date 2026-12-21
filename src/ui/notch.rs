@@ -2505,7 +2505,7 @@ impl Notch {
                     page_width,
                     CHROME_HEIGHT + toolbar_height + self.notifications.list_height(),
                 ),
-                Mode::Preview(_) => (PREVIEW_WIDTH, PREVIEW_HEIGHT),
+                Mode::Preview(_) => (page_width, PREVIEW_HEIGHT),
             }
         };
         let extra_height = if !calendar_open
@@ -2540,7 +2540,7 @@ impl Notch {
             let duration = Duration::from_millis(settings.animation.duration_ms(expanding).into());
             self.target_size = target;
             self.animation = (current_size != target).then(|| {
-                if brightness.is_some() || was_brightness {
+                if brightness.is_some() || was_brightness || matches!(self.mode, Mode::Preview(_)) {
                     SizeAnimation::smooth(current_size, target, now, duration)
                 } else {
                     SizeAnimation::new(current_size, target, now, duration)

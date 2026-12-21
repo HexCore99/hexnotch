@@ -142,9 +142,17 @@ Compare today with the past seven days, or select a day to see app usage. Only f
 
 ### Task Manager
 
-View CPU, RAM, GPU, disk, and network graphs while the page is open. Sampling pauses when you leave and resumes with the previous graph history when you return. Sort apps by CPU or memory, use × to request that an app close after confirmation, or open Windows Task Manager with ↗. GPU temperature appears on supported active NVIDIA adapters. The Windows sampler adapts [PixelPerch code under the MIT license](src/windows/task_manager/LICENSE).
+View CPU, RAM, GPU, disk, and network graphs while the page is open. Sampling pauses when you leave and resumes with the previous graph history when you return. Sort apps by CPU or memory, use × to request that an app close after confirmation, or open Windows Task Manager with ↗. GPU temperature appears when the AMD, Intel, or NVIDIA display driver exposes a sensor. The Windows sampler adapts [PixelPerch code under the MIT license](src/windows/task_manager/LICENSE).
 
 Search, Clipboard, Screen Time, and Task Manager show draggable scrollbars when their lists overflow.
+
+### Performance meter sensors
+
+For direct CPU temperature and package power on supported Intel and AMD Zen processors, install [PawnIO](https://pawnio.eu/) if needed and run HexNotch as administrator. HexNotch includes the [signed sensor modules](assets/pawnio/README.md). It never installs a driver automatically. Power needs two samples, about a second apart.
+
+The meter can also read Libre Hardware Monitor or Open Hardware Monitor through WMI, or use the hottest core and package power from a running Core Temp instance. CPU readings work independently of the GPU.
+
+The meter checks Windows display drivers for GPU temperature, preferring busy adapters. NVIDIA telemetry can supply temperature and watts on active devices. Other GPU watt readings require a compatible monitoring provider. A dash means no reading is available. Some integrated GPUs have no separate temperature sensor.
 
 ### Notifications and popups
 
