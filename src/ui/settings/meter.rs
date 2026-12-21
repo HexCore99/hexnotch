@@ -3,10 +3,7 @@ use super::{
     slider::{Drag, SliderPage},
     *,
 };
-use crate::{
-    appearance::Background as Theme,
-    windows::meter::{GROUPS, LABELS, METRIC_GROUP, Options},
-};
+use crate::windows::meter::{GROUPS, LABELS, METRIC_GROUP, Options, format_value};
 use std::time::Instant;
 const ROW: f32 = 36.;
 const AQUA: u32 = 0x61e4ec;
@@ -123,9 +120,6 @@ impl MeterPage {
         .size(px(0.))
     }
 }
-fn position(o: &mut Options, row: usize, v: u32) {
-    if row == 0 { o.x = v } else { o.y = v }
-}
 impl SliderPage for MeterPage {
     const ROWS: &'static [(&'static str, u32, u32)] =
         &[("Horizontal", 0, 100), ("Vertical", 0, 100)];
@@ -135,21 +129,14 @@ impl SliderPage for MeterPage {
     }
     fn preview(&mut self, row: usize, v: u32, cx: &mut Context<Self>) {
         self.settings
-            .update(cx, |s, _| position(&mut s.meter, row, v));
+            .update(cx, |s, _| s.meter.set_position_axis(row, v));
         let _ = self.notch.update(cx, |n, cx| n.preview_meter(cx));
     }
     fn commit(&mut self, row: usize, v: u32, cx: &mut Context<Self>) {
-        self.change(cx, |o| position(o, row, v))
+        self.change(cx, |o| o.set_position_axis(row, v))
     }
 }
 impl ColorPage for MeterPage {
-    const NOTCH_PREVIEW: bool = false;
-    fn select_theme(&mut self, theme: Option<Theme>, cx: &mut Context<Self>) {
-        self.change(cx, |o| {
-            o.theme = theme;
-            o.accent = None;
-        })
-    }
     fn picker(&mut self) -> &mut Picker {
         &mut self.picker
     }
@@ -360,6 +347,7 @@ impl Render for MeterPage {
                 (2, "2 rows"),
                 (3, "3 rows"),
                 (GROUPS.len(), "Separate rows"),
+                (0, "Vertical"),
             ]
         } else {
             &[
@@ -372,12 +360,19 @@ impl Render for MeterPage {
                 (LABELS.len(), "Vertical"),
             ]
         };
-        let selected_rows = if o.grouped { o.group_rows } else { o.rows };
+        let selected_rows = if o.grouped {
+            if o.vertical_groups { 0 } else { o.group_rows }
+        } else {
+            o.rows
+        };
         let layouts = group(row().children(layout_choices.iter().map(|&(rows, label)| {
             chip(label, rows == selected_rows).on_press(cx.listener(move |page, _, _, cx| {
                 page.change(cx, |o| {
                     if o.grouped {
-                        o.group_rows = rows;
+                        o.vertical_groups = rows == 0;
+                        if rows != 0 {
+                            o.group_rows = rows;
+                        }
                     } else {
                         o.rows = rows;
                     }
@@ -385,13 +380,8 @@ impl Render for MeterPage {
             }))
         })));
         let sample = [
-            "144", "137", "98", "6.9ms", "34%", "92%", "12.8G", "6.4G", "62", "71", "58", "214",
+            144., 137., 98., 6.9, 34., 92., 12.8, 6.4, 62., 54., 58., 31.,
         ];
-        let preview_rows = if o.grouped {
-            o.grid(LABELS.len())
-        } else {
-            vec![o.selected().collect()]
-        };
         let preview_cell = |i: usize| {
             div()
                 .flex()
@@ -403,24 +393,31 @@ impl Render for MeterPage {
                         .text_color(rgb(o.label_color()))
                         .child(LABELS[i]),
                 )
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(sample[i]))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format_value(i, Some(sample[i]))),
+                )
         };
-        let preview = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .rounded_xl()
-            .text_color(rgb(o.ink()))
-            .when_some(o.theme, |d, t| d.bg(rgb(t.color())))
-            .p(px(12.))
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(rgb(o.theme.map_or(0xe5e5e8, Theme::muted)))
-                    .child("Preview"),
-            )
-            .children(preview_rows.into_iter().map(|indices| {
-                if o.grouped {
+        let preview_rows: Vec<_> = if o.grouped && o.vertical_groups {
+            o.layout(GROUPS.len())
+                .into_iter()
+                .map(|indices| {
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .children(indices.into_iter().map(|i| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when_some(i, |cell, i| cell.child(preview_cell(i)))
+                        }))
+                })
+                .collect()
+        } else if o.grouped {
+            o.grid(LABELS.len())
+                .into_iter()
+                .map(|indices| {
                     row().gap_x(px(18.)).children(
                         indices
                             .chunk_by(|&a, &b| METRIC_GROUP[a] == METRIC_GROUP[b])
@@ -430,12 +427,29 @@ impl Render for MeterPage {
                                     .children(group.iter().copied().map(preview_cell))
                             }),
                     )
-                } else {
-                    row()
-                        .gap_x(px(18.))
-                        .children(indices.into_iter().map(preview_cell))
-                }
-            }));
+                })
+                .collect()
+        } else {
+            vec![
+                row()
+                    .gap_x(px(18.))
+                    .children(o.selected().map(preview_cell)),
+            ]
+        };
+        let preview = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .rounded_xl()
+            .text_color(rgb(0xffffff))
+            .p(px(12.))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(0xe5e5e8))
+                    .child("Preview"),
+            )
+            .children(preview_rows);
         let note = |text: &'static str| {
             div()
                 .text_size(px(12.))
@@ -459,7 +473,6 @@ impl Render for MeterPage {
                 .child(section_title(name))
                 .child(items)
         };
-        let narrow = window.viewport_size().width < px(835.);
         let preview = div()
             .rounded_xl()
             .p(px(8.))
@@ -481,7 +494,6 @@ impl Render for MeterPage {
             })
             .child(header)
             .child(preview)
-            .child(section("Theme", Self::themes(o.theme, narrow, cx)))
             .child(Self::colors(
                 &self.picker,
                 "Label color",
@@ -498,7 +510,8 @@ impl Render for MeterPage {
                     .gap(px(6.))
                     .child(div().rounded_xl().bg(rgb(0x28282a)).child(grouping))
                     .when(o.grouped, |d| d.child(groups))
-                    .child(readings),
+                    .child(readings)
+                    .child(note("Drag readings or groups to reorder them. A dash means no reading is available.")),
             ))
             .child(setting_group(
                 "Position",
@@ -507,9 +520,7 @@ impl Render for MeterPage {
                     Self::slider(1, o.y, true, AQUA, cx),
                 ],
             ))
-            .child(note(
-                "Drag readings or groups to reorder them. A dash means no reading is available.",
-            ))
+            .child(note("Hold Ctrl and left-drag the meter to move it."))
             .when(self.failed, |p| p.child(save_error()))
     }
 }

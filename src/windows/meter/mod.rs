@@ -1,8 +1,10 @@
 mod frames;
 mod overlay;
+mod positioning;
 mod sensors;
 
 use super::{display::Monitor, task_manager::sys};
+use positioning::POSITION_RANGE;
 use serde::{Deserialize, Serialize};
 
 // Call after dropping the meter so the SDK can close before Windows tears down its threads.
@@ -15,27 +17,20 @@ pub const GROUPS: [&str; 4] = ["FPS", "CPU", "GPU", "RAM"];
 pub const METRIC_GROUP: [usize; LABELS.len()] = [0, 0, 0, 0, 1, 2, 3, 2, 1, 2, 1, 2];
 
 pub const LABELS: [&str; 12] = [
-    "FPS", "AVG", "1% LOW", "FRAME", "CPU", "GPU", "RAM", "VRAM", "CPU °C", "GPU °C", "CPU W",
-    "GPU W",
+    "FPS", "AVG", "1% LOW", "FRAME", "CPU", "GPU", "RAM", "VRAM", "CPU", "GPU", "CPU", "GPU",
 ];
-use crate::appearance::Background;
 
-// Older builds stored the surface as an RGB number. Keep the closest theme.
-fn read_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Background>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Theme(Background),
-        Rgb(u32),
+pub fn format_value(i: usize, value: Option<f64>) -> String {
+    let Some(v) = value else { return "—".into() };
+    match i {
+        3 => format!("{v:.1}ms"),
+        4 | 5 => format!("{v:.0}%"),
+        6 | 7 => format!("{v:.1}G"),
+        8 | 9 => format!("{v:.0} °C"),
+        10 | 11 => format!("{v:.0} W"),
+        _ => format!("{v:.0}"),
     }
-    Ok(Option::<Saved>::deserialize(d)?.map(|saved| match saved {
-        Saved::Theme(t) => t,
-        Saved::Rgb(0x14233b) => Background::Ocean,
-        Saved::Rgb(0x281d36) => Background::Violet,
-        Saved::Rgb(_) => Background::Black,
-    }))
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
@@ -43,15 +38,16 @@ pub struct Options {
     pub games: bool,
     pub x: u32,
     pub y: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) precise_position: Option<[u32; 2]>,
     pub rows: usize,
     pub mask: u16,
     pub accent: Option<u32>,
     pub order: [usize; LABELS.len()],
     pub grouped: bool,
     pub group_rows: usize,
+    pub vertical_groups: bool,
     pub group_order: [usize; GROUPS.len()],
-    #[serde(alias = "background", deserialize_with = "read_theme")]
-    pub theme: Option<Background>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -60,18 +56,36 @@ impl Default for Options {
             games: true,
             x: 2,
             y: 4,
+            precise_position: None,
             rows: 2,
             mask: 0xf7,
             accent: None,
             order: std::array::from_fn(|i| i),
             grouped: false,
             group_rows: GROUPS.len(),
+            vertical_groups: false,
             group_order: std::array::from_fn(|i| i),
-            theme: Some(Background::Black),
         }
     }
 }
 impl Options {
+    fn position(self) -> [u32; 2] {
+        if let Some(position) = self.precise_position {
+            return position.map(|axis| axis.min(POSITION_RANGE));
+        }
+        [self.x.min(100) * 100, self.y.min(100) * 100]
+    }
+    pub fn set_position(&mut self, position: [u32; 2]) {
+        let position = position.map(|axis| axis.min(POSITION_RANGE));
+        self.x = (position[0] + 50) / 100;
+        self.y = (position[1] + 50) / 100;
+        self.precise_position = Some(position);
+    }
+    pub fn set_position_axis(&mut self, axis: usize, percent: u32) {
+        let mut position = self.position();
+        position[axis] = percent.min(100) * 100;
+        self.set_position(position);
+    }
     pub fn ordered(self) -> [usize; LABELS.len()] {
         valid_order(self.order)
     }
@@ -83,11 +97,7 @@ impl Options {
         move_item(&mut self.group_order, group, to);
     }
     pub fn label_color(self) -> u32 {
-        self.accent
-            .unwrap_or_else(|| self.theme.map_or(0x69efca, Background::accent))
-    }
-    pub fn ink(self) -> u32 {
-        self.theme.map_or(0xffffff, Background::ink)
+        self.accent.unwrap_or(0x69efca)
     }
     pub fn move_label(&mut self, metric: usize, to: usize) {
         self.order = self.ordered();
@@ -122,7 +132,7 @@ impl Options {
             .collect()
     }
 
-    fn grouped_grid(self, max_cols: usize) -> Vec<Vec<usize>> {
+    fn metric_groups(self) -> Vec<Vec<usize>> {
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for metric in self.selected() {
             if let Some(group) = groups.last_mut()
@@ -134,6 +144,35 @@ impl Options {
             }
         }
 
+        groups
+    }
+
+    pub fn layout(self, max_cols: usize) -> Vec<Vec<Option<usize>>> {
+        if !self.grouped || !self.vertical_groups {
+            return self
+                .grid(max_cols)
+                .into_iter()
+                .map(|row| row.into_iter().map(Some).collect())
+                .collect();
+        }
+        let groups = self.metric_groups();
+        let mut rows = Vec::new();
+        for columns in groups.chunks(max_cols.max(1)) {
+            let height = columns.iter().map(Vec::len).max().unwrap_or(0);
+            for row in 0..height {
+                rows.push(
+                    columns
+                        .iter()
+                        .map(|group| group.get(row).copied())
+                        .collect(),
+                );
+            }
+        }
+        rows
+    }
+
+    fn grouped_grid(self, max_cols: usize) -> Vec<Vec<usize>> {
+        let groups = self.metric_groups();
         let count = groups.len();
         let requested_rows = self.group_rows.clamp(1, count);
         let mut groups = groups.into_iter();
@@ -189,6 +228,9 @@ pub struct Meter {
     values: [Option<f64>; 12],
 }
 impl Meter {
+    pub fn take_position(&mut self) -> Option<[u32; 2]> {
+        self.overlay.as_mut()?.take_position()
+    }
     pub fn active(&self) -> bool {
         self.tracing || self.sensors.is_some() || self.overlay.is_some()
     }
@@ -360,16 +402,60 @@ mod tests {
     }
 
     #[test]
-    fn themes_and_drag_order_survive_saving() {
-        let mut o: Options =
-            serde_json::from_str(r#"{"background":0,"mask":7,"accent":123,"label_colors":[null]}"#)
-                .unwrap();
+    fn vertical_layout_preserves_group_columns_and_reading_order() {
+        let mut options = Options {
+            grouped: true,
+            vertical_groups: true,
+            mask: (1 << 0) | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 9),
+            ..Default::default()
+        };
+        options.move_group(2, 0);
+        options.move_label(9, 0);
+        assert_eq!(
+            options.layout(4),
+            [
+                vec![Some(9), Some(0), Some(4)],
+                vec![Some(5), Some(1), None],
+                vec![Some(7), None, None],
+            ]
+        );
+        assert_eq!(
+            options.layout(2),
+            [
+                vec![Some(9), Some(0)],
+                vec![Some(5), Some(1)],
+                vec![Some(7), None],
+                vec![Some(4)],
+            ]
+        );
+        assert_eq!(format_value(9, Some(54.)), "54 °C");
+        assert_eq!(format_value(11, Some(31.)), "31 W");
+    }
+
+    #[test]
+    fn dragged_position_survives_save_and_single_axis_edit() {
+        let mut options: Options = serde_json::from_str(r#"{"x":42,"y":7}"#).unwrap();
+        assert_eq!(options.position(), [4200, 700]);
+        options.set_position([4217, 718]);
+        let mut saved: Options =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(saved.position(), [4217, 718]);
+        saved.set_position_axis(0, 19);
+        assert_eq!(saved.position(), [1900, 718]);
+    }
+
+    #[test]
+    fn legacy_themes_are_ignored_and_drag_order_survives_saving() {
+        let mut o: Options = serde_json::from_str(
+            r#"{"background":0,"theme":"Black","mask":7,"accent":123,"label_colors":[null]}"#,
+        )
+        .unwrap();
         assert_eq!(o.label_color(), 123);
-        assert_eq!(o.theme, Some(Background::Black));
-        o.theme = None;
         o.move_label(2, 0);
         o.mask &= !1;
-        let saved: Options = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
+        let json = serde_json::to_string(&o).unwrap();
+        assert!(!json.contains("theme") && !json.contains("background"));
+        let saved: Options = serde_json::from_str(&json).unwrap();
         assert_eq!(saved, o);
         assert_eq!(saved.grid(12), vec![vec![2], vec![1]]);
         o.mask |= 1;

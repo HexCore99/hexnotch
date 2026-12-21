@@ -77,15 +77,82 @@ impl AppearancePage {
         self.save_failed = update_settings(&self.appearance, change, cx).is_err();
         cx.notify();
     }
+
+    fn themes(selected: Background, narrow: bool, cx: &Context<Self>) -> Div {
+        div().flex().flex_col().gap(px(8.)).children(
+            Background::THEMES
+                .chunks(if narrow { 6 } else { Background::THEMES.len() })
+                .map(|row| {
+                    div()
+                        .flex()
+                        .gap(px(7.))
+                        .children(row.iter().map(|&(theme, name)| {
+                            let active = selected == theme;
+                            let ink = theme.ink();
+                            div()
+                                .id(name)
+                                .flex_1()
+                                .when(!narrow && name == "Wallpaper", |d| d.min_w(px(54.)))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .cursor_pointer()
+                                .tooltip(super::tip(name))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .h(px(44.))
+                                        .rounded_lg()
+                                        .overflow_hidden()
+                                        .border_2()
+                                        .border_color(if active {
+                                            rgb(0x61e4ec)
+                                        } else {
+                                            rgba(0xffffff24)
+                                        })
+                                        .hover(|d| d.border_color(rgb(0x61e4ec)))
+                                        .bg(rgb(if theme == Background::Glass {
+                                            0x364044
+                                        } else {
+                                            theme.color()
+                                        }))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .w(px(24.))
+                                                        .h(px(6.))
+                                                        .rounded_b(px(4.))
+                                                        .bg(rgb(ink)),
+                                                )
+                                                .when(active, |d| {
+                                                    d.child(super::motion::check(ink, cx))
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_center()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(if active { 0x61e4ec } else { 0xc4c4cc }))
+                                        .child(name),
+                                )
+                                .on_press(cx.listener(move |p, _, _, cx| {
+                                    p.picker.close();
+                                    p.apply(|s| s.background = theme, cx);
+                                }))
+                        }))
+                }),
+        )
+    }
 }
 
 impl ColorPage for AppearancePage {
-    const NOTCH_PREVIEW: bool = true;
-    fn select_theme(&mut self, theme: Option<Background>, cx: &mut Context<Self>) {
-        if let Some(theme) = theme {
-            self.apply(|s| s.background = theme, cx);
-        }
-    }
     fn picker(&mut self) -> &mut Picker {
         &mut self.picker
     }
@@ -596,7 +663,7 @@ impl Render for AppearancePage {
                     .gap(px(10.))
                     .child(heading("Theme"))
                     .child(Self::themes(
-                        Some(theme),
+                        theme,
                         window.viewport_size().width < px(840.),
                         cx,
                     )),

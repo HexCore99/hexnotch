@@ -2,7 +2,6 @@ use super::{
     text_input::{TextChanged, TextInput},
     *,
 };
-use crate::appearance::Background as Theme;
 use std::{cell::Cell, rc::Rc};
 #[derive(Clone, Copy)]
 pub(super) struct Hsv(f32, f32, f32);
@@ -62,110 +61,6 @@ impl Picker {
     }
 }
 pub(super) trait ColorPage: Sized + 'static {
-    const NOTCH_PREVIEW: bool;
-    fn select_theme(&mut self, theme: Option<Theme>, cx: &mut Context<Self>);
-    fn themes(selected: Option<Theme>, narrow: bool, cx: &Context<Self>) -> Div {
-        let themes: Vec<_> = Theme::THEMES
-            .into_iter()
-            .map(|(t, label)| (Some(t), label))
-            .chain((!Self::NOTCH_PREVIEW).then_some((None, "Transparent")))
-            .collect();
-        div().flex().flex_col().gap(px(8.)).children(
-            themes
-                .chunks(if narrow { 6 } else { themes.len() })
-                .map(|row| {
-                    div()
-                        .flex()
-                        .gap(px(7.))
-                        .children(row.iter().map(|&(theme, name)| {
-                            let active = selected == theme;
-                            let ink = theme.map_or(0xffffff, Theme::ink);
-                            div()
-                                .id(name)
-                                .flex_1()
-                                .when(!narrow && name == "Transparent", |d| d.min_w(px(63.)))
-                                .when(!narrow && name == "Wallpaper", |d| d.min_w(px(54.)))
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .cursor_pointer()
-                                .tooltip(tip(name))
-                                .child(
-                                    div()
-                                        .relative()
-                                        .h(px(if Self::NOTCH_PREVIEW { 44. } else { 40. }))
-                                        .rounded_lg()
-                                        .overflow_hidden()
-                                        .border_2()
-                                        .border_color(if active {
-                                            rgb(0x61e4ec)
-                                        } else {
-                                            rgba(0xffffff24)
-                                        })
-                                        .hover(|d| d.border_color(rgb(0x61e4ec)))
-                                        .bg(rgb(match theme {
-                                            Some(Theme::Glass) => 0x364044,
-                                            Some(t) => t.color(),
-                                            None => 0x414148,
-                                        }))
-                                        .when(theme.is_none(), |d| {
-                                            d.child(
-                                                div()
-                                                    .absolute()
-                                                    .inset_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .children((0..4).map(|y| {
-                                                        div().flex().flex_1().children((0..8).map(
-                                                            move |x| {
-                                                                div().flex_1().bg(rgb(
-                                                                    if (x + y) % 2 == 0 {
-                                                                        0x505056
-                                                                    } else {
-                                                                        0x36363c
-                                                                    },
-                                                                ))
-                                                            },
-                                                        ))
-                                                    })),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .inset_0()
-                                                .flex()
-                                                .flex_col()
-                                                .items_center()
-                                                .when(!Self::NOTCH_PREVIEW, |d| d.justify_center())
-                                                .when(Self::NOTCH_PREVIEW, |d| {
-                                                    d.child(
-                                                        div()
-                                                            .w(px(24.))
-                                                            .h(px(6.))
-                                                            .rounded_b(px(4.))
-                                                            .bg(rgb(ink)),
-                                                    )
-                                                })
-                                                .when(active, |d| d.child(motion::check(ink, cx))),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_center()
-                                        .text_size(px(10.))
-                                        .text_color(rgb(if active { 0x61e4ec } else { 0xc4c4cc }))
-                                        .child(name),
-                                )
-                                .on_press(cx.listener(move |p, _, _, cx| {
-                                    p.picker().close();
-                                    p.select_theme(theme, cx);
-                                }))
-                        }))
-                }),
-        )
-    }
-
     fn picker(&mut self) -> &mut Picker;
     fn commit_color(&mut self, color: Option<u32>, cx: &mut Context<Self>);
     fn preview_color(&mut self, color: u32, cx: &mut Context<Self>);
