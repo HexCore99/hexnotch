@@ -401,6 +401,7 @@ impl Default for Popups {
 #[serde(default)]
 pub struct AppearanceSettings {
     pub meter: crate::windows::meter::Options,
+    pub meter_games: crate::windows::meter::GameRules,
     pub page_heights: std::collections::BTreeMap<NotchPage, u32>,
     pub popups: Popups,
     pub layout: Layout,
@@ -449,6 +450,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             meter: Default::default(),
+            meter_games: Default::default(),
             background: Background::Black,
             minimal_color: None,
             ambient: AmbientStyle::Ribbon,
@@ -737,6 +739,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let defaults = AppearanceSettings {
             meter: Default::default(),
+            meter_games: Default::default(),
             background: Background::Black,
             minimal_color: None,
             ambient: AmbientStyle::Ribbon,
@@ -1041,6 +1044,10 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let directory = temp.path().join("wi-notch");
         let settings = AppearanceSettings {
+            meter_games: crate::windows::meter::GameRules {
+                included: vec![PathBuf::from(r"D:\Arcade\game.exe")],
+                excluded: vec![PathBuf::from(r"D:\Arcade\setup.exe")],
+            },
             meter: crate::windows::meter::Options {
                 enabled: true,
                 rows: 3,

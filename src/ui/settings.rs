@@ -3,6 +3,7 @@ mod appearance;
 mod clipboard;
 mod color;
 mod display;
+mod feedback;
 mod general;
 mod meter;
 mod notifications;
@@ -54,6 +55,7 @@ pub(super) enum Page {
     Pomodoro,
     PrayerTimes,
     Notifications,
+    Feedback,
 }
 
 impl Page {
@@ -73,6 +75,7 @@ impl Page {
             Self::Search => "Search",
             Self::Meter => "FPS meter",
             Self::Update => "Updates",
+            Self::Feedback => "Send feedback",
         }
     }
 
@@ -94,6 +97,7 @@ impl Page {
                 "Select a shortcut and press a key combination. Press Esc to cancel."
             }
             Self::Update => "Check for new versions of HexNotch.",
+            Self::Feedback => "Ask a question, report a bug, or request a feature.",
         }
     }
 }
@@ -117,6 +121,7 @@ pub struct SettingsView {
     administrator: Entity<permissions::Administrator>,
     search_page: Entity<search::SearchPage>,
     update_page: Entity<UpdatePage>,
+    feedback_page: Entity<feedback::FeedbackForm>,
     updates: Entity<Updates>,
 }
 
@@ -159,6 +164,14 @@ impl SettingsView {
                     .ok();
                 cx.new(|cx| {
                     cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+                    cx.observe(&appearance, |view: &mut Self, settings, cx| {
+                        if matches!(view.page, Page::Meter | Page::Shortcuts) {
+                            view.shortcuts
+                                .sync_visibility(settings.read(cx).meter.games);
+                            cx.notify();
+                        }
+                    })
+                    .detach();
                     let administrator =
                         cx.new(|cx| permissions::Administrator::new(appearance.clone(), cx));
                     Self {
@@ -191,6 +204,7 @@ impl SettingsView {
                         }),
                         pomodoro_page: cx.new(|cx| PomodoroPage::new(appearance, cx)),
                         update_page: cx.new(|cx| UpdatePage::new(updates.clone(), cx)),
+                        feedback_page: cx.new(feedback::FeedbackForm::new),
                         updates,
                     }
                 })
@@ -263,6 +277,7 @@ impl SettingsView {
             Page::Search => (sidebar_icon("search.svg"), rgb(0x326476)),
             Page::Clipboard => (sidebar_icon("clipboard.svg"), rgb(0x386b60)),
             Page::Update => (sidebar_icon("chevrons-up.svg"), rgb(0x345d83)),
+            Page::Feedback => (sidebar_icon("menu-info.svg"), rgb(0x386b60)),
         };
         div()
             .id(page.title())
@@ -342,6 +357,7 @@ impl Render for SettingsView {
                 .into_any_element(),
             Page::Search => self.search_page.clone().into_any_element(),
             Page::Update => self.update_page.clone().into_any_element(),
+            Page::Feedback => self.feedback_page.clone().into_any_element(),
         };
         div()
             .size_full()
@@ -435,6 +451,15 @@ impl Render for SettingsView {
                                         )
                                 }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .border_t_1()
+                            .border_color(rgb(0x303032))
+                            .pt(px(6.))
+                            .pb(px(10.))
+                            .child(self.sidebar_item(Page::Feedback, compact, cx)),
                     ),
             )
             .child(
@@ -488,11 +513,16 @@ impl Render for SettingsView {
                             .mt(px(-10.))
                             .pb(px(10.))
                             .flex_none()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED_TEXT))
                             .left(px(offset * 0.7))
                             .opacity(opacity)
-                            .child(self.page.description()),
+                            .child(if self.page == Page::Meter {
+                                meter::tip_callout("menu-shield.svg", self.page.description())
+                            } else {
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED_TEXT))
+                                    .child(self.page.description())
+                            }),
                     )
                     .child(
                         div()

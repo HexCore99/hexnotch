@@ -142,7 +142,11 @@ impl Mode {
                 self,
                 Self::Expanded(_) | Self::Notifications | Self::Preview(_)
             ),
-            Shortcut::Next | Shortcut::Previous | Shortcut::Meter => false,
+            Shortcut::Next
+            | Shortcut::Previous
+            | Shortcut::Meter
+            | Shortcut::MeterInclude
+            | Shortcut::MeterExclude => false,
             Shortcut::Calendar => calendar_open,
             Shortcut::Search | Shortcut::Music | Shortcut::Clipboard => {
                 !calendar_open && self == Self::Expanded(shortcut_page(key))
@@ -964,6 +968,18 @@ impl Notch {
         }
         if key == Shortcut::Meter {
             self.toggle_meter(cx);
+            return;
+        }
+        if matches!(key, Shortcut::MeterInclude | Shortcut::MeterExclude) {
+            if let Some(path) = crate::windows::meter::foreground_executable()
+                && let Err(err) = super::settings::update_settings(
+                    &self.appearance,
+                    |s| s.meter_games.set(path, key == Shortcut::MeterInclude),
+                    cx,
+                )
+            {
+                eprintln!("Failed to save game detection rule: {err}");
+            }
             return;
         }
         if self.shelf.incoming.is_some() || self.shelf.dragging || self.clipboard.dragging.is_some()
@@ -1931,7 +1947,8 @@ impl Notch {
             return;
         }
         let monitor = self.placement_monitor(settings).cloned();
-        self.meter.sync(settings.meter, monitor.as_ref());
+        self.meter
+            .sync_with_rules(settings.meter, &settings.meter_games, monitor.as_ref());
         let unavailable = self.meter.unavailable();
         if *self.fps_unavailable.read(cx) != unavailable {
             self.fps_unavailable.update(cx, |status, cx| {

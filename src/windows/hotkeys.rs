@@ -32,6 +32,8 @@ pub enum Action {
     Calendar,
     Music,
     Meter,
+    MeterInclude,
+    MeterExclude,
 }
 
 pub enum Event {
@@ -86,7 +88,7 @@ unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) ->
     // away from the focused application or installing a global Escape hotkey.
     unsafe { CallNextHookEx(None, code, message, data) }
 }
-pub const ACTIONS: [Action; 9] = [
+pub const ACTIONS: [Action; 11] = [
     Action::Expand,
     Action::Shrink,
     Action::Next,
@@ -96,9 +98,11 @@ pub const ACTIONS: [Action; 9] = [
     Action::Calendar,
     Action::Music,
     Action::Meter,
+    Action::MeterInclude,
+    Action::MeterExclude,
 ];
 pub type Bindings = [Option<Chord>; ACTIONS.len()];
-// Saved settings from before the meter shortcut contain eight entries.
+// Older settings contain fewer entries. New actions keep their defaults.
 pub fn read_bindings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bindings, D::Error> {
     let saved = Vec::<Option<Chord>>::deserialize(d)?;
     let mut bindings = default_bindings();
@@ -135,7 +139,12 @@ pub fn default_bindings() -> Bindings {
         Action::Search => alt(32),
         Action::Clipboard => ctrl_shift(b'V'),
         Action::Music => ctrl_shift(b'M'),
-        Action::Expand | Action::Shrink | Action::Calendar | Action::Meter => None,
+        Action::Expand
+        | Action::Shrink
+        | Action::Calendar
+        | Action::Meter
+        | Action::MeterInclude
+        | Action::MeterExclude => None,
     })
 }
 

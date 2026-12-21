@@ -6,9 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    Win32::{
-        Foundation::RECT, Graphics::Gdi::*, System::Diagnostics::Etw::*, UI::WindowsAndMessaging::*,
-    },
+    Win32::System::Diagnostics::Etw::*,
     core::{GUID, PCWSTR, PWSTR, w},
 };
 
@@ -17,6 +15,10 @@ pub(super) mod frameview;
 
 const DXGI: GUID = GUID::from_u128(0xca11c036_0102_4a2d_a6ad_f03cfed5d3c9);
 const D3D9: GUID = GUID::from_u128(0x783aca0a_790e_4d7f_8451_aa850511c6b9);
+const DXGKRNL: GUID = GUID::from_u128(0x802ec45a_1e99_4b83_9920_87c98277ba9d);
+// Microsoft-Windows-DxgKrnl::PresentHistory_Start, as used by PresentMon.
+const PRESENT_HISTORY_START: u16 = 0x00ab;
+const DXGKRNL_BASE: u64 = 1;
 const SECOND: i64 = 10_000_000;
 
 #[derive(Default)]
@@ -62,6 +64,14 @@ impl Stream {
         let Some(&last) = times.back() else { return 0 };
         (times.len() - times.partition_point(|&t| t <= last - SECOND)).min(times.len() - 1)
     }
+    fn sustained(&self) -> bool {
+        let times = &self.timestamps;
+        let Some(&last) = times.back() else {
+            return false;
+        };
+        let first = times.partition_point(|&at| at <= last - SECOND);
+        times.len() - first >= 4 && last - times[first] >= SECOND / 2
+    }
     fn stats(&self) -> [Option<f64>; 4] {
         let stamps = &self.timestamps;
         if stamps.len() < 2 {
@@ -89,6 +99,7 @@ impl Stream {
 struct Target {
     pid: u32,
     chains: HashMap<u64, Stream>,
+    kernel_threads: HashMap<u32, Stream>,
 }
 type Shared = Arc<Mutex<Target>>;
 
@@ -96,12 +107,17 @@ unsafe extern "system" fn present(record: *mut EVENT_RECORD) {
     let e = unsafe { &*record };
     let h = &e.EventHeader;
     let dxgi = h.ProviderId == DXGI && h.EventDescriptor.Id == 42;
-    if !(dxgi || h.ProviderId == D3D9 && h.EventDescriptor.Id == 1) {
+    let dxgkrnl = h.ProviderId == DXGKRNL && h.EventDescriptor.Id == PRESENT_HISTORY_START;
+    if !(dxgi || dxgkrnl || h.ProviderId == D3D9 && h.EventDescriptor.Id == 1) {
         return;
     }
     let target = unsafe { &*e.UserContext.cast::<Mutex<Target>>() };
     let Ok(mut state) = target.lock() else { return };
     if state.pid == 0 || state.pid != h.ProcessId {
+        return;
+    }
+    if dxgkrnl {
+        record_kernel_present(&mut state, e);
         return;
     }
     let small = h.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER as u16 != 0;
@@ -124,6 +140,58 @@ unsafe extern "system" fn present(record: *mut EVENT_RECORD) {
     if state.chains.len() < 32 || state.chains.contains_key(&id) {
         state.chains.entry(id).or_default().push(h.TimeStamp);
     }
+}
+
+fn record_kernel_present(target: &mut Target, record: &EVENT_RECORD) {
+    let Some(model) = present_model(record) else {
+        return;
+    };
+    // Keep redirected graphics presents and ignore GDI and composition-only events.
+    if !(2..=4).contains(&model) {
+        return;
+    }
+    let thread = record.EventHeader.ThreadId;
+    if target.kernel_threads.len() < 32 || target.kernel_threads.contains_key(&thread) {
+        target
+            .kernel_threads
+            .entry(thread)
+            .or_default()
+            .push(record.EventHeader.TimeStamp);
+    }
+}
+
+fn present_model(record: &EVENT_RECORD) -> Option<u32> {
+    if record.UserData.is_null() {
+        return None;
+    }
+    if record.EventHeader.EventDescriptor.Version == 2 {
+        // Manifest v2 puts hAdapter and Token (both pointers) before Model.
+        let width = if record.EventHeader.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER as u16 != 0 {
+            4
+        } else {
+            8
+        };
+        let offset = width * 2;
+        if usize::from(record.UserDataLength) < offset + 4 {
+            return None;
+        }
+        return Some(unsafe {
+            record
+                .UserData
+                .cast::<u8>()
+                .add(offset)
+                .cast::<u32>()
+                .read_unaligned()
+        });
+    }
+    let field = PROPERTY_DATA_DESCRIPTOR {
+        PropertyName: w!("Model").as_ptr() as u64,
+        ArrayIndex: u32::MAX,
+        ..Default::default()
+    };
+    let mut model = [0u8; 4];
+    (unsafe { TdhGetProperty(record, None, &[field], &mut model) } == 0)
+        .then(|| u32::from_le_bytes(model))
 }
 
 #[repr(C)]
@@ -208,6 +276,33 @@ impl Trace {
                 0,
                 None,
             );
+            let event = EVENT_FILTER_EVENT_ID {
+                FilterIn: true,
+                Count: 1,
+                Events: [PRESENT_HISTORY_START],
+                ..Default::default()
+            };
+            let mut filter = EVENT_FILTER_DESCRIPTOR {
+                Ptr: std::ptr::from_ref(&event) as u64,
+                Size: size_of_val(&event) as u32,
+                Type: EVENT_FILTER_TYPE_EVENT_ID,
+            };
+            let parameters = ENABLE_TRACE_PARAMETERS {
+                Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+                EnableFilterDesc: &mut filter,
+                FilterDescCount: 1,
+                ..Default::default()
+            };
+            let _ = EnableTraceEx2(
+                handle,
+                &DXGKRNL,
+                EVENT_CONTROL_CODE_ENABLE_PROVIDER.0,
+                5,
+                DXGKRNL_BASE,
+                0,
+                0,
+                Some(&parameters),
+            );
         }
         let target = trace.target.clone();
         std::thread::Builder::new()
@@ -236,7 +331,7 @@ impl Trace {
     #[cfg(test)]
     pub(super) fn report(&self, values: &[Option<f64>]) {
         let t = self.target.lock().unwrap();
-        let Some(s) = t.chains.values().max_by_key(|s| s.recent()) else {
+        let Some(s) = primary_stream(&t) else {
             eprintln!("waiting pid={} failed={}", t.pid, self.failed());
             return;
         };
@@ -252,10 +347,9 @@ impl Trace {
             values[3].unwrap_or_default()
         );
     }
-    pub fn sample(&self, games: bool) -> [Option<f64>; 4] {
-        let pid = foreground(games);
+    pub fn sample(&self, pid: u32) -> ([Option<f64>; 4], bool) {
         let Ok(mut t) = self.target.lock() else {
-            return [None; 4];
+            return ([None; 4], false);
         };
         if t.pid != pid {
             *t = Target {
@@ -263,16 +357,25 @@ impl Trace {
                 ..Default::default()
             }
         }
-        t.chains.retain(|_, s| {
+        let fresh = |s: &mut Stream| {
             s.received
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
-        });
-        t.chains
-            .values()
-            .max_by_key(|s| s.recent())
-            .map(Stream::stats)
+        };
+        t.chains.retain(|_, s| fresh(s));
+        t.kernel_threads.retain(|_, s| fresh(s));
+        primary_stream(&t)
+            .map(|s| (s.stats(), s.sustained()))
             .unwrap_or_default()
     }
+}
+
+fn primary_stream(target: &Target) -> Option<&Stream> {
+    target
+        .chains
+        .values()
+        .filter(|s| s.recent() != 0)
+        .max_by_key(|s| s.recent())
+        .or_else(|| target.kernel_threads.values().max_by_key(|s| s.recent()))
 }
 impl Drop for Trace {
     fn drop(&mut self) {
@@ -289,51 +392,6 @@ impl Drop for Trace {
         }
     }
 }
-fn foreground(games: bool) -> u32 {
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 || pid == std::process::id() || hwnd == GetShellWindow() {
-            return 0;
-        }
-        if !games {
-            return pid;
-        }
-        let mut r = RECT::default();
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetClientRect(hwnd, &mut r).is_ok()
-            && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
-                .as_bool()
-        {
-            let m = info.rcMonitor;
-            if r.right >= m.right - m.left && r.bottom >= m.bottom - m.top {
-                return pid;
-            }
-        }
-        if super::sys::exe_path(pid).is_some_and(|path| {
-            let p = path.to_ascii_lowercase();
-            [
-                r"\steamapps\common\",
-                r"\epic games\",
-                r"\xboxgames\",
-                r"\riot games\",
-                r"\games\",
-                r"\gog galaxy\games\",
-            ]
-            .iter()
-            .any(|dir| p.contains(dir))
-        }) {
-            pid
-        } else {
-            0
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +428,46 @@ mod tests {
             guard.chains[&123].stats(),
             [Some(100.), Some(100.), None, Some(10.)]
         );
+    }
+
+    #[test]
+    fn kernel_presents_are_a_separate_fallback_stream() {
+        let target = Mutex::new(Target {
+            pid: 42,
+            ..Default::default()
+        });
+        let mut payload = [0u32; 5];
+        let mut event = EVENT_RECORD {
+            UserContext: std::ptr::from_ref(&target).cast_mut().cast(),
+            UserData: payload.as_mut_ptr().cast(),
+            UserDataLength: size_of_val(&payload) as u16,
+            ..Default::default()
+        };
+        let header = &mut event.EventHeader;
+        header.ProviderId = DXGKRNL;
+        header.EventDescriptor.Id = PRESENT_HISTORY_START;
+        header.EventDescriptor.Version = 2;
+        header.ProcessId = 42;
+        header.ThreadId = 7;
+        header.TimeStamp = SECOND;
+        payload[4] = 1; // GDI
+        event.UserData = payload.as_mut_ptr().cast();
+        unsafe { present(&mut event) };
+        assert!(target.lock().unwrap().kernel_threads.is_empty());
+        payload[4] = 2;
+        event.UserData = payload.as_mut_ptr().cast();
+        for _ in 0..30 {
+            event.EventHeader.TimeStamp += SECOND / 30;
+            unsafe { present(&mut event) };
+        }
+        let mut state = target.lock().unwrap();
+        assert!(primary_stream(&state).unwrap().sustained());
+        let mut dxgi = Stream::default();
+        dxgi.push(SECOND);
+        dxgi.push(SECOND + SECOND / 120);
+        state.chains.insert(1, dxgi);
+        let fps = primary_stream(&state).unwrap().stats()[0].unwrap();
+        assert!((fps - 120.).abs() < 0.01);
     }
 
     #[test]
