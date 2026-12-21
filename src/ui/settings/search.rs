@@ -209,6 +209,7 @@ impl Render for SearchPage {
             .when(has_folders,|d|d.child(setting_group("Included folders", rows)))
             .child(setting_group("Whole drives",drives))
             .child(self.administrator.clone())
+            .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child(self.administrator.read(cx).status()))
             .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("Administrator access lets Search scan protected folders."))
     }
 }
