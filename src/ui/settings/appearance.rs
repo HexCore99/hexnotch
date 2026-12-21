@@ -20,7 +20,7 @@ const ROWS: [(&str, u32, u32); 7] = [
     ("Gap from top", 0, 24),
 ];
 
-fn parse_color(input: &str) -> Option<u32> {
+pub(super) fn parse_color(input: &str) -> Option<u32> {
     let input = input.trim();
     let hex = input.strip_prefix('#').unwrap_or(input);
     if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {

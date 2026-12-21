@@ -400,6 +400,7 @@ impl Default for Popups {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
+    pub meter: crate::windows::meter::Options,
     pub page_heights: std::collections::BTreeMap<NotchPage, u32>,
     pub popups: Popups,
     pub layout: Layout,
@@ -419,6 +420,7 @@ pub struct AppearanceSettings {
     pub auto_minimal: bool,
     pub always_minimal: bool,
     pub sync_visualizer: bool,
+    #[serde(deserialize_with = "crate::windows::hotkeys::read_bindings")]
     pub shortcuts: crate::windows::hotkeys::Bindings,
     pub recent_apps: Vec<PathBuf>,
     pub flyout_search: bool,
@@ -446,6 +448,7 @@ pub struct AppearanceSettings {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
+            meter: Default::default(),
             background: Background::Black,
             minimal_color: None,
             ambient: AmbientStyle::Ribbon,
@@ -733,6 +736,7 @@ mod tests {
     fn missing_and_malformed_files_use_defaults() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let defaults = AppearanceSettings {
+            meter: Default::default(),
             background: Background::Black,
             minimal_color: None,
             ambient: AmbientStyle::Ribbon,
@@ -1037,6 +1041,12 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let directory = temp.path().join("wi-notch");
         let settings = AppearanceSettings {
+            meter: crate::windows::meter::Options {
+                enabled: true,
+                rows: 3,
+                x: 75,
+                ..Default::default()
+            },
             background: Background::Charcoal,
             minimal_color: Some(0x287cf6),
             ambient: AmbientStyle::Glint,

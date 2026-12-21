@@ -302,6 +302,7 @@ impl Notch {
             return self.picker_panel(picker, width - 2. * PAGE_ARROW_WIDTH, height, cx);
         }
         let s = &p.state;
+        let meter = self.appearance.read(cx).meter.enabled;
         let t = self.palette;
         let wifi_detail = connection_detail(s.wifi, &s.wifi_names);
         let bluetooth_detail = connection_detail(s.bluetooth, &s.bluetooth_names);
@@ -509,15 +510,55 @@ impl Notch {
                             .child(
                                 row()
                                     .child(tile(
-                                        (tile_w * 3. + gap) / 2.,
+                                        tile_w,
                                         "moon.svg",
                                         "Dark mode".into(),
                                         Some(Dark),
                                         s.dark,
                                         None,
                                     ))
+                                    .child(
+                                        tile(
+                                            tile_w,
+                                            "focus-chart.svg",
+                                            "FPS meter".into(),
+                                            None,
+                                            Some(meter),
+                                            None,
+                                        )
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(rgb(t.hover)))
+                                        .child(
+                                            div()
+                                                .id("meter-settings")
+                                                .absolute()
+                                                .top(px(3.))
+                                                .right(px(4.))
+                                                .size(px(28.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_full()
+                                                .cursor_pointer()
+                                                .hover(|d| d.bg(rgb(t.border)))
+                                                .child(
+                                                    svg()
+                                                        .path("arrow-right.svg")
+                                                        .size(px(15.))
+                                                        .text_color(rgb(t.ink())),
+                                                )
+                                                .on_press(cx.listener(|n, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    n.open_settings_page(
+                                                        Some(SettingsPage::Meter),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .on_press(cx.listener(|n, _, _, cx| n.toggle_meter(cx))),
+                                    )
                                     .child(tile(
-                                        (tile_w * 3. + gap) / 2.,
+                                        tile_w,
                                         "battery.svg",
                                         s.battery.map_or("Power".into(), |b| format!("{b}%")),
                                         None,

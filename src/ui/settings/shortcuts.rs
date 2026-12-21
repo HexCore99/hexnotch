@@ -41,6 +41,7 @@ fn title(action: Command) -> &'static str {
         Command::Clipboard => "Open Clipboard",
         Command::Calendar => "Open Calendar",
         Command::Music => "Open Music",
+        Command::Meter => "Toggle FPS meter",
     }
 }
 
@@ -68,7 +69,7 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.page == Page::Shortcuts
+        if matches!(self.page, Page::Shortcuts | Page::Meter)
             && self.shortcuts.focus.is_focused(window)
             && window.is_window_active()
             && let Some(target) = self.shortcuts.recording
@@ -99,75 +100,79 @@ impl SettingsView {
     pub(super) fn shortcuts_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
         let s = &self.shortcuts;
         let bindings = s.settings.read(cx).shortcuts;
-        let rows = ACTIONS.map(|action| {
-            let binding = bindings[action as usize];
-            let recording = s.recording == Some(action);
-            let conflict = binding != s.manager.active(action);
-            let label = if recording {
-                "Press keys…".to_owned()
-            } else {
-                binding
-                    .and_then(Chord::label)
-                    .unwrap_or_else(|| "Set shortcut".to_owned())
-            };
-            setting_row(
-                title(action),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .when(conflict, |d| {
-                        d.child(
+        let meter_page = self.page == Page::Meter;
+        let rows = ACTIONS
+            .into_iter()
+            .filter(|&action| !meter_page || action == Command::Meter)
+            .map(|action| {
+                let binding = bindings[action as usize];
+                let recording = s.recording == Some(action);
+                let conflict = binding != s.manager.active(action);
+                let label = if recording {
+                    "Press keys…".to_owned()
+                } else {
+                    binding
+                        .and_then(Chord::label)
+                        .unwrap_or_else(|| "Set shortcut".to_owned())
+                };
+                setting_row(
+                    title(action),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(conflict, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(0xffafa6))
+                                    .child("Waiting"),
+                            )
+                        })
+                        .child(
                             div()
-                                .text_size(px(10.))
-                                .text_color(rgb(0xffafa6))
-                                .child("Waiting"),
+                                .id(("bind", action as usize))
+                                .cursor_pointer()
+                                .rounded_md()
+                                .px(px(10.))
+                                .py(px(5.))
+                                .text_size(px(12.))
+                                .bg(rgb(if recording {
+                                    0x505691
+                                } else {
+                                    CONTROL_BACKGROUND
+                                }))
+                                .hover(|d| d.bg(rgb(CONTROL_HOVER)))
+                                .child(label)
+                                .on_press(cx.listener(move |v, _, window, cx| {
+                                    v.shortcuts.focus.focus(window, cx);
+                                    v.shortcuts.recording = Some(action);
+                                    v.shortcuts.error = None;
+                                    cx.notify();
+                                })),
                         )
-                    })
-                    .child(
-                        div()
-                            .id(("bind", action as usize))
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px(px(10.))
-                            .py(px(5.))
-                            .text_size(px(12.))
-                            .bg(rgb(if recording {
-                                0x505691
-                            } else {
-                                CONTROL_BACKGROUND
-                            }))
-                            .hover(|d| d.bg(rgb(CONTROL_HOVER)))
-                            .child(label)
-                            .on_press(cx.listener(move |v, _, window, cx| {
-                                v.shortcuts.focus.focus(window, cx);
-                                v.shortcuts.recording = Some(action);
-                                v.shortcuts.error = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(("clear-binding", action as usize))
-                            .size(px(23.))
-                            .text_center()
-                            .rounded_md()
-                            .text_size(px(16.))
-                            .when(binding.is_some(), |d| {
-                                d.tooltip(super::tip("Clear this shortcut."))
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(rgb(CONTROL_HOVER)))
-                                    .child("×")
-                                    .on_press(cx.listener(move |v, _, _, cx| {
-                                        v.set_binding(action, None, cx)
-                                    }))
-                            }),
-                    ),
-            )
-        });
+                        .child(
+                            div()
+                                .id(("clear-binding", action as usize))
+                                .size(px(23.))
+                                .text_center()
+                                .rounded_md()
+                                .text_size(px(16.))
+                                .when(binding.is_some(), |d| {
+                                    d.tooltip(super::tip("Clear this shortcut."))
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(rgb(CONTROL_HOVER)))
+                                        .child("×")
+                                        .on_press(cx.listener(move |v, _, _, cx| {
+                                            v.set_binding(action, None, cx)
+                                        }))
+                                }),
+                        ),
+                )
+            });
         div().id("shortcuts").track_focus(&s.focus).on_key_down(cx.listener(Self::capture_key))
             .flex().flex_col().gap(px(16.))
-            .child(setting_group("System-wide shortcuts",rows))
+            .child(setting_group(if meter_page { "Shortcut" } else { "System-wide shortcuts" }, rows))
             .when(s.manager.pending(bindings), |d| d.child(div().text_color(rgb(MUTED_TEXT)).text_size(px(12.)).child("Windows couldn’t assign a shortcut. Release it in the other app and HexNotch will retry automatically.")))
             .when_some(s.error,|d,msg|d.child(div().text_color(rgb(0xffafa6)).text_size(px(12.)).child(msg)))
     }

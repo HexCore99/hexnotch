@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicU8, Ordering},
 };
 mod bluetooth;
-mod brightness;
+pub(super) mod brightness;
 mod ddc;
 pub use brightness::Control as BrightnessControl;
 use windows::{

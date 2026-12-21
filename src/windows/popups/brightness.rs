@@ -118,12 +118,15 @@ fn value(object: &IWbemClassObject, name: &str) -> Option<u8> {
 }
 
 fn connect() -> Result<IWbemServices> {
+    connect_namespace(r"ROOT\WMI")
+}
+pub(crate) fn connect_namespace(namespace: &str) -> Result<IWbemServices> {
     let locator: IWbemLocator =
         unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }?;
     let empty = BSTR::new();
     let service = unsafe {
         locator.ConnectServer(
-            &BSTR::from(r"ROOT\WMI"),
+            &BSTR::from(namespace),
             &empty,
             &empty,
             &empty,

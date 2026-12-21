@@ -1,6 +1,26 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    // FrameView ships with the NVIDIA app. Link its public client when the
+    // build machine has the SDK, keeping other builds independent of it.
+    println!("cargo:rustc-check-cfg=cfg(frameview)");
+    println!("cargo:rerun-if-env-changed=FRAMEVIEW_SDK");
+    if env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
+        let sdk = env::var_os("FRAMEVIEW_SDK")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env::var_os("ProgramFiles").unwrap_or_default())
+                    .join(r"NVIDIA Corporation\FrameViewSDK\SDK\Public_Release")
+            });
+        let client = sdk.join("FvSDK_x64.lib");
+        if client.is_file() {
+            println!("cargo:rerun-if-changed={}", client.display());
+            println!("cargo:rustc-cfg=frameview");
+            println!("cargo:rustc-link-search=native={}", sdk.display());
+            println!("cargo:rustc-link-lib=static=FvSDK_x64");
+        }
+    }
+
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=assets/icons/hexnotch.ico");
         winresource::WindowsResource::new()

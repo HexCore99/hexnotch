@@ -6,6 +6,7 @@ pub mod display;
 pub mod file_drag;
 pub mod hotkeys;
 pub mod media;
+pub mod meter;
 mod notification_history;
 pub mod notifications;
 pub mod popups;

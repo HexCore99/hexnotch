@@ -31,6 +31,7 @@ pub enum Action {
     Clipboard,
     Calendar,
     Music,
+    Meter,
 }
 
 pub enum Event {
@@ -85,7 +86,7 @@ unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) ->
     // away from the focused application or installing a global Escape hotkey.
     unsafe { CallNextHookEx(None, code, message, data) }
 }
-pub const ACTIONS: [Action; 8] = [
+pub const ACTIONS: [Action; 9] = [
     Action::Expand,
     Action::Shrink,
     Action::Next,
@@ -94,8 +95,19 @@ pub const ACTIONS: [Action; 8] = [
     Action::Clipboard,
     Action::Calendar,
     Action::Music,
+    Action::Meter,
 ];
 pub type Bindings = [Option<Chord>; ACTIONS.len()];
+// Saved settings from before the meter shortcut contain eight entries.
+pub fn read_bindings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bindings, D::Error> {
+    let saved = Vec::<Option<Chord>>::deserialize(d)?;
+    let mut bindings = default_bindings();
+    for (slot, chord) in bindings.iter_mut().zip(saved) {
+        *slot = chord;
+    }
+    Ok(bindings)
+}
+
 const BASE: i32 = 0x5240;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,7 +135,7 @@ pub fn default_bindings() -> Bindings {
         Action::Search => alt(32),
         Action::Clipboard => ctrl_shift(b'V'),
         Action::Music => ctrl_shift(b'M'),
-        Action::Expand | Action::Shrink | Action::Calendar => None,
+        Action::Expand | Action::Shrink | Action::Calendar | Action::Meter => None,
     })
 }
 
@@ -360,6 +372,15 @@ unsafe extern "system" fn callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_shortcuts_keep_existing_bindings() {
+        let mut legacy = default_bindings();
+        legacy[Action::Search as usize] = None;
+        let json = serde_json::to_string(&legacy[..Action::Meter as usize]).unwrap();
+        let mut deserializer = serde_json::Deserializer::from_str(&json);
+        assert_eq!(read_bindings(&mut deserializer).unwrap(), legacy);
+    }
+
     #[test]
     fn shortcuts_validate_and_round_trip() {
         assert!(Chord::parse(&gpui::Keystroke::parse("a").unwrap()).is_none());
