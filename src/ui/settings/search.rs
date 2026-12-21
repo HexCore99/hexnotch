@@ -1,9 +1,10 @@
+use super::motion::PressFeedback;
 use super::{
     AppearanceSettings, MUTED_TEXT, save_error, setting_group, setting_row, setting_switch,
     update_settings,
 };
 use crate::appearance::NotchPage;
-use crate::ui::{button::PressFeedback, notch::Notch};
+use crate::ui::notch::Notch;
 use crate::windows::search::{defaults, drives};
 use gpui::{prelude::*, *};
 use std::path::PathBuf;
@@ -15,12 +16,15 @@ pub(super) struct SearchPage {
     status: Option<&'static str>,
     save_failed: bool,
     picker_failed: bool,
-    restart_error: Option<String>,
-    restarting: bool,
+    administrator: Entity<super::permissions::Administrator>,
 }
 
 impl SearchPage {
-    pub(super) fn new(settings: Entity<AppearanceSettings>, notch: WeakEntity<Notch>) -> Self {
+    pub(super) fn new(
+        settings: Entity<AppearanceSettings>,
+        notch: WeakEntity<Notch>,
+        administrator: Entity<super::permissions::Administrator>,
+    ) -> Self {
         Self {
             settings,
             notch,
@@ -28,100 +32,8 @@ impl SearchPage {
             status: None,
             save_failed: false,
             picker_failed: false,
-            restart_error: None,
-            restarting: false,
+            administrator,
         }
-    }
-
-    fn restart(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        use crate::windows::startup;
-        if self.restarting {
-            return;
-        }
-        self.restart_error = None;
-        match startup::restart_async(enabled) {
-            Ok(ready) => {
-                self.restarting = true;
-                cx.spawn(async move |this, cx| {
-                    let result = ready.recv().await.unwrap_or_else(|_| {
-                        Err(std::io::Error::other(
-                            "The restart task stopped unexpectedly.",
-                        ))
-                    });
-                    match result {
-                        Ok(()) => cx.update(|cx| cx.quit()),
-                        Err(error) => {
-                            let _ = this.update(cx, |page, cx| {
-                                page.restarting = false;
-                                page.restart_error = Some(format!("Couldn’t restart. {error}"));
-                                cx.notify();
-                            });
-                        }
-                    }
-                })
-                .detach();
-            }
-            Err(error) => self.restart_error = Some(format!("Couldn’t restart. {error}")),
-        }
-        cx.notify();
-    }
-
-    fn administrator_setting(&self, cx: &Context<Self>) -> Div {
-        let enabled = self.settings.read(cx).run_as_administrator;
-        let toggle = setting_switch("run-as-administrator", enabled).on_press(cx.listener(
-            move |page, _, _, cx| {
-                if page.restarting {
-                    return;
-                }
-                page.restart_error = None;
-                page.save_failed = page
-                    .settings
-                    .update(cx, |settings, cx| {
-                        let mut next = settings.clone();
-                        next.run_as_administrator = !enabled;
-                        next.save()?;
-                        *settings = next;
-                        cx.notify();
-                        Ok::<_, std::io::Error>(())
-                    })
-                    .is_err();
-                cx.notify();
-            },
-        ));
-        let elevated = crate::windows::startup::is_administrator();
-        let controls = div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .when(self.restarting, |controls| controls.child("Restarting…"))
-            .when(enabled != elevated && !self.restarting, |controls| {
-                controls.child(
-                    super::action("Restart now", true)
-                        .on_press(cx.listener(move |page, _, _, cx| page.restart(enabled, cx))),
-                )
-            })
-            .child(toggle);
-        setting_group(
-            "Permissions",
-            [setting_row("Always run as administrator", controls)],
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(MUTED_TEXT))
-                .child("Lets Search scan folders that require administrator access.")
-                .when(enabled != elevated && !self.restarting, |d| {
-                    d.child(" Restart to apply this change.")
-                }),
-        )
-        .when_some(self.restart_error.clone(), |group, error| {
-            group.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(0xff9287))
-                    .child(error),
-            )
-        })
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
@@ -191,15 +103,16 @@ impl Render for SearchPage {
         let roots = &self.settings.read(cx).search_locations;
         let enabled = self.settings.read(cx).page_visible(NotchPage::Search);
         let rescan = if self.scan.is_some() {
-            super::action("Re-scanning…", false)
+            super::action("Re-scanning…", false).into_any_element()
         } else if roots.is_empty() || !enabled {
-            super::action("Re-scan", false)
+            super::action("Re-scan", false).into_any_element()
         } else {
             super::action("Re-scan", true)
                 .tooltip(super::tip(
                     "Rebuild the search index for all selected locations.",
                 ))
                 .on_press(cx.listener(|page, _, _, cx| page.rescan(cx)))
+                .into_any_element()
         };
         let drives = drives();
         let locations = roots
@@ -295,6 +208,7 @@ impl Render for SearchPage {
             .when(roots.is_empty(),|d|d.child("Only apps are searchable."))
             .when(has_folders,|d|d.child(setting_group("Included folders", rows)))
             .child(setting_group("Whole drives",drives))
-            .child(self.administrator_setting(cx))
+            .child(self.administrator.clone())
+            .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("Administrator access lets Search scan protected folders."))
     }
 }

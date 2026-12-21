@@ -111,12 +111,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brightness_popup_resize_never_overshoots_or_reverses() {
+    fn smooth_popup_resize_never_overshoots_or_reverses() {
         let start = Instant::now();
         for (from, to) in [
             ((160., 30.), (320., 36.)),
             ((320., 36.), (160., 30.)),
             ((64., 8.), (320., 36.)),
+            ((160., 30.), (480., 64.)),
+            ((64., 8.), (840., 64.)),
         ] {
             let animation = SizeAnimation::smooth(from, to, start, Duration::from_millis(800));
             let mut previous = from;

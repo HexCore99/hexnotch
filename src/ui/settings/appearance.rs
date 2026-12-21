@@ -1,8 +1,8 @@
+use super::color::{ColorPage, Picker};
+use super::motion::PressFeedback;
 use super::slider::{Drag, SliderPage};
-use super::text_input::{TextChanged, TextInput};
 use super::{save_error, update_settings};
 use crate::appearance::{AmbientStyle, AppearanceSettings, Background, Layout};
-use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 use std::time::Instant;
 
@@ -56,8 +56,7 @@ fn assign(l: &mut Layout, gap: &mut u32, index: usize, value: u32) {
 
 pub(super) struct AppearancePage {
     appearance: Entity<AppearanceSettings>,
-    minimal_color_input: Entity<TextInput>,
-    minimal_color_error: bool,
+    picker: Picker,
     preview: Option<(AmbientStyle, Instant)>,
     drag: Option<Drag>,
     save_failed: bool,
@@ -65,35 +64,12 @@ pub(super) struct AppearancePage {
 
 impl AppearancePage {
     pub(super) fn new(appearance: Entity<AppearanceSettings>, cx: &mut Context<Self>) -> Self {
-        let minimal_color_input = cx.new(|cx| TextInput::new("minimal-color-hex", "#RRGGBB", cx));
-        cx.subscribe(&minimal_color_input, |page, _, _: &TextChanged, cx| {
-            page.minimal_color_error = false;
-            cx.notify();
-        })
-        .detach();
         Self {
             appearance,
-            minimal_color_input,
-            minimal_color_error: false,
+            picker: Picker::new("minimal-color-hex", cx),
             preview: None,
             drag: None,
             save_failed: false,
-        }
-    }
-
-    fn set_minimal_color(&mut self, color: Option<u32>, cx: &mut Context<Self>) {
-        self.minimal_color_input
-            .update(cx, |input, cx| input.clear(cx));
-        self.minimal_color_error = false;
-        self.apply(|s| s.minimal_color = color, cx);
-    }
-
-    fn apply_minimal_color(&mut self, cx: &mut Context<Self>) {
-        if let Some(color) = parse_color(self.minimal_color_input.read(cx).value()) {
-            self.set_minimal_color(Some(color), cx);
-        } else {
-            self.minimal_color_error = true;
-            cx.notify();
         }
     }
 
@@ -103,6 +79,28 @@ impl AppearancePage {
     }
 }
 
+impl ColorPage for AppearancePage {
+    const NOTCH_PREVIEW: bool = true;
+    fn select_theme(&mut self, theme: Option<Background>, cx: &mut Context<Self>) {
+        if let Some(theme) = theme {
+            self.apply(|s| s.background = theme, cx);
+        }
+    }
+    fn picker(&mut self) -> &mut Picker {
+        &mut self.picker
+    }
+    fn commit_color(&mut self, color: Option<u32>, cx: &mut Context<Self>) {
+        self.apply(|s| s.minimal_color = color, cx)
+    }
+    fn preview_color(&mut self, color: u32, cx: &mut Context<Self>) {
+        self.appearance.update(cx, |s, cx| {
+            if s.minimal_color != Some(color) {
+                s.minimal_color = Some(color);
+                cx.notify();
+            }
+        });
+    }
+}
 impl SliderPage for AppearancePage {
     const ROWS: &'static [(&'static str, u32, u32)] = &ROWS;
     fn drag(&mut self) -> &mut Option<Drag> {
@@ -213,85 +211,6 @@ fn reset(settings: &mut AppearanceSettings, rows: [usize; 3]) {
 }
 
 impl AppearancePage {
-    fn themes(theme: Background, narrow: bool, cx: &Context<Self>) -> Div {
-        let columns = if narrow { 6 } else { Background::THEMES.len() };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .children(Background::THEMES.chunks(columns).map(|row| {
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(10.))
-                    .children(row.iter().copied().map(|(bg, label)| {
-                        let active = bg == theme;
-                        div()
-                            .id(label)
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.))
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(44.))
-                                    .rounded_lg()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .border_2()
-                                    .border_color(if active {
-                                        rgb(ACCENT)
-                                    } else {
-                                        rgba(0xffffff20)
-                                    })
-                                    .bg(rgb(if bg == Background::Glass {
-                                        0x364044
-                                    } else {
-                                        bg.color()
-                                    }))
-                                    .hover(|d| {
-                                        d.border_color(rgb(if active { ACCENT } else { 0x8a8a92 }))
-                                    })
-                                    .child(
-                                        div()
-                                            .w(px(24.))
-                                            .h(px(6.))
-                                            .rounded_b(px(4.))
-                                            .bg(rgb(bg.ink())),
-                                    )
-                                    .when(active, |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(20.))
-                                                .line_height(px(28.))
-                                                .text_color(rgb(if bg.is_light() {
-                                                    bg.accent()
-                                                } else {
-                                                    ACCENT
-                                                }))
-                                                .child("✓"),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_center()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(if active { ACCENT } else { MUTED }))
-                                    .child(label),
-                            )
-                            .on_press(cx.listener(move |this, _, _, cx| {
-                                this.apply(|s| s.background = bg, cx)
-                            }))
-                    }))
-            }))
-    }
-
     fn minimal_color(
         &self,
         theme: Background,
@@ -310,79 +229,44 @@ impl AppearancePage {
             (0xff94c7, "Pink"),
             (0x9b88f8, "Violet"),
         ];
-        let action = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .h(px(36.))
-                .px(px(12.))
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(0x28282e))
-                .hover(|d| d.bg(rgb(0x38383e)))
-                .cursor_pointer()
-                .text_size(px(12.))
-                .child(label)
-        };
+        let preview = div()
+            .w(px(94.))
+            .h(px(32.))
+            .rounded_md()
+            .bg(rgb(0x46465e))
+            .flex()
+            .justify_center()
+            .items_start()
+            .child(
+                div()
+                    .relative()
+                    .mt(px(if floating { 5. } else { 0. }))
+                    .w(px(64.))
+                    .h(px(8.))
+                    .rounded_b(px(4.))
+                    .when(floating, |d| d.rounded_t(px(4.)))
+                    .bg(rgba(palette.fill()))
+                    .when(!floating, |d| {
+                        d.child(
+                            crate::ui::notch::shoulders(8., palette)
+                                .top_0()
+                                .left_0()
+                                .w_full(),
+                        )
+                    }),
+            );
         div()
             .flex()
             .flex_col()
             .gap(px(9.))
             .child(heading("Minimal notch color"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .w(px(94.))
-                            .h(px(32.))
-                            .rounded_md()
-                            .bg(rgb(0x46465e))
-                            .flex()
-                            .justify_center()
-                            .items_start()
-                            .child(
-                                div()
-                                    .relative()
-                                    .mt(px(if floating { 5. } else { 0. }))
-                                    .w(px(64.))
-                                    .h(px(8.))
-                                    .rounded_b(px(4.))
-                                    .when(floating, |d| d.rounded_t(px(4.)))
-                                    .bg(rgba(palette.fill()))
-                                    .when(!floating, |d| {
-                                        d.child(
-                                            crate::ui::notch::shoulders(8., palette)
-                                                .top_0()
-                                                .left_0()
-                                                .w_full(),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(if custom.is_none() {
-                                "Follows theme".into()
-                            } else {
-                                format!("#{:06X}", palette.color())
-                            }),
-                    )
-                    .child(
-                        action("minimal-color-follow", "Follow theme")
-                            .border_1()
-                            .border_color(rgb(if custom.is_none() { ACCENT } else { LINE }))
-                            .on_press(
-                                cx.listener(|page, _, _, cx| page.set_minimal_color(None, cx)),
-                            ),
-                    ),
-            )
+            .child(Self::colors(
+                &self.picker,
+                preview,
+                palette.color(),
+                custom.is_none(),
+                cx,
+            ))
             .child(
                 div()
                     .flex()
@@ -408,37 +292,12 @@ impl AppearancePage {
                                     .child("✓")
                             })
                             .on_press(cx.listener(move |page, _, _, cx| {
-                                page.set_minimal_color(Some(color), cx)
+                                page.picker.close();
+                                page.commit_color(Some(color), cx)
                             }))
                     })),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().w(px(130.)).child(self.minimal_color_input.clone()))
-                    .child(
-                        action("minimal-color-apply", "Apply color")
-                            .on_press(cx.listener(|page, _, _, cx| page.apply_minimal_color(cx))),
-                    )
-                    .capture_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "enter" {
-                            cx.stop_propagation();
-                            page.apply_minimal_color(cx);
-                        }
-                    })),
-            )
-            .when(self.minimal_color_error, |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(0xffa6a6))
-                        .child("Enter a six-digit hex color, such as #287CF6."),
-                )
-            })
     }
-
     fn indicators(
         theme: Background,
         selected: AmbientStyle,
@@ -489,9 +348,6 @@ impl AppearancePage {
                             .items_center()
                             .gap(px(4.))
                             .cursor_pointer()
-                            .focusable()
-                            .tab_stop(true)
-                            .focus_visible(|s| s.bg(rgb(LINE)))
                             .rounded_lg()
                             .child(
                                 div()
@@ -547,7 +403,10 @@ impl AppearancePage {
                                     .text_color(rgb(if active { ACCENT } else { MUTED }))
                                     .child(label),
                             )
-                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                this.apply(|s| s.ambient = style, cx)
+                            }))
+                            .with_hover(cx.listener(move |this, hovered, _, cx| {
                                 if style != AmbientStyle::None && !cx.reduce_motion() {
                                     if *hovered {
                                         this.preview = Some((style, Instant::now()));
@@ -559,14 +418,6 @@ impl AppearancePage {
                                     }
                                     cx.notify();
                                 }
-                            }))
-                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    this.apply(|s| s.ambient = style, cx);
-                                }
-                            }))
-                            .on_press(cx.listener(move |this, _, _, cx| {
-                                this.apply(|s| s.ambient = style, cx)
                             }))
                     })),
             )
@@ -745,7 +596,7 @@ impl Render for AppearancePage {
                     .gap(px(10.))
                     .child(heading("Theme"))
                     .child(Self::themes(
-                        theme,
+                        Some(theme),
                         window.viewport_size().width < px(840.),
                         cx,
                     )),

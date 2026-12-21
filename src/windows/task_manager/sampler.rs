@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::SortBy;
 use super::calc::{AppRow, ProcId, display_fallback, group, sorted};
-use super::sys::{self, Names, Nvml, Pdh, ProcReader};
+use super::sys::{self, Names, Pdh, ProcReader};
 
 const SAMPLE_MS: u64 = 1000;
 /// The first sample comes sooner so the panel fills almost at once.
@@ -218,9 +218,7 @@ struct State {
     procs: ProcReader,
     names: Names,
     pdh: Option<Pdh>,
-    nvidia: Option<u32>,
-    nvml: Option<Nvml>,
-    nvml_failed: bool,
+    gpu: crate::windows::gpu::Gpu,
     prev_cpu: HashMap<ProcId, u64>,
     prev_sys: Option<(u64, u64)>,
     prev_net: u64,
@@ -237,9 +235,7 @@ impl State {
             procs: ProcReader::default(),
             names: Names::default(),
             pdh: Pdh::open(),
-            nvidia: sys::nvidia_luid(),
-            nvml: None,
-            nvml_failed: false,
+            gpu: Default::default(),
             prev_cpu: HashMap::new(),
             prev_sys: None,
             prev_net: 0,
@@ -331,20 +327,7 @@ impl State {
         let inst = pdh.gpu_instances();
         let disk = pdh.disk_bps();
         let gpu = super::calc::gpu_percent(&inst);
-        // Only ask NVML while the NVIDIA GPU is already awake: querying a
-        // sleeping laptop dGPU would wake it and cost battery.
-        let awake = self
-            .nvidia
-            .is_some_and(|luid| super::calc::luid_busy(&inst, luid));
-        if awake && self.nvml.is_none() && !self.nvml_failed {
-            self.nvml = Nvml::load();
-            self.nvml_failed = self.nvml.is_none();
-        }
-        let temp = if awake {
-            self.nvml.as_ref().and_then(Nvml::temperature)
-        } else {
-            None
-        };
+        let temp = self.gpu.sample(&inst, false).0.map(|t| t.round() as u32);
         (gpu, temp, disk)
     }
 }

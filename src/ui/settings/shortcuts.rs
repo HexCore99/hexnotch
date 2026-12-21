@@ -1,8 +1,8 @@
+use super::motion::PressFeedback;
 use super::{
     AppearanceSettings, CONTROL_BACKGROUND, CONTROL_HOVER, MUTED_TEXT, Page, SettingsView,
     setting_group, setting_row, update_settings,
 };
-use crate::ui::button::PressFeedback;
 use crate::windows::hotkeys::{ACTIONS, Action as Command, Chord, Hotkeys};
 use gpui::{prelude::*, *};
 use std::rc::Rc;
@@ -163,10 +163,11 @@ impl SettingsView {
                                         .cursor_pointer()
                                         .hover(|d| d.bg(rgb(CONTROL_HOVER)))
                                         .child("×")
-                                        .on_press(cx.listener(move |v, _, _, cx| {
-                                            v.set_binding(action, None, cx)
-                                        }))
-                                }),
+                                })
+                                .on_press_if(
+                                    binding.is_some(),
+                                    cx.listener(move |v, _, _, cx| v.set_binding(action, None, cx)),
+                                ),
                         ),
                 )
             });

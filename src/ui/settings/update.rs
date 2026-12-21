@@ -1,4 +1,4 @@
-use crate::ui::button::PressFeedback;
+use super::motion::PressFeedback;
 use gpui::{prelude::*, *};
 
 use super::{MUTED_TEXT, setting_group, setting_row};
@@ -88,6 +88,6 @@ fn action_button(
     label: &'static str,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    super::action(label, enabled).when(enabled, |button| button.on_press(on_click))
+) -> super::Button {
+    super::action(label, enabled).on_press_if(enabled, on_click)
 }

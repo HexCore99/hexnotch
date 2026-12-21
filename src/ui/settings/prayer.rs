@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::ui::button::PressFeedback;
+use super::motion::PressFeedback;
 use gpui::{prelude::*, *};
 
 use super::text_input::{TextChanged, TextInput};
@@ -238,23 +238,9 @@ impl PrayerPage {
             .gap(px(2.0))
             .children(AsrMadhab::ALL.map(|asr| {
                 let active = asr == selected;
-                div()
-                    .id(("prayer-asr", asr as usize))
-                    .px(px(12.0))
-                    .h(px(26.0))
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_color(rgb(if active { 0xffffff } else { MUTED_TEXT }))
-                    .when(active, |pill| pill.bg(rgb(0x5a5a5e)))
-                    .when(!active, |pill| {
-                        pill.hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                    })
-                    .child(asr.label())
-                    .on_press(cx.listener(move |page, _, _, cx| {
-                        page.update(|settings| settings.prayer_calculation.asr = asr, cx);
-                    }))
+                super::chip(asr.label(), active).on_press(cx.listener(move |page, _, _, cx| {
+                    page.update(|settings| settings.prayer_calculation.asr = asr, cx);
+                }))
             }))
     }
 }

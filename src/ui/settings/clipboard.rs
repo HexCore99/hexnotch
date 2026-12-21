@@ -1,7 +1,7 @@
+use super::motion::PressFeedback;
 use super::slider::{Drag, SliderPage};
 use super::{MUTED_TEXT, save_error, setting_group, setting_row, setting_switch, update_settings};
 use crate::appearance::{AppearanceSettings, MAX_CLIPBOARD_ITEMS, MIN_CLIPBOARD_ITEMS};
-use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 
 pub(super) struct ClipboardPage {

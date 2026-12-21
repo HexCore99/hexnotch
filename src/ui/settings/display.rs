@@ -1,4 +1,4 @@
-use crate::ui::button::PressFeedback;
+use super::motion::PressFeedback;
 use gpui::{prelude::*, *};
 
 use super::{
@@ -53,11 +53,14 @@ impl DisplayPage {
                         .cursor_pointer()
                         .hover(|style| style.bg(rgb(CONTROL_HOVER)))
                         .child(if self.monitor_list_open { "▴" } else { "▾" })
-                        .on_press(cx.listener(|this, _, _, cx| {
-                            this.monitor_list_open = !this.monitor_list_open;
-                            cx.notify();
-                        }))
-                }),
+                })
+                .on_press_if(
+                    monitor.is_some(),
+                    cx.listener(|this, _, _, cx| {
+                        this.monitor_list_open = !this.monitor_list_open;
+                        cx.notify();
+                    }),
+                ),
         )
     }
 
@@ -66,7 +69,7 @@ impl DisplayPage {
         device: Option<&str>,
         selected: bool,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> super::Button {
         let id = SharedString::from(device.unwrap_or("primary").to_owned());
         let device = device.map(str::to_owned);
         div()

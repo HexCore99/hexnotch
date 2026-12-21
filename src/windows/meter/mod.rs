@@ -12,7 +12,7 @@ pub fn finish_capture() {
 }
 
 pub const GROUPS: [&str; 4] = ["FPS", "CPU", "GPU", "RAM"];
-const METRIC_GROUP: [usize; LABELS.len()] = [0, 0, 0, 0, 1, 2, 3, 2, 1, 2, 1, 2];
+pub const METRIC_GROUP: [usize; LABELS.len()] = [0, 0, 0, 0, 1, 2, 3, 2, 1, 2, 1, 2];
 
 pub const LABELS: [&str; 12] = [
     "FPS", "AVG", "1% LOW", "FRAME", "CPU", "GPU", "RAM", "VRAM", "CPU °C", "GPU °C", "CPU W",
@@ -48,6 +48,7 @@ pub struct Options {
     pub accent: Option<u32>,
     pub order: [usize; LABELS.len()],
     pub grouped: bool,
+    pub group_rows: usize,
     pub group_order: [usize; GROUPS.len()],
     #[serde(alias = "background", deserialize_with = "read_theme")]
     pub theme: Option<Background>,
@@ -64,6 +65,7 @@ impl Default for Options {
             accent: None,
             order: std::array::from_fn(|i| i),
             grouped: false,
+            group_rows: GROUPS.len(),
             group_order: std::array::from_fn(|i| i),
             theme: Some(Background::Black),
         }
@@ -106,18 +108,7 @@ impl Options {
     pub fn grid(self, max_cols: usize) -> Vec<Vec<usize>> {
         let max_cols = max_cols.max(1);
         if self.grouped {
-            let mut rows: Vec<Vec<usize>> = Vec::new();
-            for metric in self.selected() {
-                if let Some(row) = rows.last_mut()
-                    && row.len() < max_cols
-                    && METRIC_GROUP[row[0]] == METRIC_GROUP[metric]
-                {
-                    row.push(metric);
-                } else {
-                    rows.push(vec![metric]);
-                }
-            }
-            return rows;
+            return self.grouped_grid(max_cols);
         }
         let mut iter = self.selected();
         let count = iter.clone().count();
@@ -129,6 +120,40 @@ impl Options {
                     .collect()
             })
             .collect()
+    }
+
+    fn grouped_grid(self, max_cols: usize) -> Vec<Vec<usize>> {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for metric in self.selected() {
+            if let Some(group) = groups.last_mut()
+                && METRIC_GROUP[group[0]] == METRIC_GROUP[metric]
+            {
+                group.push(metric);
+            } else {
+                groups.push(vec![metric]);
+            }
+        }
+
+        let count = groups.len();
+        let requested_rows = self.group_rows.clamp(1, count);
+        let mut groups = groups.into_iter();
+        let mut rows = Vec::new();
+        for i in 0..requested_rows {
+            let mut row = Vec::new();
+            let groups_in_row = count / requested_rows + usize::from(i < count % requested_rows);
+            for group in groups.by_ref().take(groups_in_row) {
+                // Move whole groups to the next row when space is tight.
+                // Only groups wider than the monitor need to be split.
+                for chunk in group.chunks(max_cols) {
+                    if row.len() + chunk.len() > max_cols {
+                        rows.push(std::mem::take(&mut row));
+                    }
+                    row.extend_from_slice(chunk);
+                }
+            }
+            rows.push(row);
+        }
+        rows
     }
 }
 
@@ -325,6 +350,11 @@ mod tests {
         let mut restored: Options =
             serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
         assert_eq!(restored.grid(4), options.grid(4));
+        restored.group_rows = 1;
+        assert_eq!(restored.grid(12), [vec![7, 5, 0, 1, 4]]);
+        assert_eq!(restored.grid(3), [vec![7, 5], vec![0, 1, 4]]);
+        restored.group_rows = 2;
+        assert_eq!(restored.grid(12), [vec![7, 5, 0, 1], vec![4]]);
         restored.grouped = false;
         assert_eq!(restored.selected().collect::<Vec<_>>(), [7, 0, 1, 4, 5]);
     }

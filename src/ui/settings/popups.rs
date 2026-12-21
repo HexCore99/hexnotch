@@ -1,6 +1,6 @@
+use super::motion::PressFeedback;
 use super::{save_error, setting_group, setting_row, setting_switch, update_settings};
 use crate::appearance::{AppearanceSettings, Popups};
-use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 
 pub(super) struct PopupsPage {

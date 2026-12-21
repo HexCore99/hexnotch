@@ -1,4 +1,4 @@
-use crate::ui::button::PressFeedback;
+use super::motion::PressFeedback;
 use std::{fs::File, io::Read, path::Path};
 
 use gpui::{prelude::*, *};
