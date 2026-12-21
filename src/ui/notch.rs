@@ -142,7 +142,7 @@ impl Mode {
                 self,
                 Self::Expanded(_) | Self::Notifications | Self::Preview(_)
             ),
-            Shortcut::Next | Shortcut::Previous => false,
+            Shortcut::Next | Shortcut::Previous | Shortcut::Meter => false,
             Shortcut::Calendar => calendar_open,
             Shortcut::Search | Shortcut::Music | Shortcut::Clipboard => {
                 !calendar_open && self == Self::Expanded(shortcut_page(key))
@@ -220,6 +220,8 @@ pub struct Notch {
     flyout: Option<flyout::Flight>,
     search: search::Search,
     controls: controls::Panel,
+    meter: crate::windows::meter::Meter,
+    fps_unavailable: Entity<bool>,
     task_manager: task_manager::TaskManager,
     list_images: ListImages,
     volume_feedback: VolumeFeedback,
@@ -410,6 +412,7 @@ impl Notch {
             this.sync_idle_policy(cx);
             this.refresh_cursor_display(cx);
             this.sync_placement(window, cx);
+            this.sync_meter(cx);
             cx.notify();
         })
         .detach();
@@ -430,6 +433,12 @@ impl Notch {
         })
         .detach();
         // A primary-display change can leave the notch off screen without a render.
+        // GPUI resolves weak entity updates through the last window that read
+        // the entity. Placement must always target the original notch HWND.
+        let notch_window = window
+            .window_handle()
+            .downcast::<Self>()
+            .expect("notch root");
         let placement_watch = cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor().clone();
             let refresh_interval = Duration::from_millis(500);
@@ -459,8 +468,8 @@ impl Notch {
                 } else {
                     None
                 };
-                if this
-                    .update_in(cx, |notch, window, cx| {
+                if notch_window
+                    .update(cx, |notch, window, cx| {
                         let refresh = displays.is_some();
                         let topology_changed = displays.is_some_and(|displays| {
                             let changed = notch.displays != displays;
@@ -470,6 +479,7 @@ impl Notch {
                         let cursor_changed = notch.refresh_cursor_display(cx);
                         if refresh || cursor_changed {
                             notch.sync_placement(window, cx);
+                            notch.sync_meter(cx);
                         }
                         let floating =
                             notch.appearance.read(cx).layout.floating && notch.flyout.is_none();
@@ -705,6 +715,8 @@ impl Notch {
         })
         .detach();
         cx.on_app_quit(|notch, _| {
+            notch.meter = Default::default();
+            crate::windows::meter::finish_capture();
             notch.pomodoro.checkpoint(Instant::now(), true);
             // Commit the final snapshot before GPUI's short async shutdown window starts.
             notch.clipboard.flush();
@@ -870,6 +882,8 @@ impl Notch {
             flyout: None,
             search: search::Search::new(cx),
             controls: Default::default(),
+            meter: Default::default(),
+            fps_unavailable: cx.new(|_| false),
             task_manager: task_manager::TaskManager::default(),
             list_images: ListImages::default(),
             volume_feedback: VolumeFeedback::default(),
@@ -900,6 +914,7 @@ impl Notch {
         notch.update_idle_start(cx);
         notch.sync_prayer_refresh(cx);
         notch.sync_placement(window, cx);
+        notch.sync_meter(cx);
         notch
     }
 
@@ -929,12 +944,26 @@ impl Notch {
         }
     }
 
+    fn toggle_meter(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = super::settings::update_settings(
+            &self.appearance,
+            |s| s.meter.enabled = !s.meter.enabled,
+            cx,
+        ) {
+            eprintln!("Failed to save FPS meter setting: {err}");
+        }
+    }
+
     fn shortcut(&mut self, key: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window
             && handle
                 .update(cx, |v, w, cx| v.capture_registered(key, w, cx))
                 .unwrap_or(false)
         {
+            return;
+        }
+        if key == Shortcut::Meter {
+            self.toggle_meter(cx);
             return;
         }
         if self.shelf.incoming.is_some() || self.shelf.dragging || self.clipboard.dragging.is_some()
@@ -1878,6 +1907,31 @@ impl Notch {
         std::mem::replace(&mut self.cursor_display, display) != display
     }
 
+    pub(super) fn preview_meter(&mut self, cx: &App) {
+        let settings = self.appearance.read(cx);
+        if settings.meter.enabled
+            && let Some(m) = self.placement_monitor(settings).cloned()
+        {
+            self.meter.preview(settings.meter, &m)
+        }
+    }
+
+    fn sync_meter(&mut self, cx: &mut App) {
+        let settings = self.appearance.read(cx);
+        if !settings.meter.enabled && !self.meter.active() {
+            return;
+        }
+        let monitor = self.placement_monitor(settings).cloned();
+        self.meter.sync(settings.meter, monitor.as_ref());
+        let unavailable = self.meter.unavailable();
+        if *self.fps_unavailable.read(cx) != unavailable {
+            self.fps_unavailable.update(cx, |status, cx| {
+                *status = unavailable;
+                cx.notify()
+            });
+        }
+    }
+
     fn placement_monitor(&self, settings: &AppearanceSettings) -> Option<&Monitor> {
         placement_monitor(
             &self.displays,
@@ -1887,6 +1941,9 @@ impl Notch {
     }
 
     fn sync_placement(&self, window: &Window, cx: &App) {
+        if window.window_handle().downcast::<Self>().is_none() {
+            return;
+        }
         let settings = self.appearance.read(cx);
         let Some(monitor) = self.placement_monitor(settings) else {
             return;
@@ -1964,14 +2021,17 @@ impl Notch {
         // has returned, so that callback can borrow the notch safely.
         let owner = cx.weak_entity();
         cx.defer(move |cx| {
-            let Ok((existing, appearance, updates, hotkeys)) = owner.read_with(cx, |notch, _| {
-                (
-                    notch.settings_window,
-                    notch.appearance.clone(),
-                    notch.updates.clone(),
-                    notch.hotkeys.clone(),
-                )
-            }) else {
+            let Ok((existing, appearance, updates, hotkeys, fps_unavailable)) =
+                owner.read_with(cx, |notch, _| {
+                    (
+                        notch.settings_window,
+                        notch.appearance.clone(),
+                        notch.updates.clone(),
+                        notch.hotkeys.clone(),
+                        notch.fps_unavailable.clone(),
+                    )
+                })
+            else {
                 return;
             };
             if let Some(handle) = existing
@@ -1991,6 +2051,7 @@ impl Notch {
                 appearance,
                 updates,
                 hotkeys,
+                fps_unavailable,
                 page.unwrap_or(SettingsPage::General),
                 cx,
             ) {

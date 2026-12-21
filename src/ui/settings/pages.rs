@@ -20,7 +20,7 @@ const PAD: f32 = 12.;
 const VALUE_WIDTH: f32 = 48.;
 const ACCENT: u32 = 0xb49be2;
 
-fn grip() -> Div {
+pub(super) fn grip() -> Div {
     div()
         .flex_none()
         .flex()

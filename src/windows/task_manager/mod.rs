@@ -1,7 +1,7 @@
 // Adapted from PixelPerch (MIT), copyright 2026 Rover1218. See LICENSE.
-mod calc;
+pub(super) mod calc;
 mod sampler;
-mod sys;
+pub(super) mod sys;
 pub use calc::AppRow;
 pub use sampler::{Sampler, SystemSample, run_worker};
 

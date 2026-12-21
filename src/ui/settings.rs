@@ -3,6 +3,7 @@ mod appearance;
 mod clipboard;
 mod display;
 mod general;
+mod meter;
 mod notifications;
 mod pages;
 mod pomodoro;
@@ -47,6 +48,7 @@ pub(super) enum Page {
     PrayerTimes,
     Pomodoro,
     Search,
+    Meter,
     Shortcuts,
     Update,
 }
@@ -66,6 +68,7 @@ impl Page {
             Self::Pomodoro => "Pomodoro",
             Self::Shortcuts => "Shortcuts",
             Self::Search => "Search",
+            Self::Meter => "FPS meter",
             Self::Update => "Updates",
         }
     }
@@ -80,6 +83,7 @@ impl Page {
             Self::Popups => "Choose which events briefly appear in the notch.",
             Self::Notifications => "Preview each alert or choose a custom WAV file.",
             Self::Clipboard => "Choose how many items to keep and whether to save them on this PC.",
+            Self::Meter => "Drag readings or groups to reorder them.",
             Self::Search => "Search includes subfolders. Installed apps are always searchable.",
             Self::PrayerTimes => "Choose your city and when to receive prayer reminders.",
             Self::Pomodoro => "Name your focus sessions and customize break reminders.",
@@ -105,6 +109,7 @@ pub struct SettingsView {
     prayer_page: Entity<PrayerPage>,
     pomodoro_page: Entity<PomodoroPage>,
     shortcuts: shortcuts::Shortcuts,
+    meter_page: Entity<meter::MeterPage>,
     search_page: Entity<search::SearchPage>,
     update_page: Entity<UpdatePage>,
     updates: Entity<Updates>,
@@ -116,6 +121,7 @@ impl SettingsView {
         appearance: Entity<AppearanceSettings>,
         updates: Entity<Updates>,
         hotkeys: std::rc::Rc<crate::windows::hotkeys::Hotkeys>,
+        fps_unavailable: Entity<bool>,
         page: Page,
         cx: &mut App,
     ) -> Result<WindowHandle<Self>> {
@@ -163,6 +169,14 @@ impl SettingsView {
                         clipboard_page: cx
                             .new(|_| clipboard::ClipboardPage::new(appearance.clone())),
                         prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
+                        meter_page: cx.new(|cx| {
+                            meter::MeterPage::new(
+                                appearance.clone(),
+                                notch.clone(),
+                                fps_unavailable,
+                                cx,
+                            )
+                        }),
                         search_page: cx.new(|_| search::SearchPage::new(appearance.clone(), notch)),
                         pomodoro_page: cx.new(|cx| PomodoroPage::new(appearance, cx)),
                         update_page: cx.new(|cx| UpdatePage::new(updates.clone(), cx)),
@@ -222,6 +236,7 @@ impl SettingsView {
                 div().text_size(px(14.)).child("⌨").into_any_element(),
                 rgb(0x53528b),
             ),
+            Page::Meter => (sidebar_icon("focus-chart.svg"), rgb(0x227e71)),
             Page::Search => (sidebar_icon("search.svg"), rgb(0x326476)),
             Page::Clipboard => (sidebar_icon("clipboard.svg"), rgb(0x386b60)),
             Page::Update => (sidebar_icon("chevrons-up.svg"), rgb(0x345d83)),
@@ -284,6 +299,10 @@ impl Render for SettingsView {
             Page::PrayerTimes => self.prayer_page.clone().into_any_element(),
             Page::Pomodoro => self.pomodoro_page.clone().into_any_element(),
             Page::Shortcuts => self.shortcuts_panel(cx).into_any_element(),
+            Page::Meter => page_stack()
+                .child(self.shortcuts_panel(cx))
+                .child(self.meter_page.clone())
+                .into_any_element(),
             Page::Search => self.search_page.clone().into_any_element(),
             Page::Update => self.update_page.clone().into_any_element(),
         };
@@ -343,6 +362,7 @@ impl Render for SettingsView {
                                         &[
                                             Page::Clipboard,
                                             Page::Search,
+                                            Page::Meter,
                                             Page::Pomodoro,
                                             Page::PrayerTimes,
                                             Page::Notifications,

@@ -199,10 +199,15 @@ pub struct Pdh {
     query: PDH_HQUERY,
     gpu: Option<PDH_HCOUNTER>,
     disk: Option<PDH_HCOUNTER>,
+    vram: Option<PDH_HCOUNTER>,
 }
 
 impl Pdh {
     pub fn open() -> Option<Pdh> {
+        Self::new(false)
+    }
+
+    pub fn new(meter: bool) -> Option<Pdh> {
         let mut query = PDH_HQUERY::default();
         if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
             return None;
@@ -212,8 +217,22 @@ impl Pdh {
             (unsafe { PdhAddEnglishCounterW(query, path, 0, &mut c) } == 0).then_some(c)
         };
         let gpu = add(w!("\\GPU Engine(*)\\Utilization Percentage"));
-        let disk = add(w!("\\PhysicalDisk(_Total)\\Disk Bytes/sec"));
-        Some(Pdh { query, gpu, disk })
+        let disk = if meter {
+            None
+        } else {
+            add(w!("\\PhysicalDisk(_Total)\\Disk Bytes/sec"))
+        };
+        let vram = if meter {
+            add(w!("\\GPU Adapter Memory(*)\\Dedicated Usage"))
+        } else {
+            None
+        };
+        Some(Pdh {
+            query,
+            gpu,
+            disk,
+            vram,
+        })
     }
 
     pub fn collect(&self) {
@@ -231,7 +250,18 @@ impl Pdh {
 
     /// (instance name, utilisation %) for every GPU engine instance.
     pub fn gpu_instances(&self) -> Vec<(String, f64)> {
-        let Some(c) = self.gpu else { return Vec::new() };
+        Self::instances(self.gpu)
+    }
+
+    pub fn vram_bytes(&self) -> Option<f64> {
+        Self::instances(self.vram)
+            .into_iter()
+            .map(|(_, v)| v)
+            .reduce(|a, b| a + b)
+    }
+
+    fn instances(counter: Option<PDH_HCOUNTER>) -> Vec<(String, f64)> {
+        let Some(c) = counter else { return Vec::new() };
         let (mut size, mut count) = (0u32, 0u32);
         let st =
             unsafe { PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, None) };
@@ -249,7 +279,7 @@ impl Pdh {
         }
         unsafe { std::slice::from_raw_parts(items, count as usize) }
             .iter()
-            .filter(|i| i.FmtValue.CStatus == 0)
+            .filter(|i| i.FmtValue.CStatus <= 1)
             .map(|i| {
                 let name = unsafe { i.szName.to_string() }.unwrap_or_default();
                 (name, unsafe { i.FmtValue.Anonymous.doubleValue })
@@ -330,6 +360,14 @@ impl Nvml {
         }
     }
 
+    pub fn watts(&self) -> Option<f64> {
+        let mut mw = 0u32;
+        unsafe {
+            let power: unsafe extern "C" fn(*mut c_void, *mut u32) -> i32 =
+                std::mem::transmute(GetProcAddress(self.lib, s!("nvmlDeviceGetPowerUsage"))?);
+            (power(self.device, &mut mw) == 0).then_some(mw as f64 / 1000.)
+        }
+    }
     pub fn temperature(&self) -> Option<u32> {
         const NVML_TEMPERATURE_GPU: u32 = 0;
         let mut t = 0u32;
