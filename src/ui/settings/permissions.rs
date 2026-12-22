@@ -44,6 +44,14 @@ impl Administrator {
                 Ok::<_, std::io::Error>(())
             })
             .is_err();
+        if !self.save_failed
+            && !self.settings.read(cx).run_as_administrator
+            && let Err(error) = crate::windows::startup::remove_administrator_task()
+        {
+            self.restart_error = Some(format!(
+                "Couldn’t remove the saved administrator permission. {error}"
+            ));
+        }
         cx.notify();
     }
 
@@ -108,6 +116,9 @@ impl Render for Administrator {
             "Permissions",
             [setting_row("Always run as administrator", controls)],
         )
+        .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child(
+            "After approval, Windows Task Scheduler remembers this choice for future launches.",
+        ))
         .when(pending && !self.restarting, |d| {
             d.child(
                 div()

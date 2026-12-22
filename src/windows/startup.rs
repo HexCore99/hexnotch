@@ -19,6 +19,96 @@ const STARTUP_TASK_ID: &str = "WiNotchStartup";
 // Shared with AppMutex in packaging/hexnotch.iss, independent of the exe path.
 const INSTANCE: windows::core::PCWSTR = w!(r"Local\HexCore99.WiNotch");
 
+// A task scoped to this executable lets an opted-in user launch with the
+// permissions already approved during the first elevated restart.
+fn administrator_task_name() -> io::Result<String> {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    env::current_exe()?.hash(&mut hash);
+    Ok(format!("HexNotch-Administrator-{:016x}", hash.finish()))
+}
+
+fn administrator_task_command() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new("schtasks.exe");
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    command
+}
+
+pub fn register_administrator_task() -> io::Result<()> {
+    if !is_administrator() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Administrator access is required.",
+        ));
+    }
+    let executable = env::current_exe()?;
+    let executable = executable
+        .to_string_lossy()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let domain = env::var("USERDOMAIN").map_err(io::Error::other)?;
+    let username = env::var("USERNAME").map_err(io::Error::other)?;
+    let user = format!("{domain}\\{username}");
+    let user = user
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Principals><Principal id="User"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><AllowStartOnDemand>true</AllowStartOnDemand><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
+  <Actions Context="User"><Exec><Command>{executable}</Command></Exec></Actions>
+</Task>"#
+    );
+    let mut file = tempfile::NamedTempFile::new()?;
+    std::io::Write::write_all(&mut file, xml.as_bytes())?;
+    let status = administrator_task_command()
+        .args(["/Create", "/TN", &administrator_task_name()?, "/XML"])
+        .arg(file.path())
+        .arg("/F")
+        .output()?;
+    if status.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            String::from_utf8_lossy(&status.stderr).into_owned(),
+        ))
+    }
+}
+
+pub fn launch_administrator_task() -> bool {
+    let Ok(name) = administrator_task_name() else {
+        return false;
+    };
+    administrator_task_command()
+        .args(["/Run", "/TN", &name])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+pub fn remove_administrator_task() -> io::Result<()> {
+    let name = administrator_task_name()?;
+    let query = administrator_task_command()
+        .args(["/Query", "/TN", &name])
+        .output()?;
+    if !query.status.success() {
+        return Ok(());
+    }
+    let result = administrator_task_command()
+        .args(["/Delete", "/TN", &name, "/F"])
+        .output()?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        ))
+    }
+}
+
 pub fn claim_instance() -> windows::core::Result<Option<OwnedHandle>> {
     for arg in env::args_os() {
         let Some(arg) = arg.to_str() else { continue };
