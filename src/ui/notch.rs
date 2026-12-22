@@ -2329,13 +2329,20 @@ impl Notch {
             .unwrap_or_else(|| window.viewport_size());
         let surface = Self::surface_size(self.compact_size.1, screen, settings.flyout_search);
         let page_width = f32::from(screen.width).min(settings.layout.open_width as f32);
+        let dock_at_top = settings.page_dock_at_top;
         let update_banner = self.update_banner(now, cx);
         let timer_prompt = self.timer.awaiting_dismissal();
         let alert_prompt = !matches!(self.mode, Mode::Preview(_))
             && (self.pomodoro.awaiting_choice() || timer_prompt);
         let prompt_height = if alert_prompt { PROMPT_HEIGHT } else { 0.0 };
-        let panel_top = HEADER_HEIGHT + prompt_height;
-        let reserved = panel_top + FOOTER_HEIGHT;
+        let header_height = if dock_at_top {
+            HEADER_HEIGHT
+        } else {
+            FOOTER_HEIGHT
+        };
+        let footer_height = CHROME_HEIGHT - header_height;
+        let panel_top = header_height + prompt_height;
+        let reserved = panel_top + footer_height;
         let resting_size = match self.mode {
             Mode::Compact => Some(self.compact_size),
             Mode::Collapsed if alert_prompt => Some(self.compact_size),
@@ -3009,8 +3016,8 @@ impl Notch {
 
         let bottom = show_navigation.then(|| {
             let footer = div()
-                .absolute()
-                .bottom(px(0.))
+                .when(dock_at_top, |footer| footer.absolute().bottom(px(0.)))
+                .when(!dock_at_top, |footer| footer.flex_none())
                 .w_full()
                 .h(px(FOOTER_HEIGHT))
                 .flex()
@@ -3057,6 +3064,16 @@ impl Notch {
                 footer.child(label).child(time)
             }
         });
+        // Swap the two chrome rows without changing the space reserved for page content.
+        // Compact clocks and alert-only panels retain their existing header.
+        let (header, bottom) = if !dock_at_top {
+            match bottom {
+                Some(status) => (status, Some(header.absolute().bottom(px(0.)).left(px(52.)))),
+                None => (header, None),
+            }
+        } else {
+            (header, bottom)
+        };
         notch
             .child(header)
             .when(alert_prompt, |notch| {
@@ -3198,7 +3215,7 @@ impl Notch {
                     div()
                         .absolute()
                         .top(px(panel_top))
-                        .bottom(px(FOOTER_HEIGHT))
+                        .bottom(px(footer_height))
                         .left(px(PAGE_ARROW_WIDTH))
                         .right(px(PAGE_ARROW_WIDTH))
                         .occlude(),
