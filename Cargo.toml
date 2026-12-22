@@ -1,6 +1,6 @@
 [package]
 name = "hexnotch"
-version = "1.7.2"
+version = "1.7.21"
 edition = "2024"
 
 [[bin]]
