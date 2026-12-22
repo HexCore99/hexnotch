@@ -233,7 +233,7 @@ impl Listener {
             }
             for key in &keys {
                 if let Err(error) = listener.dismiss(*key) {
-                    eprintln!("Failed to dismiss notification {}: {error}", key.id);
+                    crate::diagnostic_error!("Failed to dismiss notification {}: {error}", key.id);
                 }
             }
             // Some Windows notifications cannot be dismissed, even if a removal call

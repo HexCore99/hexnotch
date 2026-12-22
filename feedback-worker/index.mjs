@@ -16,7 +16,7 @@ function reply(status) {
   });
 }
 
-async function readReport(request) {
+async function readReport(request, telemetry = false) {
   // Enforce the limit even on requests without Content-Length.
   const buffer = new Uint8Array(MAX_BODY_BYTES);
   const reader = request.body?.getReader();
@@ -34,6 +34,24 @@ async function readReport(request) {
   }
 
   const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length)));
+  if (telemetry) {
+    if (!data || typeof data !== "object" || Array.isArray(data)
+        || Object.keys(data).sort().join(",") !== "category,id,occurred_at,source,version"
+        || !/^[a-f0-9]{32}$/.test(data.id)
+        || data.id !== request.headers.get("Idempotency-Key")
+        || typeof data.version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(data.version)
+        || typeof data.category !== "string" || !/^[^{}\r\n\u0000-\u001f]{1,160}$/u.test(data.category)
+        || typeof data.source !== "string" || !/^(?:src(?:\/[a-zA-Z0-9_-]+)*\/)?[a-zA-Z0-9_-]+\.rs:[0-9]{1,10}$/.test(data.source)
+        || data.source.includes("..")
+        || !Number.isSafeInteger(data.occurred_at) || data.occurred_at < 0
+        || data.occurred_at > Math.floor(Date.now() / 1000) + 86400) return { status: 422 };
+    return {
+      kind: "Automatic error report", version: data.version, email: "",
+      message: "Error: " + data.category + "\nSource: " + data.source
+        + "\nOccurred (UTC): " + new Date(data.occurred_at * 1000).toISOString()
+        + "\nReport ID: " + data.id,
+    };
+  }
   if (!data || typeof data !== "object" || typeof data.kind !== "string" || !Object.hasOwn(TYPES, data.kind)
       || typeof data.message !== "string" || typeof data.version !== "string") {
     return { status: 422 };
@@ -52,7 +70,9 @@ async function readReport(request) {
 
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname !== "/feedback") return reply(404);
+    const path = new URL(request.url).pathname;
+    if (path !== "/feedback" && path !== "/telemetry") return reply(404);
+    const telemetry = path === "/telemetry";
     if (request.method !== "POST") return reply(405);
     if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return reply(415);
@@ -67,7 +87,7 @@ export default {
 
     let report;
     try {
-      report = await readReport(request);
+      report = await readReport(request, telemetry);
     } catch {
       return reply(422);
     }
@@ -82,7 +102,7 @@ export default {
         headers: {
           Authorization: "Bearer " + env.RESEND_API_KEY,
           "Content-Type": "application/json",
-          "Idempotency-Key": "hexnotch-feedback/" + id,
+          "Idempotency-Key": (telemetry ? "hexnotch-telemetry/" : "hexnotch-feedback/") + id,
         },
         body: JSON.stringify({
           from: env.FEEDBACK_FROM,

@@ -276,12 +276,12 @@ impl Index {
         match update {
             Update::Directory(dir, items) => {
                 if let Err(error) = self.dirs.insert(dir, items) {
-                    eprintln!("Could not index folder: {error}");
+                    crate::diagnostic_error!("Could not index folder: {error}");
                 }
             }
             Update::Removed(path) => {
                 if let Err(error) = self.dirs.remove(path.clone()) {
-                    eprintln!("Could not update index: {error}");
+                    crate::diagnostic_error!("Could not update index: {error}");
                 }
                 self.roots.retain(|root| root.path != path);
             }
@@ -440,7 +440,7 @@ impl Request {
                 Ok(false) => return None,
                 Ok(true) => {}
                 Err(error) => {
-                    eprintln!("Could not read index: {error}");
+                    crate::diagnostic_error!("Could not read index: {error}");
                     return Some(Results {
                         scan_finished: !index.building,
                         recent_count: 0,
@@ -670,7 +670,7 @@ fn maintain(roots: Vec<PathBuf>, changes: Updates, stop: crossbeam_channel::Rece
         if let Ok(w) = &mut watcher {
             match w.watch(root, RecursiveMode::Recursive) {
                 Ok(()) => watched.push(root),
-                Err(error) => eprintln!("Live updates unavailable: {error}"),
+                Err(error) => crate::diagnostic_error!("Live updates unavailable: {error}"),
             }
         }
     }
@@ -762,7 +762,7 @@ pub fn worker(
 ) {
     let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     let mut apps = applications()
-        .inspect_err(|error| eprintln!("Could not list installed apps: {error}"))
+        .inspect_err(|error| crate::diagnostic_error!("Could not list installed apps: {error}"))
         .unwrap_or_default();
     apps.extend(settings::entries());
     if initialized {
@@ -827,7 +827,7 @@ pub fn worker(
                             .spawn(move || maintain(roots, tx, stop));
                         index.building = started.is_ok();
                         if let Err(error) = started {
-                            eprintln!("Could not start scan: {error}");
+                            crate::diagnostic_error!("Could not start scan: {error}");
                         }
                     }
                 }
@@ -843,12 +843,12 @@ pub fn worker(
                         && requests.is_empty()
                         && let Err(error) = index.dirs.compact_if_needed(|| !requests.is_empty())
                     {
-                        eprintln!("Could not compact index: {error}");
+                        crate::diagnostic_error!("Could not compact index: {error}");
                     }
                 } else {
                     updates = crossbeam_channel::never();
                     if index.building {
-                        eprintln!("Scan stopped unexpectedly");
+                        crate::diagnostic_error!("Scan stopped unexpectedly");
                     }
                     index.building = false;
                 }

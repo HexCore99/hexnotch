@@ -529,7 +529,7 @@ impl Clipboard {
                 Some(watch)
             }
             Err(error) => {
-                eprintln!("Failed to start clipboard history: {error}");
+                crate::diagnostic_error!("Failed to start clipboard history: {error}");
                 None
             }
         };
@@ -589,7 +589,9 @@ impl Clipboard {
                                 }
                             }
                             Err(error) => {
-                                eprintln!("Could not load clipboard history: {error}");
+                                crate::diagnostic_error!(
+                                    "Could not load clipboard history: {error}"
+                                );
                                 clipboard.storage_error = true;
                             }
                         }
@@ -721,7 +723,7 @@ impl Clipboard {
             let Some((store, updates)) = storage::Store::path().and_then(|path| {
                 storage::Store::start(path)
                     .inspect_err(|error| {
-                        eprintln!("Could not start clipboard storage: {error}");
+                        crate::diagnostic_error!("Could not start clipboard storage: {error}");
                     })
                     .ok()
             }) else {

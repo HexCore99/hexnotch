@@ -66,7 +66,7 @@ fn set_output(change: OutputChange, cx: &App) {
     cx.background_executor()
         .spawn(async move {
             if let Err(error) = change_output(change) {
-                eprintln!("Could not adjust audio output: {error}");
+                crate::diagnostic_error!("Could not adjust audio output: {error}");
             }
         })
         .detach();

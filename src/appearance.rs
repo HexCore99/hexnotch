@@ -418,6 +418,7 @@ pub struct AppearanceSettings {
     pub monitor: Option<String>,
     pub open_on_startup: bool,
     pub run_as_administrator: bool,
+    pub error_reporting: bool,
     pub auto_minimal: bool,
     pub always_minimal: bool,
     pub sync_visualizer: bool,
@@ -466,6 +467,7 @@ impl Default for AppearanceSettings {
             monitor: Some(crate::windows::display::FOLLOW_MOUSE.to_owned()),
             open_on_startup: true,
             run_as_administrator: false,
+            error_reporting: false,
             auto_minimal: false,
             always_minimal: false,
             sync_visualizer: false,
@@ -635,6 +637,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn error_reporting_requires_opt_in_and_persists_both_choices() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut settings = AppearanceSettings::load_from(dir.path());
+        assert!(!settings.error_reporting);
+        for enabled in [true, false] {
+            settings.error_reporting = enabled;
+            settings.save_to(dir.path())?;
+            assert_eq!(
+                AppearanceSettings::load_from(dir.path()).error_reporting,
+                enabled
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn old_styles_preserve_position_and_square_corners() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         fs::write(
@@ -755,6 +773,7 @@ mod tests {
             monitor: Some(crate::windows::display::FOLLOW_MOUSE.to_owned()),
             open_on_startup: true,
             run_as_administrator: false,
+            error_reporting: false,
             auto_minimal: false,
             always_minimal: false,
             sync_visualizer: false,
@@ -823,6 +842,7 @@ mod tests {
         assert_eq!(settings.corners, Corners::Square);
         assert!(settings.open_on_startup);
         assert!(!settings.run_as_administrator);
+        assert!(!settings.error_reporting);
         assert_eq!(settings.animation, AnimationSettings::default());
         for sound in [
             AlertSound::Notification,
@@ -1086,6 +1106,7 @@ mod tests {
             monitor: Some("DISPLAY2".into()),
             open_on_startup: false,
             run_as_administrator: true,
+            error_reporting: true,
             auto_minimal: true,
             always_minimal: true,
             sync_visualizer: true,

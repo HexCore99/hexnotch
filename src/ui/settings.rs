@@ -157,10 +157,14 @@ impl SettingsView {
             },
             |window, cx| {
                 if let Err(error) = remove_window_border(window) {
-                    eprintln!("Failed to remove the Settings window border: {error}");
+                    crate::diagnostic_error!(
+                        "Failed to remove the Settings window border: {error}"
+                    );
                 }
                 let icon = crate::windows::tray::SettingsIcon::install(window)
-                    .inspect_err(|err| eprintln!("Failed to set Settings icon: {err}"))
+                    .inspect_err(|err| {
+                        crate::diagnostic_error!("Failed to set Settings icon: {err}")
+                    })
                     .ok();
                 cx.new(|cx| {
                     cx.observe(&updates, |_, _, cx| cx.notify()).detach();
@@ -562,7 +566,9 @@ pub(super) fn update_settings(
         if *settings != previous {
             cx.notify();
         }
-        settings.save()
+        settings.save().inspect_err(|error| {
+            crate::diagnostic_error!("Failed to save settings: {error}");
+        })
     })
 }
 

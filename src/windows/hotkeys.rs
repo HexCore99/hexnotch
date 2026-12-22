@@ -228,7 +228,7 @@ impl Hotkeys {
     ) -> (Rc<Self>, async_channel::Receiver<Event>) {
         let (send, receive) = async_channel::unbounded();
         let escape_watch = EscapeWatch::install(send.clone())
-            .inspect_err(|error| eprintln!("Could not watch Escape: {error}"))
+            .inspect_err(|error| crate::diagnostic_error!("Could not watch Escape: {error}"))
             .ok();
         let hwnd = super::window::window_hwnd(window).ok().filter(|hwnd| {
             let sender = Box::into_raw(Box::new(send));

@@ -219,7 +219,7 @@ fn run(
         if let Some(level) = requested
             && let Err(error) = set_internal(&service, level)
         {
-            eprintln!("Could not set display brightness: {error}");
+            crate::diagnostic_error!("Could not set display brightness: {error}");
         }
         let mut objects = [None];
         let mut count = 0;
@@ -270,11 +270,11 @@ pub(super) fn start() -> (
         .name("notch-brightness".into())
         .spawn(move || {
             if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
-                eprintln!("Could not initialize brightness events: {error}");
+                crate::diagnostic_error!("Could not initialize brightness events: {error}");
                 return;
             }
             if let Err(error) = run(stop, sender, &internal_control) {
-                eprintln!("Windows brightness events unavailable: {error}");
+                crate::diagnostic_error!("Windows brightness events unavailable: {error}");
             }
             unsafe { CoUninitialize() };
         });

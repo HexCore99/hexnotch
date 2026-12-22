@@ -137,7 +137,7 @@ impl Tray {
             *slot = unit;
         }
         if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
-            eprintln!("Could not add the HexNotch tray icon");
+            crate::diagnostic_error!("Could not add the HexNotch tray icon");
         }
     }
 
@@ -189,7 +189,7 @@ impl Tray {
             self.menu_open.set(true);
             let _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("&Settings"));
             if let Err(error) = append_mode_menu(menu, minimal) {
-                eprintln!("Could not create the tray notch mode menu: {error}");
+                crate::diagnostic_error!("Could not create the tray notch mode menu: {error}");
             }
             if let Ok(display_menu) = CreatePopupMenu() {
                 let result = (|| -> windows::core::Result<()> {
@@ -214,7 +214,7 @@ impl Tray {
                 })();
                 if let Err(error) = result {
                     let _ = DestroyMenu(display_menu);
-                    eprintln!("Could not create the tray display menu: {error}");
+                    crate::diagnostic_error!("Could not create the tray display menu: {error}");
                 }
                 // On success, the parent menu owns and destroys the submenu.
             }

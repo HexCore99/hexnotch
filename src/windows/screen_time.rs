@@ -142,7 +142,7 @@ pub fn start() -> io::Result<(
                 match event {
                     Ok(Command::Shutdown(_)) | Err(RecvTimeoutError::Disconnected) => {
                         if dirty && let Err(err) = history.save(&file) {
-                            eprintln!("Unable to save screen time: {err}");
+                            crate::diagnostic_error!("Unable to save screen time: {err}");
                         }
                         if let Ok(Command::Shutdown(done)) = event {
                             let _ = done.try_send(());

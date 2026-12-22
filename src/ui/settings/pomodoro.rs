@@ -100,7 +100,7 @@ impl PomodoroPage {
 
     fn save_settings(&mut self, settings: AppearanceSettings, cx: &mut Context<Self>) -> bool {
         if let Err(error) = settings.save() {
-            eprintln!("Failed to save Pomodoro settings: {error}");
+            crate::diagnostic_error!("Failed to save Pomodoro settings: {error}");
             self.error = Some("Couldn’t save Pomodoro settings. Try again.");
             cx.notify();
             return false;

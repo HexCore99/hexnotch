@@ -31,3 +31,15 @@ Open the new build, go to **Settings → Send feedback**, and send a short test 
 The Worker limits submissions per IP and per Cloudflare location, and Resend applies the account’s sending quota. Resend can deduplicate retries that reuse the same submission key. [Cloudflare rate limits](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) · [Resend idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys)
 
 Run the Worker tests with `node --test feedback-worker/index.test.mjs` from the repository root. They use a mocked email provider.
+
+## Optional automatic error reports
+
+**Settings → General → Privacy & diagnostics → Send error reports** is off by default, including for existing installations. Enabling it records static error categories and Rust panic locations. Dynamic error values and panic payloads are deliberately omitted; reports identify the failing operation and source site rather than capturing full exception text. Native access violations, forced termination, and errors that are silently ignored by the app are not captured.
+
+The desktop posts to `/telemetry` on this same Worker. Deploy the updated Worker (`npx wrangler@4 deploy` from `feedback-worker`) before distributing the new desktop build. It uses the existing secrets and inbox; no API key is embedded in the desktop. To override the endpoint at build time, set `HEXNOTCH_TELEMETRY_URL` to an HTTPS URL including `/telemetry`.
+
+Reports contain only the app version, UTC Unix timestamp, static error category, repository-relative source location (or dependency source filename), and a random per-report ID. There is no installation or device ID. Cloudflare receives the sender’s IP address; Resend receives the report and the Worker’s network metadata. The Worker does not include that IP in the report email or log request bodies.
+
+Local history and pending reports are stored in `%LOCALAPPDATA%\wi-notch\diagnostics\errors.json`, capped at 32 entries each. A source site is recorded at most once per process session, with at most 32 sites per session. The sender makes at most one attempt per minute, retries failures with the same report ID, and sleeps when there is no work. Queued reports survive restart while consent remains enabled. Resend deduplication is limited to the provider’s idempotency retention window.
+
+Disabling stops further attempts and clears both local history and pending reports. An already active request may complete. Reports already delivered remain in the configured inbox until the owner deletes them; there is no automatic deletion of those emails. Settings shows a warning if saving consent or deleting local logs fails. No real reports are sent by the unit tests; Worker delivery tests mock the email provider.

@@ -309,7 +309,7 @@ impl Notch {
                 file_drag::drag(&paths, mode, &native)
             };
             if let Err(error) = &result {
-                eprintln!("File Shelf drag failed: {error}");
+                crate::diagnostic_error!("File Shelf drag failed: {error}");
             }
             // Explorer can finish a transfer without reporting MOVE, or finish it later.
             // Check the original paths now and let the regular refresh catch later changes.

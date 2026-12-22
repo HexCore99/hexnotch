@@ -220,6 +220,12 @@ In installed and portable releases, open **Settings → Updates** to check for a
 
 To update manually, quit HexNotch and run the new Setup or replace your portable executable with the new portable file. Settings carry over because they are stored in `%LOCALAPPDATA%\wi-notch\settings.json`.
 
+## Optional error reports
+
+**Settings → General → Privacy & diagnostics → Send error reports** is off by default. If you enable it, HexNotch sends error categories, source code locations, timestamps, app version and a random report ID to the developer’s email through Cloudflare and Resend. Cloudflare receives your IP address. Raw error values, panic messages, personal file paths, clipboard content and device identifiers are omitted.
+
+**Open logs** shows the local diagnostic file, which keeps up to 32 reports. Turning reporting off clears local reports and the delivery queue; a request already sending may finish. Reports already emailed remain in the developer’s inbox until deleted. See the [diagnostics implementation and deployment notes](feedback-worker/README.md#optional-automatic-error-reports).
+
 ## Build from source
 
 You’ll need Git, stable Rust with the `x86_64-pc-windows-msvc` toolchain, and Visual Studio or Visual Studio Build Tools with **Desktop development with C++** and the Windows SDK. [Rust MSVC setup guide](https://rust-lang.github.io/rustup/installation/windows-msvc.html)

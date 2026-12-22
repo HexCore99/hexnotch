@@ -95,7 +95,7 @@ impl Updates {
                                 && let Err(error) =
                                     save_available_version(&directory, available_version.as_ref())
                             {
-                                eprintln!(
+                                crate::diagnostic_error!(
                                     "Couldn’t remember the available HexNotch update: {error}"
                                 );
                             }
@@ -224,7 +224,7 @@ pub(super) fn claim_notice(version: &Version) -> bool {
         Ok(_) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
         Err(error) => {
-            eprintln!("Couldn’t remember the HexNotch update notification: {error}");
+            crate::diagnostic_error!("Couldn’t remember the HexNotch update notification: {error}");
             true
         }
     }

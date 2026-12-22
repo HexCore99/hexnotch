@@ -18,6 +18,7 @@ pub(super) struct GeneralPage {
     startup_state: Option<StartupTaskState>,
     startup_pending: bool,
     startup_error: Option<&'static str>,
+    diagnostics_error: Option<&'static str>,
 }
 
 impl GeneralPage {
@@ -29,6 +30,7 @@ impl GeneralPage {
             startup_state: None,
             startup_pending: false,
             startup_error: None,
+            diagnostics_error: None,
         };
         if page.packaged {
             page.update_packaged_startup(None, cx);
@@ -50,7 +52,7 @@ impl GeneralPage {
                 match result {
                     Ok(state) => page.startup_state = Some(state),
                     Err(error) => {
-                        eprintln!("Couldn’t configure startup: {error}");
+                        crate::diagnostic_error!("Couldn’t configure startup: {error}");
                         page.startup_error = Some("Couldn’t access the Windows startup setting.");
                     }
                 }
@@ -69,7 +71,9 @@ impl GeneralPage {
                 startup::set_portable_enabled(enabled)?;
                 if let Err(error) = next.save() {
                     if let Err(rollback) = startup::set_portable_enabled(settings.open_on_startup) {
-                        eprintln!("Couldn’t restore the startup registration: {rollback}");
+                        crate::diagnostic_error!(
+                            "Couldn’t restore the startup registration: {rollback}"
+                        );
                     }
                     return Err(error);
                 }
@@ -79,7 +83,7 @@ impl GeneralPage {
             })
             .err()
             .map(|error| {
-                eprintln!("Couldn’t change startup: {error}");
+                crate::diagnostic_error!("Couldn’t change startup: {error}");
                 "Couldn’t change the Windows startup setting."
             });
         cx.notify();
@@ -138,6 +142,61 @@ impl GeneralPage {
     ) {
         self.save_failed = update_settings(&self.settings, change, cx).is_err();
         cx.notify();
+    }
+
+    fn toggle_reporting(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.settings.read(cx).error_reporting;
+        // Opt-in requires a durable saved choice. Opt-out stops this session
+        // even when saving preferences fails.
+        self.diagnostics_error = None;
+        if !enabled && crate::telemetry::set_enabled(false).is_err() {
+            self.diagnostics_error =
+                Some("Reporting stopped, but local logs could not be deleted.");
+        }
+        let result = self.settings.update(cx, |settings, cx| {
+            let mut next = settings.clone();
+            next.error_reporting = enabled;
+            let saved = next.save();
+            if saved.is_ok() || !enabled {
+                *settings = next;
+                cx.notify();
+            }
+            saved
+        });
+        if result.is_err() {
+            self.diagnostics_error = Some(if enabled {
+                "Couldn’t save consent. Error reporting remains off."
+            } else {
+                "Reporting is off for this session. Couldn’t save your choice; retry before restarting."
+            });
+        } else if enabled && crate::telemetry::set_enabled(true).is_err() {
+            self.diagnostics_error = Some("Reporting is on, but local logs could not be saved.");
+        }
+        cx.notify();
+    }
+
+    fn diagnostics_group(&self, cx: &Context<Self>) -> Div {
+        let enabled = self.settings.read(cx).error_reporting;
+        setting_group("Privacy & diagnostics", [
+            setting_row("Send error reports (optional)",
+                setting_switch("error-reporting", enabled)
+                    .tooltip(super::tip("Share error categories with the developer. Off by default."))
+                    .on_press(cx.listener(|page, _, _, cx| page.toggle_reporting(cx)))),
+            setting_row("Local error log", super::action("Open logs", true)
+                .on_press(cx.listener(|page, _, _, cx| {
+                    if crate::telemetry::open_logs().is_err() {
+                        page.diagnostics_error = Some("Couldn’t open the local logs folder.");
+                        cx.notify();
+                    }
+                }))),
+        ])
+        .child(div().px(px(6.)).text_size(px(11.)).text_color(rgb(MUTED_TEXT))
+            .child("Off by default. When enabled, sends error categories, source code locations, UTC timestamps, app version and a random report ID to the developer’s email through Cloudflare and Resend. Cloudflare also receives your IP address. No raw error or panic text, personal file paths, clipboard content, app activity or device ID is sent."))
+        .child(div().px(px(6.)).text_size(px(11.)).text_color(rgb(MUTED_TEXT))
+            .child("Keeps up to 32 local reports and retries queued reports while enabled. Turning off clears local logs and queued reports. A report already sending may finish; previously emailed reports remain in the developer’s inbox."))
+        .when_some(self.diagnostics_error, |group, message| {
+            group.child(div().px(px(6.)).text_size(px(11.)).text_color(rgb(0xffa59c)).child(message))
+        })
     }
 
     fn delay_button(increase: bool, enabled: bool, cx: &Context<Self>) -> super::Button {
@@ -243,6 +302,7 @@ impl Render for GeneralPage {
                 "Playback",
                 [setting_row("Sync visualizer", sync_switch)],
             ))
+            .child(self.diagnostics_group(cx))
             .when(self.save_failed, |page| page.child(save_error()))
     }
 }

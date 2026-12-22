@@ -147,7 +147,7 @@ pub(super) fn start(sender: async_channel::Sender<String>) -> Vec<DeviceWatcher>
         |selector| match selector.and_then(|s| watcher(s, sender.clone())) {
             Ok(watcher) => Some(watcher),
             Err(error) => {
-                eprintln!("Could not watch Bluetooth connections: {error}");
+                crate::diagnostic_error!("Could not watch Bluetooth connections: {error}");
                 None
             }
         },

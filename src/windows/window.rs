@@ -539,7 +539,7 @@ pub fn place_notch(
                         flags,
                     )
                 } {
-                    eprintln!("Failed to position the notch: {error}");
+                    crate::diagnostic_error!("Failed to position the notch: {error}");
                 }
             }
             if update_region {
@@ -567,11 +567,11 @@ pub fn place_notch(
                     }
                 }
                 if clip.is_invalid() {
-                    eprintln!("Failed to create the notch window region");
+                    crate::diagnostic_error!("Failed to create the notch window region");
                 } else if unsafe { SetWindowRgn(hwnd, Some(clip), true) } == 0 {
                     // Windows takes ownership only when SetWindowRgn succeeds.
                     let _ = unsafe { DeleteObject(clip.into()) };
-                    eprintln!("Failed to update the notch window region");
+                    crate::diagnostic_error!("Failed to update the notch window region");
                 }
             }
         })

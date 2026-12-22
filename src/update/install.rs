@@ -122,6 +122,6 @@ pub fn confirm_startup() {
     if let Some(marker) = env::var_os(STARTUP_MARKER)
         && let Err(error) = fs::File::create_new(marker)
     {
-        eprintln!("Couldn’t confirm that the updated app started: {error}");
+        crate::diagnostic_error!("Couldn’t confirm that the updated app started: {error}");
     }
 }

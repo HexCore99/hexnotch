@@ -58,7 +58,7 @@ impl Positioning {
                 }
                 Err(err) => {
                     let _ = RemoveWindowSubclass(hwnd, Some(window_proc), 1);
-                    eprintln!("Could not enable FPS meter dragging: {err}");
+                    crate::diagnostic_error!("Could not enable FPS meter dragging: {err}");
                     None
                 }
             }

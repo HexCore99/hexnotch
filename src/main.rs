@@ -3,6 +3,7 @@ mod appearance;
 mod icons;
 mod notch_geometry;
 mod prayer;
+mod telemetry;
 mod ui;
 mod update;
 mod windows;
@@ -26,11 +27,12 @@ fn main() {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
         Err(error) => {
-            eprintln!("Couldn’t acquire the HexNotch instance lock: {error}");
+            crate::diagnostic_error!("Couldn’t acquire the HexNotch instance lock: {error}");
             return;
         }
     };
     let mut settings = AppearanceSettings::load();
+    telemetry::init(settings.error_reporting);
     // The updater must confirm this exact process before its rollback deadline.
     if settings.run_as_administrator
         && !windows::startup::is_administrator()
@@ -38,7 +40,9 @@ fn main() {
     {
         match windows::startup::restart(true) {
             Ok(()) => return,
-            Err(error) => eprintln!("Continuing without administrator access: {error}"),
+            Err(error) => {
+                crate::diagnostic_error!("Continuing without administrator access: {error}")
+            }
         }
     }
     let app = gpui_platform::application().with_assets(icons::Icons);
@@ -66,7 +70,7 @@ fn main() {
         if !windows::startup::is_packaged()
             && let Err(error) = windows::startup::set_portable_enabled(settings.open_on_startup)
         {
-            eprintln!("Couldn’t configure HexNotch to open on startup: {error}");
+            crate::diagnostic_error!("Couldn’t configure HexNotch to open on startup: {error}");
         }
         let displays = monitors();
         let cursor_display = settings.follows_mouse().then(cursor_monitor).flatten();
@@ -77,7 +81,7 @@ fn main() {
         {
             settings.monitor = Some(monitor.identity().to_owned());
             if let Err(error) = settings.save() {
-                eprintln!("Failed to save the monitor selection: {error}");
+                crate::diagnostic_error!("Failed to save the monitor selection: {error}");
             }
         }
         let surface = Notch::surface_size(height, monitor.bounds.size, settings.flyout_search);
