@@ -1,12 +1,16 @@
 use super::task_manager::{calc, sys::Nvml};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::LUID;
+mod adlx;
+
+const AMD: u32 = 0x1002;
 
 #[derive(Default)]
 pub(super) struct Gpu {
     adapters: Vec<(LUID, u32)>,
     refresh: Option<Instant>,
     nvml: Option<Option<Nvml>>,
+    adlx: Option<Option<adlx::Adlx>>,
 }
 impl Gpu {
     pub fn sample(
@@ -23,6 +27,9 @@ impl Gpu {
             if matches!(self.nvml, Some(None)) {
                 self.nvml = None;
             }
+            if matches!(self.adlx, Some(None)) {
+                self.adlx = None;
+            }
         }
         // Prefer active hardware. WDDM can still report temperature without PDH.
         // Never initialize NVML just to probe a sleeping laptop GPU.
@@ -35,6 +42,16 @@ impl Gpu {
             }
             let mut temp = gpu_temperature(id);
             let mut watts = None;
+            // A sole adapter can report idle power even without PDH counters.
+            // On hybrid systems avoid waking an inactive Radeon.
+            if power
+                && vendor == AMD
+                && (activity > 0. || self.adapters.len() == 1)
+                && let Some(driver) = self.adlx.get_or_insert_with(adlx::Adlx::load)
+            {
+                let single_amd = self.adapters.iter().filter(|a| a.1 == AMD).count() == 1;
+                watts = driver.watts(id, single_amd);
+            }
             if activity > 0.
                 && vendor == 0x10de
                 && (power || temp.is_none())
@@ -145,6 +162,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(gpu.sample(&[], true), (None, None));
+    }
+
+    #[test]
+    #[ignore = "requires a Radeon with ADLX power telemetry"]
+    fn live_radeon_watts() {
+        let ids: Vec<_> = adapter_ids()
+            .into_iter()
+            .filter_map(|(id, vendor)| (vendor == AMD).then_some(id))
+            .collect();
+        assert!(!ids.is_empty(), "No AMD adapter");
+        let driver = adlx::Adlx::load().expect("Unable to initialize ADLX");
+        let mut found = false;
+        for &id in &ids {
+            let reading = driver.watts(id, ids.len() == 1);
+            eprintln!("AMD {id:?}: {reading:?} W");
+            found |= reading.is_some();
+        }
+        assert!(found, "ADLX returned no valid power reading");
     }
 
     #[test]

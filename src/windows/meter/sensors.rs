@@ -91,6 +91,7 @@ impl Worker {
                     break;
                 }
             }
+            drop(gpu);
             drop(hardware);
             if com {
                 unsafe { CoUninitialize() }

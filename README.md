@@ -152,7 +152,7 @@ For direct CPU temperature and package power on supported Intel and AMD Zen proc
 
 The meter can also read Libre Hardware Monitor or Open Hardware Monitor through WMI, or use the hottest core and package power from a running Core Temp instance. CPU readings work independently of the GPU.
 
-The meter checks Windows display drivers for GPU temperature, preferring busy adapters. NVIDIA telemetry can supply temperature and watts on active devices. Other GPU watt readings require a compatible monitoring provider. A dash means no reading is available. Some integrated GPUs have no separate temperature sensor.
+The meter checks Windows display drivers for GPU temperature, preferring busy adapters. NVIDIA telemetry can supply temperature and watts on active devices. On supported AMD GPUs, HexNotch reads total board power through the driver's ADLX library and falls back to GPU-only power when board power is unavailable. A compatible monitoring provider can supply missing readings. A dash means no reading is available. Some integrated GPUs have no separate temperature sensor.
 
 ### Notifications and popups
 
