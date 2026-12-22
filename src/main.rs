@@ -47,6 +47,11 @@ fn main() {
     }
     let app = gpui_platform::application().with_assets(icons::Icons);
     app.run(move |cx: &mut App| {
+        if let Some(path) = &settings.meter_font_file
+            && let Err(error) = ui::meter_fonts::load_saved(path, cx)
+        {
+            crate::diagnostic_error!("Couldn’t restore the FPS font: {error}");
+        }
         let width = settings.layout.closed_width as f32;
         let height = settings.layout.closed_height as f32;
         cx.spawn(async move |cx| {

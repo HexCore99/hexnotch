@@ -401,12 +401,14 @@ impl Default for Popups {
 #[serde(default)]
 pub struct AppearanceSettings {
     pub meter: crate::windows::meter::Options,
+    pub meter_font_file: Option<PathBuf>,
     pub meter_games: crate::windows::meter::GameRules,
     pub page_heights: std::collections::BTreeMap<NotchPage, u32>,
     pub popups: Popups,
     pub layout: Layout,
     pub background: Background,
     pub minimal_color: Option<u32>,
+    pub minimal_opacity: u32,
     pub ambient: AmbientStyle,
     pub corners: Corners,
     pub animation: AnimationSettings,
@@ -452,9 +454,11 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             meter: Default::default(),
+            meter_font_file: None,
             meter_games: Default::default(),
             background: Background::Black,
             minimal_color: None,
+            minimal_opacity: 100,
             ambient: AmbientStyle::Ribbon,
             popups: Popups::default(),
             layout: Layout::default(),
@@ -593,6 +597,8 @@ impl AppearanceSettings {
             }
         }
         settings.minimal_color = settings.minimal_color.filter(|color| *color <= 0xffffff);
+        settings.minimal_opacity = settings.minimal_opacity.min(100);
+        settings.meter.label_opacity = settings.meter.label_opacity.min(100);
         let l = &mut settings.layout;
         if previous_default {
             l.open_height = crate::notch_geometry::STANDARD_HEIGHT;
@@ -637,6 +643,30 @@ pub(crate) fn settings_directory() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_opacity_defaults_to_opaque_and_round_trips_independently() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"minimal_color":2653430,"meter":{"accent":6942666}}"#,
+        )?;
+        let mut settings = AppearanceSettings::load_from(dir.path());
+        assert_eq!(settings.minimal_opacity, 100);
+        assert_eq!(settings.meter.label_opacity, 100);
+        settings.minimal_opacity = 25;
+        settings.meter.label_opacity = 60;
+        settings.save_to(dir.path())?;
+        assert_eq!(AppearanceSettings::load_from(dir.path()), settings);
+        settings.minimal_opacity = 999;
+        settings.meter.label_opacity = 999;
+        settings.save_to(dir.path())?;
+        let restored = AppearanceSettings::load_from(dir.path());
+        assert_eq!(restored.minimal_opacity, 100);
+        assert_eq!(restored.meter.label_opacity, 100);
+        assert_eq!(restored.minimal_color, settings.minimal_color);
+        Ok(())
+    }
 
     #[test]
     fn search_clear_on_close_is_opt_in_and_survives_restart() -> io::Result<()> {
@@ -775,9 +805,11 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let defaults = AppearanceSettings {
             meter: Default::default(),
+            meter_font_file: None,
             meter_games: Default::default(),
             background: Background::Black,
             minimal_color: None,
+            minimal_opacity: 100,
             ambient: AmbientStyle::Ribbon,
             popups: Popups::default(),
             layout: Layout::default(),
@@ -1087,6 +1119,7 @@ mod tests {
                 included: vec![PathBuf::from(r"D:\Arcade\game.exe")],
                 excluded: vec![PathBuf::from(r"D:\Arcade\setup.exe")],
             },
+            meter_font_file: None,
             meter: crate::windows::meter::Options {
                 enabled: true,
                 rows: 3,
@@ -1095,6 +1128,7 @@ mod tests {
             },
             background: Background::Charcoal,
             minimal_color: Some(0x287cf6),
+            minimal_opacity: 55,
             ambient: AmbientStyle::Glint,
             popups: Popups::default(),
             layout: Layout::default(),

@@ -15,11 +15,177 @@ pub(super) struct Overlay {
     hwnd: HWND,
     positioning: Option<Positioning>,
     last: Option<(Options, Monitor, Vec<String>)>,
+    fonts: Option<NativeFonts>,
 }
 fn premultiply(rgb: u32, alpha: u32) -> u32 {
     let c = |shift: u32| ((rgb >> shift) & 255) * alpha / 255;
     alpha << 24 | c(16) << 16 | c(8) << 8 | c(0)
 }
+// Composite label coverage and its shadow with the selected opacity. Numeric
+// readings use 100% so lowering label opacity never hides the measurements.
+fn label_pixel(color: u32, coverage: u32, above: u32, opacity: u32) -> u32 {
+    let opacity = opacity.min(100);
+    let alpha = (coverage * opacity + 50) / 100;
+    let shadow = ((above * opacity + 50) / 100) * (255 - alpha) / 320;
+    premultiply(color, alpha) + (shadow << 24)
+}
+
+struct NativeFonts {
+    key: (super::fonts::FontFamily, u32, u32, u32, u32),
+    dc: HDC,
+    label: HFONT,
+    number: HFONT,
+    raster: Option<super::text::TextRaster>,
+    label_height: i32,
+    number_height: i32,
+}
+#[derive(Clone, Copy)]
+struct TextLayout {
+    cell: i32,
+    row: i32,
+    offset: i32,
+}
+impl NativeFonts {
+    fn new(o: Options, scale: f32) -> Option<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return None;
+            }
+            let font = |height: f32| {
+                CreateFontW(
+                    -(height * scale).round() as i32,
+                    0,
+                    0,
+                    0,
+                    o.text_weight() as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    ANTIALIASED_QUALITY,
+                    0,
+                    o.font_family.wide(),
+                )
+            };
+            let label = font(o.text_size() as f32 * 0.75);
+            let number = font(o.text_size() as f32);
+            if label.is_invalid() || number.is_invalid() {
+                let _ = DeleteObject(label.into());
+                let _ = DeleteObject(number.into());
+                let _ = DeleteDC(dc);
+                return None;
+            }
+            let height = |font: HFONT| {
+                let old = SelectObject(dc, font.into());
+                let mut metric = TEXTMETRICW::default();
+                let _ = GetTextMetricsW(dc, &mut metric);
+                SelectObject(dc, old);
+                metric.tmHeight + metric.tmExternalLeading
+            };
+            let raster = super::text::TextRaster::new(
+                dc,
+                number,
+                o.text_size() as f32 * scale,
+                o.text_weight(),
+            )
+            .inspect_err(|error| {
+                crate::diagnostic_error!("Couldn’t initialize smooth FPS text: {error}")
+            })
+            .ok();
+            let label_height = raster
+                .as_ref()
+                .and_then(|raster| raster.metrics(true, "Mg").ok())
+                .map_or_else(|| height(label), |(_, h)| h);
+            let number_height = raster
+                .as_ref()
+                .and_then(|raster| raster.metrics(false, "Mg").ok())
+                .map_or_else(|| height(number), |(_, h)| h);
+            Some(Self {
+                key: (
+                    o.font_family,
+                    o.text_size(),
+                    o.text_weight(),
+                    scale.to_bits(),
+                    o.font_revision,
+                ),
+                dc,
+                label,
+                number,
+                raster,
+                label_height,
+                number_height,
+            })
+        }
+    }
+    fn width(&self, font: HFONT, text: &str) -> i32 {
+        if let Some(width) = self
+            .raster
+            .as_ref()
+            .and_then(|raster| raster.metrics(font == self.label, text).ok())
+            .map(|(w, _)| w)
+        {
+            return width;
+        }
+        unsafe {
+            let old = SelectObject(self.dc, font.into());
+            let mut size = SIZE::default();
+            let _ =
+                GetTextExtentPoint32W(self.dc, &text.encode_utf16().collect::<Vec<_>>(), &mut size);
+            SelectObject(self.dc, old);
+            size.cx
+        }
+    }
+    fn layout(&self, o: Options, strings: &[String], scale: f32) -> TextLayout {
+        let px = |value: f32| (value * scale).round() as i32;
+        let reserve = [
+            "9999",
+            "9999",
+            "9999",
+            "999.9ms",
+            "100%",
+            "100%",
+            "999.9 GiB",
+            "999.9 GiB",
+            "199 °C",
+            "199 °C",
+            "999 W",
+            "999 W",
+        ];
+        let mut label = 0;
+        let mut number = 0;
+        for (index, value) in o.selected().zip(strings) {
+            label = label.max(self.width(self.label, o.label(index)));
+            number = number
+                .max(self.width(self.number, value))
+                .max(self.width(self.number, reserve[index]));
+        }
+        let factor = o.text_size() as f32 / 16.;
+        let vertical = o.grouped && o.vertical_groups;
+        let offset = (label + px(12.)).max(px(if vertical { 50. } else { 70. } * factor));
+        TextLayout {
+            offset,
+            cell: (offset + number + px(12.)).max(px(if vertical { 114. } else { 134. } * factor)),
+            row: (self.label_height.max(self.number_height) + px(10.)).max(px(if vertical {
+                23.
+            } else {
+                29.
+            } * factor)),
+        }
+    }
+}
+impl Drop for NativeFonts {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.label.into());
+            let _ = DeleteObject(self.number.into());
+        }
+    }
+}
+
 impl Overlay {
     pub fn new() -> Option<Self> {
         let hwnd = unsafe {
@@ -45,6 +211,7 @@ impl Overlay {
         .ok()?;
         Some(Self {
             hwnd,
+            fonts: None,
             positioning: Positioning::install(hwnd),
             last: None,
         })
@@ -83,16 +250,31 @@ impl Overlay {
         }
         let px = |v: f32| (v * m.scale).round() as i32;
         let width = f32::from(m.bounds.size.width);
-        let (cell_width, row_height, value_offset) = if o.grouped && o.vertical_groups {
-            (114., 23., 50.)
-        } else {
-            (134., 29., 70.)
+        let key = (
+            o.font_family,
+            o.text_size(),
+            o.text_weight(),
+            m.scale.to_bits(),
+            o.font_revision,
+        );
+        if self.fonts.as_ref().is_none_or(|fonts| fonts.key != key) {
+            self.fonts.take();
+            self.fonts = NativeFonts::new(o, m.scale);
+        }
+        let Some(fonts) = &self.fonts else {
+            return;
         };
-        let grid = o.layout(((width - 12.) / cell_width) as usize);
+        let TextLayout {
+            cell: cell_width,
+            row: row_height,
+            offset: value_offset,
+        } = fonts.layout(o, &strings, m.scale);
+        let padding = px(6.);
+        let grid = o.layout(((px(width) - 2 * padding).max(1) / cell_width.max(1)).max(1) as usize);
         let columns = grid.iter().map(Vec::len).max().unwrap_or(1);
         let size = SIZE {
-            cx: px(12. + columns as f32 * cell_width),
-            cy: px(12. + grid.len() as f32 * row_height),
+            cx: 2 * padding + columns as i32 * cell_width,
+            cy: 2 * padding + grid.len() as i32 * row_height,
         };
         let origin = POINT {
             x: px(m.bounds.origin.x.into()),
@@ -176,50 +358,67 @@ impl Overlay {
             );
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(0xffffff));
-            let font = |height| {
-                CreateFontW(
-                    -px(height),
-                    0,
-                    0,
-                    0,
-                    600,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS,
-                    CLIP_DEFAULT_PRECIS,
-                    ANTIALIASED_QUALITY,
-                    0,
-                    w!("Segoe UI"),
-                )
-            };
-            let label = font(12.);
-            let number = font(16.);
+            let label = fonts.label;
+            let number = fonts.number;
             let old_font = SelectObject(dc, label.into());
             let mut data = [""; LABELS.len()];
             for (i, value) in o.selected().zip(&strings) {
                 data[i] = value;
             }
-            for (row, indices) in grid.iter().enumerate() {
-                let y = 6. + row as f32 * row_height;
-                for (col, &metric) in indices.iter().enumerate() {
-                    let Some(i) = metric else { continue };
-                    let x = 6. + col as f32 * cell_width;
-                    SelectObject(dc, label.into());
-                    let _ = TextOutW(
-                        dc,
-                        px(x + 6.),
-                        px(y + 6.),
-                        &LABELS[i].encode_utf16().collect::<Vec<_>>(),
-                    );
-                    SelectObject(dc, number.into());
-                    let _ = TextOutW(
-                        dc,
-                        px(x + value_offset),
-                        px(y + 4.),
-                        &data[i].encode_utf16().collect::<Vec<_>>(),
-                    );
+            let labels: [&str; LABELS.len()] = std::array::from_fn(|index| o.label(index));
+            let runs: Vec<_> = grid
+                .iter()
+                .enumerate()
+                .flat_map(|(row, indices)| {
+                    indices
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(col, metric)| metric.map(|i| (col, i)))
+                        .flat_map(move |(col, i)| {
+                            let y = padding + row as i32 * row_height;
+                            let x = padding + col as i32 * cell_width;
+                            [
+                                (
+                                    true,
+                                    labels[i],
+                                    x + padding,
+                                    y + (row_height - fonts.label_height) / 2,
+                                ),
+                                (
+                                    false,
+                                    data[i],
+                                    x + value_offset,
+                                    y + (row_height - fonts.number_height) / 2,
+                                ),
+                            ]
+                        })
+                })
+                .collect();
+            let smoothed = fonts
+                .raster
+                .as_ref()
+                .is_some_and(|raster| raster.paint(dc, size, &runs).is_ok());
+            if !smoothed {
+                for (row, indices) in grid.iter().enumerate() {
+                    let y = padding + row as i32 * row_height;
+                    for (col, &metric) in indices.iter().enumerate() {
+                        let Some(i) = metric else { continue };
+                        let x = padding + col as i32 * cell_width;
+                        SelectObject(dc, label.into());
+                        let _ = TextOutW(
+                            dc,
+                            x + padding,
+                            y + (row_height - fonts.label_height) / 2,
+                            &o.label(i).encode_utf16().collect::<Vec<_>>(),
+                        );
+                        SelectObject(dc, number.into());
+                        let _ = TextOutW(
+                            dc,
+                            x + value_offset,
+                            y + (row_height - fonts.number_height) / 2,
+                            &data[i].encode_utf16().collect::<Vec<_>>(),
+                        );
+                    }
                 }
             }
             let _ = GdiFlush();
@@ -228,20 +427,27 @@ impl Overlay {
             let width = size.cx as usize;
             let label_color = o.label_color();
             let mut tones = vec![0xffffff; width];
+            let mut opacities = vec![100; width];
             for col in 0..columns {
-                let x = 6. + col as f32 * cell_width;
-                tones[px(x) as usize..px(x + value_offset - 4.) as usize].fill(label_color);
+                let x = padding + col as i32 * cell_width;
+                let range = x as usize..(x + value_offset - px(4.)) as usize;
+                tones[range.clone()].fill(label_color);
+                opacities[range].fill(o.label_opacity.min(100));
             }
             // Walk backwards so the previous scanline still holds the
             // original coverage for a one-pixel drop shadow.
             for i in (0..pixels.len()).rev() {
-                let a = pixels[i] & 255;
-                let shadow = if i >= width {
-                    (pixels[i - width] & 255) * (255 - a) / 320
+                let above = if i >= width {
+                    pixels[i - width] & 255
                 } else {
                     0
                 };
-                pixels[i] = premultiply(tones[i % width], a) + (shadow << 24);
+                pixels[i] = label_pixel(
+                    tones[i % width],
+                    pixels[i] & 255,
+                    above,
+                    opacities[i % width],
+                );
             }
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -262,8 +468,6 @@ impl Overlay {
             );
             SelectObject(dc, old_font);
             SelectObject(dc, old);
-            let _ = DeleteObject(label.into());
-            let _ = DeleteObject(number.into());
             let _ = DeleteObject(bitmap.into());
             let _ = DeleteDC(dc);
             if result.is_ok() {
@@ -301,6 +505,80 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+    #[test]
+    fn native_layout_measures_custom_names_and_full_memory_units() {
+        let mut options = Options {
+            font_size: 32,
+            mask: 0xfff,
+            ..Default::default()
+        };
+        options.set_label(8, "CPU temperature (socket)").unwrap();
+        let values: Vec<_> = options
+            .selected()
+            .map(|index| format_value(index, Some(64.)))
+            .collect();
+        let fonts = NativeFonts::new(options, 1.5).unwrap();
+        let layout = fonts.layout(options, &values, 1.5);
+        assert!(layout.offset >= fonts.width(fonts.label, options.label(8)) + 9);
+        assert!(layout.cell >= layout.offset + fonts.width(fonts.number, "64.0 GiB"));
+    }
+
+    #[test]
+    fn native_font_layout_reserves_glyph_widths_at_each_size_weight_and_scale() {
+        let samples: Vec<_> = [
+            "144", "137", "98", "6.9ms", "100%", "100%", "17.1 GiB", "2.0 GiB", "90 °C", "70 °C",
+            "100 W", "100 W",
+        ]
+        .map(str::to_owned)
+        .into();
+        for name in ["Segoe UI", "Consolas", "Arial"] {
+            for scale in [1., 1.5, 2.] {
+                for size in [10, 16, 32] {
+                    for weight in [100, 400, 900] {
+                        let options = Options {
+                            font_family: super::super::fonts::FontFamily::new(name).unwrap(),
+                            font_size: size,
+                            font_weight: weight,
+                            mask: 0xfff,
+                            grouped: true,
+                            vertical_groups: true,
+                            ..Default::default()
+                        };
+                        let fonts = NativeFonts::new(options, scale).unwrap();
+                        let layout = fonts.layout(options, &samples, scale);
+                        assert!(layout.row >= fonts.number_height);
+                        for (index, value) in options.selected().zip(&samples) {
+                            assert!(
+                                layout.offset
+                                    >= fonts.width(fonts.label, LABELS[index])
+                                        + (6. * scale) as i32
+                            );
+                            assert!(
+                                layout.cell >= layout.offset + fonts.width(fonts.number, value)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn label_opacity_scales_text_and_shadow_with_premultiplied_alpha() {
+        for coverage in [0, 60, 128, 255] {
+            for above in [0, 100, 255] {
+                let original =
+                    premultiply(0x69efca, coverage) + ((above * (255 - coverage) / 320) << 24);
+                assert_eq!(label_pixel(0x69efca, coverage, above, 100), original);
+                assert_eq!(label_pixel(0x69efca, coverage, above, 0), 0);
+            }
+        }
+        assert_eq!(
+            label_pixel(0xffffff, 255, 0, 50),
+            premultiply(0xffffff, 128)
+        );
+    }
 
     fn pump_input() {
         let until = Instant::now() + Duration::from_millis(120);

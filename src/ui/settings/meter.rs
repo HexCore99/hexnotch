@@ -1,9 +1,16 @@
 use super::color::{ColorPage, Picker};
+use super::text_input::{TextChanged, TextInput};
 use super::{
     slider::{Drag, SliderPage},
     *,
 };
-use crate::windows::meter::{GROUPS, LABELS, METRIC_GROUP, Options, format_value, is_executable};
+use crate::windows::meter::{
+    GROUPS, LABELS, METRIC_GROUP, METRIC_NAMES, Options, format_value, is_executable, metric_unit,
+};
+use crate::{
+    ui::meter_fonts,
+    windows::meter::fonts::{self, FontFamily},
+};
 use std::path::PathBuf;
 use std::time::Instant;
 const ROW: f32 = 36.;
@@ -51,6 +58,14 @@ pub(super) struct MeterPage {
     fps_unavailable: Entity<bool>,
     notch: WeakEntity<crate::ui::notch::Notch>,
     admin: bool,
+    font_filter: Entity<TextInput>,
+    font_names: Vec<String>,
+    choosing_font: bool,
+    importing_font: bool,
+    font_error: Option<&'static str>,
+    rename: Option<(usize, Point<Pixels>)>,
+    label_input: Entity<TextInput>,
+    rename_error: Option<&'static str>,
 }
 impl MeterPage {
     pub fn new(
@@ -67,7 +82,32 @@ impl MeterPage {
         for (i, id) in order.into_iter().enumerate() {
             positions[id] = i as f32 * ROW;
         }
+        let font_filter = cx.new(|cx| {
+            TextInput::new("meter-font-filter", "Search installed fonts…", cx).tab_stop()
+        });
+        cx.subscribe(&font_filter, |_, _, _: &TextChanged, cx| cx.notify())
+            .detach();
+        let label_input =
+            cx.new(|cx| TextInput::new("meter-label-name", "Label name", cx).tab_stop());
+        cx.subscribe(&label_input, |page, _, _: &TextChanged, cx| {
+            page.rename_error = None;
+            cx.notify();
+        })
+        .detach();
+        let imported = settings.read(cx).meter_font_file.is_some();
+        let family = settings.read(cx).meter.font_family;
+        let font_error = (imported && meter_fonts::path_for(family, cx).is_none()).then_some(
+            "The imported font couldn’t be loaded. Choose another font or import it again.",
+        );
         Self {
+            rename: None,
+            label_input,
+            rename_error: None,
+            font_filter,
+            font_names: Vec::new(),
+            choosing_font: false,
+            importing_font: false,
+            font_error,
             motion: None,
             positions,
             last_frame: Instant::now(),
@@ -84,6 +124,188 @@ impl MeterPage {
     fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Options)) {
         self.failed = update_settings(&self.settings, |s| edit(&mut s.meter), cx).is_err();
         cx.notify();
+    }
+    fn begin_rename(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self.settings.read(cx).meter.label(index).to_owned();
+        self.rename = Some((index, position));
+        self.rename_error = None;
+        self.motion = None;
+        self.label_input.update(cx, |input, cx| {
+            input.set_value(&label, cx);
+            input.select_all(cx);
+            input.focus_field(window, cx);
+        });
+        cx.notify();
+    }
+    fn close_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename = None;
+        self.rename_error = None;
+        window.blur(cx);
+        cx.notify();
+    }
+    fn save_label(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((index, _)) = self.rename else {
+            return;
+        };
+        let text = if reset {
+            String::new()
+        } else {
+            self.label_input.read(cx).value().to_owned()
+        };
+        let mut options = self.settings.read(cx).meter;
+        if let Err(error) = options.set_label(index, &text) {
+            self.rename_error = Some(error);
+            cx.notify();
+            return;
+        }
+        // Save before closing so failed persistence can be retried in the editor.
+        let saved = self.settings.update(cx, |settings, cx| {
+            let mut next = settings.clone();
+            next.meter = options;
+            next.save()?;
+            *settings = next;
+            cx.notify();
+            Ok::<_, std::io::Error>(())
+        });
+        if saved.is_err() {
+            self.rename_error = Some("Couldn’t save the label. Try again.");
+            cx.notify();
+            return;
+        }
+        self.failed = false;
+        self.close_rename(window, cx);
+    }
+    fn rename_popup(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+        div().id("meter-rename-popup").w(px(310.)).p(px(12.)).flex().flex_col().gap(px(10.))
+            .rounded_lg().bg(rgb(0x323234)).border_1().border_color(rgb(0x48484c)).shadow_lg().occlude()
+            .text_size(px(13.)).font_family("Segoe UI").text_color(rgb(0xf4f4f5))
+            .on_mouse_down_out(cx.listener(|page, _, window, cx| page.close_rename(window, cx)))
+            .capture_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => { cx.stop_propagation(); page.save_label(false, window, cx); }
+                    "escape" => { cx.stop_propagation(); page.close_rename(window, cx); }
+                    _ => {},
+                }
+            }))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Rename {} label", METRIC_NAMES[index])))
+            .child(self.label_input.clone())
+            .child(div().text_size(px(11.)).text_color(rgb(MUTED_TEXT))
+                .child(format!("Unit: {} (fixed). Up to 24 characters. Leave blank to use the default label.", metric_unit(index))))
+            .when_some(self.rename_error, |popup, error| popup.child(div().text_size(px(12.)).text_color(rgb(0xffa59c)).child(error)))
+            .child(div().flex().flex_wrap().justify_between().gap(px(6.))
+                .child(action("Reset label", true).on_press(cx.listener(|page, _, window, cx| page.save_label(true, window, cx))))
+                .child(div().flex().gap(px(6.))
+                    .child(action("Cancel", true).on_press(cx.listener(|page, _, window, cx| page.close_rename(window, cx))))
+                    .child(action("Save", true).on_press(cx.listener(|page, _, window, cx| page.save_label(false, window, cx))))))
+    }
+    fn refresh_fonts(&mut self, cx: &App) {
+        self.font_names = cx
+            .text_system()
+            .all_font_names()
+            .into_iter()
+            .filter(|name| meter_fonts::native_family(name, cx).is_some())
+            .collect();
+        self.font_names.sort_by_key(|name| name.to_lowercase());
+        self.font_names.dedup();
+    }
+    fn select_font(&mut self, family: FontFamily, cx: &mut Context<Self>) {
+        let path = meter_fonts::path_for(family, cx);
+        self.failed = update_settings(
+            &self.settings,
+            |s| {
+                s.meter.font_family = family;
+                s.meter.font_revision = s.meter.font_revision.wrapping_add(1);
+                s.meter_font_file = path;
+            },
+            cx,
+        )
+        .is_err();
+        self.choosing_font = false;
+        self.font_error = None;
+        cx.notify();
+    }
+    fn import_font(&mut self, cx: &mut Context<Self>) {
+        if self.importing_font {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a TTF or OTF font".into()),
+        });
+        self.importing_font = true;
+        self.font_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                    let path = paths[0].clone();
+                    Some(
+                        cx.background_executor()
+                            .spawn(async move { fonts::import(&path) })
+                            .await,
+                    )
+                }
+                Ok(Ok(None)) => None,
+                _ => Some(Err("Couldn’t open the font picker.")),
+            };
+            let _ = this.update(cx, |page, cx| {
+                page.importing_font = false;
+                match result {
+                    Some(Ok(font)) => match meter_fonts::register(font, cx) {
+                        Ok(family) => {
+                            page.refresh_fonts(cx);
+                            page.select_font(family, cx);
+                        }
+                        Err(error) => page.font_error = Some(error),
+                    },
+                    Some(Err(error)) => page.font_error = Some(error),
+                    None => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn typography(&self, o: Options, cx: &Context<Self>) -> Div {
+        let name = meter_fonts::preview_family(o.font_family, cx);
+        let query = self.font_filter.read(cx).value().to_lowercase();
+        setting_group("Typography", [
+            setting_row(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
+                .child("Font").child(div().text_size(px(11.)).text_color(rgb(MUTED_TEXT)).truncate().child(name)),
+                action("Choose…", !self.importing_font).on_press_if(!self.importing_font,
+                    cx.listener(|page, _, _, cx| {
+                        page.choosing_font = !page.choosing_font;
+                        if page.choosing_font { page.refresh_fonts(cx); page.font_filter.update(cx, TextInput::clear); }
+                        cx.notify();
+                    }))),
+            Self::slider(2, o.text_size(), true, AQUA, cx),
+            Self::slider(3, o.text_weight(), true, AQUA, cx),
+        ])
+        .when(self.choosing_font, |group| group.child(div().rounded_lg().bg(rgb(0x242426)).p(px(10.)).flex().flex_col().gap(px(8.))
+            .child(self.font_filter.clone())
+            .child(div().id("meter-font-list").max_h(px(180.)).overflow_y_scroll()
+                .children(self.font_names.iter().enumerate().filter(|(_, name)| name.to_lowercase().contains(&query)).map(|(index, name)| {
+                    let family = meter_fonts::native_family(name, cx).unwrap();
+                    div().id(("meter-font", index)).px(px(8.)).py(px(6.)).rounded_md().cursor_pointer()
+                        .hover(|style| style.bg(rgb(0x37373c))).child(name.clone())
+                        .on_press(cx.listener(move |page, _, _, cx| page.select_font(family, cx)))
+                })))))
+        .child(div().flex().flex_wrap().gap(px(8.)).child(action(if self.importing_font { "Importing…" } else { "Import font…" }, !self.importing_font)
+            .on_press_if(!self.importing_font, cx.listener(|page, _, _, cx| page.import_font(cx))))
+            .child(action("Reset typography", !self.importing_font).on_press_if(!self.importing_font, cx.listener(|page, _, _, cx| {
+                page.failed = update_settings(&page.settings, |s| { s.meter.font_family = Default::default(); s.meter.font_size = 16; s.meter.font_weight = 600; s.meter.font_revision = s.meter.font_revision.wrapping_add(1); s.meter_font_file = None; }, cx).is_err();
+                page.font_error = None; cx.notify();
+            }))))
+        .child(div().text_size(px(11.)).text_color(rgb(MUTED_TEXT)).child("Size scales labels and values together. Weight: 100 Thin · 400 Regular · 600 Semibold · 900 Black. Imported TTF/OTF files stay private to HexNotch."))
+        .when_some(self.font_error, |group, error| group.child(div().text_size(px(12.)).text_color(rgb(0xffa59c)).child(error)))
     }
     fn choose_app(&mut self, include: bool, cx: &mut Context<Self>) {
         let selection = cx.prompt_for_paths(PathPromptOptions {
@@ -234,19 +456,51 @@ impl MeterPage {
     }
 }
 impl SliderPage for MeterPage {
-    const ROWS: &'static [(&'static str, u32, u32)] =
-        &[("Horizontal", 0, 100), ("Vertical", 0, 100)];
-    const UNIT: &'static str = "%";
+    const ROWS: &'static [(&'static str, u32, u32)] = &[
+        ("Horizontal", 0, 100),
+        ("Vertical", 0, 100),
+        ("Font size", 10, 32),
+        ("Font weight", 100, 900),
+    ];
+    fn unit(row: usize) -> &'static str {
+        match row {
+            2 => "px",
+            3 => "",
+            _ => "%",
+        }
+    }
+    fn clamp_value(row: usize, value: u32) -> u32 {
+        if row == 3 {
+            ((value.clamp(100, 900) + 50) / 100 * 100).clamp(100, 900)
+        } else {
+            value
+        }
+    }
     fn drag(&mut self) -> &mut Option<Drag> {
         &mut self.drag
     }
     fn preview(&mut self, row: usize, v: u32, cx: &mut Context<Self>) {
-        self.settings
-            .update(cx, |s, _| s.meter.set_position_axis(row, v));
+        self.settings.update(cx, |s, _| {
+            if row < 2 {
+                s.meter.set_position_axis(row, v);
+            } else if row == 2 {
+                s.meter.font_size = v;
+            } else {
+                s.meter.font_weight = v;
+            }
+        });
         let _ = self.notch.update(cx, |n, cx| n.preview_meter(cx));
     }
     fn commit(&mut self, row: usize, v: u32, cx: &mut Context<Self>) {
-        self.change(cx, |o| o.set_position_axis(row, v))
+        self.change(cx, |o| {
+            if row < 2 {
+                o.set_position_axis(row, v);
+            } else if row == 2 {
+                o.font_size = v;
+            } else {
+                o.font_weight = v;
+            }
+        })
     }
 }
 impl ColorPage for MeterPage {
@@ -254,7 +508,24 @@ impl ColorPage for MeterPage {
         &mut self.picker
     }
     fn commit_color(&mut self, color: Option<u32>, cx: &mut Context<Self>) {
-        self.change(cx, |o| o.accent = color)
+        self.change(cx, |o| {
+            o.accent = color;
+            if color.is_none() {
+                o.label_opacity = 100;
+            }
+        })
+    }
+    fn color_opacity(&self, cx: &App) -> u32 {
+        self.settings.read(cx).meter.label_opacity.min(100)
+    }
+    fn preview_opacity(&mut self, opacity: u32, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |s, _| s.meter.label_opacity = opacity.min(100));
+        let _ = self.notch.update(cx, |n, cx| n.preview_meter(cx));
+        cx.notify();
+    }
+    fn commit_opacity(&mut self, opacity: u32, cx: &mut Context<Self>) {
+        self.change(cx, |o| o.label_opacity = opacity.min(100));
     }
     fn preview_color(&mut self, color: u32, cx: &mut Context<Self>) {
         self.settings
@@ -387,7 +658,18 @@ impl Render for MeterPage {
                                     .min_w_0()
                                     .flex_1()
                                     .text_color(rgb(if on { 0xf4f4f5 } else { MUTED_TEXT }))
-                                    .child(metrics[i]),
+                                    .child(if o.custom_labels[i].as_str().is_empty() {
+                                        metrics[i].to_owned()
+                                    } else {
+                                        format!("{} · {}", o.label(i), metrics[i])
+                                    }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |page, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    page.begin_rename(i, event.position, window, cx);
+                                }),
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -512,25 +794,57 @@ impl Render for MeterPage {
         let sample = [
             144., 137., 98., 6.9, 34., 92., 12.8, 6.4, 62., 54., 58., 31.,
         ];
+        let preview_family: SharedString = meter_fonts::preview_family(o.font_family, cx).into();
+        let font_scale = o.text_size() as f32 / 16.;
+        let label_width = o
+            .selected()
+            .map(|i| o.label(i).chars().count())
+            .max()
+            .unwrap_or(1) as f32
+            * o.text_size() as f32
+            * 0.75
+            * 0.7;
+        let value_width = o
+            .selected()
+            .map(|i| format_value(i, Some(sample[i])).chars().count())
+            .max()
+            .unwrap_or(1) as f32
+            * o.text_size() as f32
+            * 0.7;
+        let preview_cell_width = (label_width + value_width + 14.).max(134. * font_scale);
+        let preview_columns = ((f32::from(window.viewport_size().width) - 276.).max(180.)
+            / preview_cell_width)
+            .floor()
+            .max(1.) as usize;
         let preview_cell = |i: usize| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
+                .font_family(preview_family.clone())
+                .font_weight(FontWeight(o.text_weight() as f32))
+                .text_size(px(o.text_size() as f32))
+                .line_height(px(o.text_size() as f32 * 1.3))
                 .child(
                     div()
-                        .text_size(px(11.))
-                        .text_color(rgb(o.label_color()))
-                        .child(LABELS[i]),
+                        .id(("meter-preview-label", i))
+                        .text_size(px(o.text_size() as f32 * 0.75))
+                        .text_color(rgba(o.label_rgba()))
+                        .child(o.label(i).to_owned())
+                        .cursor_pointer()
+                        .tooltip(tip("Right-click to rename this label. Units stay fixed."))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |page, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                page.begin_rename(i, event.position, window, cx);
+                            }),
+                        ),
                 )
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format_value(i, Some(sample[i]))),
-                )
+                .child(div().child(format_value(i, Some(sample[i]))))
         };
         let preview_rows: Vec<_> = if o.grouped && o.vertical_groups {
-            o.layout(GROUPS.len())
+            o.layout(preview_columns)
                 .into_iter()
                 .map(|indices| {
                     div()
@@ -540,13 +854,13 @@ impl Render for MeterPage {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .max_w(px(100.))
+                                .max_w(px(preview_cell_width))
                                 .when_some(i, |cell, i| cell.child(preview_cell(i)))
                         }))
                 })
                 .collect()
         } else {
-            o.grid(LABELS.len())
+            o.grid(preview_columns)
                 .into_iter()
                 .map(|indices| {
                     let preview_row = row().gap_x(px(18.));
@@ -566,24 +880,31 @@ impl Render for MeterPage {
                 })
                 .collect()
         };
-        let preview = div()
-            .flex()
-            .flex_col()
-            .gap(px(if o.grouped && o.vertical_groups {
-                2.
-            } else {
-                4.
-            }))
-            .rounded_xl()
-            .text_color(rgb(0xffffff))
-            .p(px(12.))
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(rgb(0xe5e5e8))
-                    .child("Preview"),
-            )
-            .children(preview_rows);
+        let preview_overflows =
+            preview_rows.len() as f32 * (o.text_size() as f32 * 1.3 + 4.) + 40. > 180.;
+        let preview =
+            div()
+                .id("meter-text-preview")
+                .h(px(180.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(if o.grouped && o.vertical_groups {
+                    2.
+                } else {
+                    4.
+                }))
+                .rounded_xl()
+                .text_color(rgb(0xffffff))
+                .p(px(12.))
+                .child(div().text_size(px(10.)).text_color(rgb(0xe5e5e8)).child(
+                    if preview_overflows {
+                        "Preview · Scroll to see all readings"
+                    } else {
+                        "Preview"
+                    },
+                ))
+                .children(preview_rows.into_iter().map(|row| row.flex_none()));
         let note = |text: &'static str| {
             div()
                 .text_size(px(12.))
@@ -638,9 +959,11 @@ impl Render for MeterPage {
                 &self.picker,
                 "Label color",
                 o.label_color(),
+                o.label_opacity,
                 o.accent.is_none(),
                 cx,
             ))
+            .child(self.typography(o, cx))
             .child(section("Layout", layouts))
             .child(section(
                 "Readings",
@@ -651,7 +974,7 @@ impl Render for MeterPage {
                     .child(div().rounded_xl().bg(rgb(0x28282a)).child(grouping))
                     .when(o.grouped, |d| d.child(groups))
                     .child(readings)
-                    .child(note("Drag readings or groups to reorder them. A dash means no reading is available.")),
+                    .child(note("Drag readings or groups to reorder them. A dash means no reading is available. Right-click a label here or in the preview to rename it; units stay fixed.")),
             ))
             .child(setting_group(
                 "Position",
@@ -662,5 +985,8 @@ impl Render for MeterPage {
             ))
             .child(tip_callout("menu-info.svg", "Hold Ctrl and left-drag the meter to move it."))
             .when(self.failed, |p| p.child(save_error()))
+            .when_some(self.rename, |page, (index, position)| page.child(deferred(
+                anchored().position(position).snap_to_window_with_margin(px(8.)).child(self.rename_popup(index, cx))
+            ).with_priority(2)))
     }
 }

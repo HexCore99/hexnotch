@@ -71,6 +71,23 @@ impl Palette {
         self
     }
 
+    pub(super) fn with_minimal_color(
+        mut self,
+        color: Option<u32>,
+        opacity: u32,
+        amount: f32,
+    ) -> Self {
+        if opacity == 100 {
+            return color.map_or(self, |color| self.with_surface_color(color, amount));
+        }
+        let target_alpha = if color.is_some() { 255 } else { self.alpha };
+        let target_alpha = (target_alpha * opacity.min(100) + 50) / 100;
+        self.base = mix(self.base, color.unwrap_or(self.base) & 0xffffff, amount);
+        self.alpha =
+            (self.alpha as f32 + (target_alpha as f32 - self.alpha as f32) * amount).round() as u32;
+        self
+    }
+
     // Switch foreground polarity together instead of interpolating text through gray.
     pub fn light(self) -> bool {
         brightness(self.base) >= 112
@@ -180,6 +197,30 @@ mod tests {
         }
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn minimal_opacity_blends_body_and_shoulders_without_changing_expanded_colors() {
+        let palette = Palette::from(Background::Glass);
+        assert_eq!(palette.with_minimal_color(Some(0x287cf6), 0, 0.), palette);
+        assert_eq!(
+            palette.with_minimal_color(Some(0x287cf6), 0, 1.).fill(),
+            0x287cf600
+        );
+        assert_eq!(
+            palette.with_minimal_color(Some(0x287cf6), 50, 1.).fill(),
+            0x287cf680
+        );
+        assert_eq!(
+            palette.with_minimal_color(Some(0x287cf6), 100, 1.).fill(),
+            0x287cf6ff
+        );
+        assert_eq!(palette.with_minimal_color(None, 100, 1.), palette);
+        assert_eq!(palette.with_minimal_color(None, 50, 1.).fill() & 255, 105);
+        assert_eq!(
+            palette.with_minimal_color(Some(0), 0, 0.5).fill() & 255,
+            105
+        );
     }
 
     #[test]

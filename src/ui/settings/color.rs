@@ -31,11 +31,57 @@ impl Hsv {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorDrag {
+    Saturation,
+    Hue,
+    Opacity,
+}
+
+fn alpha(opacity: u32) -> u32 {
+    (opacity.min(100) * 255 + 50) / 100
+}
+
+fn opacity_at(point: Point<Pixels>, bounds: Bounds<Pixels>) -> u32 {
+    let x = f32::from(point.x - bounds.origin.x - px(6.));
+    let width = (f32::from(bounds.size.width) - 12.).max(1.);
+    ((x / width).clamp(0., 1.) * 100.).round() as u32
+}
+
+fn transparency_grid() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, (), window, _| {
+            window.paint_quad(fill(bounds, rgb(0x46464c)));
+            let cell = 6.;
+            let columns = (f32::from(bounds.size.width) / cell).ceil() as u32;
+            let rows = (f32::from(bounds.size.height) / cell).ceil() as u32;
+            for row in 0..rows {
+                for col in 0..columns {
+                    if (row + col) % 2 == 0 {
+                        let offset = point(px(col as f32 * cell), px(row as f32 * cell));
+                        let size = size(
+                            px(cell).min(bounds.size.width - offset.x),
+                            px(cell).min(bounds.size.height - offset.y),
+                        );
+                        window.paint_quad(fill(
+                            Bounds::new(bounds.origin + offset, size),
+                            rgb(0x77777f),
+                        ));
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 pub(super) struct Picker {
     hsv: Option<Hsv>,
     hex: Entity<TextInput>,
     invalid: bool,
-    drag: Option<(bool, Bounds<Pixels>)>,
+    drag: Option<(ColorDrag, Bounds<Pixels>)>,
 }
 impl Picker {
     pub fn new<P: ColorPage>(id: &'static str, cx: &mut Context<P>) -> Self {
@@ -64,6 +110,9 @@ pub(super) trait ColorPage: Sized + 'static {
     fn picker(&mut self) -> &mut Picker;
     fn commit_color(&mut self, color: Option<u32>, cx: &mut Context<Self>);
     fn preview_color(&mut self, color: u32, cx: &mut Context<Self>);
+    fn color_opacity(&self, cx: &App) -> u32;
+    fn preview_opacity(&mut self, opacity: u32, cx: &mut Context<Self>);
+    fn commit_opacity(&mut self, opacity: u32, cx: &mut Context<Self>);
     fn set_picker(&mut self, hsv: Hsv, cx: &mut Context<Self>) {
         self.picker().invalid = false;
         self.picker().hsv = Some(hsv);
@@ -83,13 +132,20 @@ pub(super) trait ColorPage: Sized + 'static {
     }
 
     fn pointer_color(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some((hue, bounds)) = self.picker().drag {
+        if let Some((target, bounds)) = self.picker().drag {
             let Some(mut hsv) = self.picker().hsv else {
                 return;
             };
+            if target == ColorDrag::Opacity {
+                let opacity = opacity_at(point, bounds);
+                if opacity != self.color_opacity(cx) {
+                    self.preview_opacity(opacity, cx);
+                }
+                return;
+            }
             let x = (f32::from(point.x - bounds.origin.x) / f32::from(bounds.size.width).max(1.))
                 .clamp(0., 1.);
-            if hue {
+            if target == ColorDrag::Hue {
                 hsv.0 = x
             } else {
                 hsv.1 = x;
@@ -104,12 +160,15 @@ pub(super) trait ColorPage: Sized + 'static {
         }
     }
     fn finish_color(&mut self, cx: &mut Context<Self>) {
-        if self.picker().drag.take().is_some()
-            && let Some(hsv) = self.picker().hsv
-        {
-            self.commit_color(Some(hsv.rgb()), cx);
+        if let Some((target, _)) = self.picker().drag.take() {
+            if target == ColorDrag::Opacity {
+                self.commit_opacity(self.color_opacity(cx), cx);
+            } else if let Some(hsv) = self.picker().hsv {
+                self.commit_color(Some(hsv.rgb()), cx);
+            }
         }
     }
+
     fn track_color(cx: &Context<Self>) -> impl IntoElement {
         let motion = cx.listener(|p, e: &MouseMoveEvent, _, cx| {
             if e.pressed_button == Some(MouseButton::Left) {
@@ -198,9 +257,85 @@ pub(super) trait ColorPage: Sized + 'static {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |p, e: &MouseDownEvent, _, cx| {
-                    p.picker().drag = Some((hue, bounds.get()));
+                    p.picker().drag = Some((
+                        if hue {
+                            ColorDrag::Hue
+                        } else {
+                            ColorDrag::Saturation
+                        },
+                        bounds.get(),
+                    ));
                     p.pointer_color(e.position, cx)
                 }),
+            )
+    }
+
+    fn opacity_slider(color: u32, opacity: u32, cx: &Context<Self>) -> Div {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measure = bounds.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED_TEXT))
+                    .child("Opacity")
+                    .child(format!("{}%", opacity.min(100))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(18.))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .child(transparency_grid())
+                    .child(div().absolute().inset_0().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(rgba(color << 8), 0.),
+                        linear_color_stop(rgba(color << 8 | 255), 1.),
+                    )))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| measure.set(bounds),
+                            move |bounds, (), window, _| {
+                                let radius = px(6.);
+                                let center = bounds.origin
+                                    + point(
+                                        radius
+                                            + (bounds.size.width - radius * 2.)
+                                                * (opacity.min(100) as f32 / 100.),
+                                        bounds.size.height / 2.,
+                                    );
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            center - point(radius, radius),
+                                            size(radius * 2., radius * 2.),
+                                        ),
+                                        rgba(0),
+                                    )
+                                    .corner_radii(radius)
+                                    .border_widths(px(2.))
+                                    .border_color(rgb(0xffffff)),
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |page, event: &MouseDownEvent, _, cx| {
+                            page.picker().drag = Some((ColorDrag::Opacity, bounds.get()));
+                            page.pointer_color(event.position, cx);
+                        }),
+                    ),
             )
     }
 
@@ -208,6 +343,7 @@ pub(super) trait ColorPage: Sized + 'static {
         picker: &Picker,
         label: impl IntoElement,
         color: u32,
+        opacity: u32,
         follow: bool,
         cx: &Context<Self>,
     ) -> Div {
@@ -222,7 +358,20 @@ pub(super) trait ColorPage: Sized + 'static {
             .rounded_md()
             .cursor_pointer()
             .hover(|d| d.bg(rgb(CONTROL_HOVER)))
-            .child(div().size(px(16.)).rounded(px(4.)).bg(rgb(color)))
+            .child(
+                div()
+                    .relative()
+                    .size(px(16.))
+                    .rounded(px(4.))
+                    .overflow_hidden()
+                    .child(transparency_grid())
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(rgba(color << 8 | alpha(opacity))),
+                    ),
+            )
             .child(format!("#{:06X}", color))
             .on_press(cx.listener(move |p, _, _, cx| {
                 if p.picker().hsv.take().is_none() {
@@ -258,7 +407,8 @@ pub(super) trait ColorPage: Sized + 'static {
                                 .flex_col()
                                 .gap(px(8.))
                                 .child(Self::spectrum(hsv, false, cx))
-                                .child(Self::spectrum(hsv, true, cx)),
+                                .child(Self::spectrum(hsv, true, cx))
+                                .child(Self::opacity_slider(hsv.rgb(), opacity, cx)),
                         )
                         .child(
                             div()
@@ -287,7 +437,26 @@ pub(super) trait ColorPage: Sized + 'static {
 }
 #[cfg(test)]
 mod tests {
-    use super::Hsv;
+    use super::{Hsv, alpha, opacity_at};
+    use gpui::{Bounds, point, px, size};
+    #[test]
+    fn opacity_pointer_matches_thumb_centers_and_clamps_outside_the_track() {
+        let bounds = Bounds::new(point(px(10.), px(0.)), size(px(200.), px(18.)));
+        assert_eq!(opacity_at(point(px(16.), px(9.)), bounds), 0);
+        assert_eq!(opacity_at(point(px(110.), px(9.)), bounds), 50);
+        assert_eq!(opacity_at(point(px(204.), px(9.)), bounds), 100);
+        assert_eq!(opacity_at(point(px(-200.), px(9.)), bounds), 0);
+        assert_eq!(opacity_at(point(px(500.), px(9.)), bounds), 100);
+    }
+
+    #[test]
+    fn opacity_maps_percentages_to_alpha_without_overflow() {
+        assert_eq!(alpha(0), 0);
+        assert_eq!(alpha(50), 128);
+        assert_eq!(alpha(100), 255);
+        assert_eq!(alpha(u32::MAX), 255);
+    }
+
     #[test]
     fn picker_preserves_hex_colors() {
         for rgb in [

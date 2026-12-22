@@ -58,7 +58,7 @@ Hover to return to the last page you were using, including an open calendar or n
 
 ### Themes and wallpaper
 
-Open **Settings → Appearance** to preview ten themes. **Wallpaper** takes its background and accent colors from the desktop image. **Glass** lets the desktop show through. Choose **Light** for dark text on pale cards or a fixed color such as **Ocean** to keep the same look when the wallpaper changes.
+Open **Settings → Appearance** to preview ten themes. **Wallpaper** takes its background and accent colors from the desktop image. **Glass** lets the desktop show through. Choose **Light** for dark text on pale cards or a fixed color such as **Ocean** to keep the same look when the wallpaper changes. Open a custom color palette to adjust **Opacity** from 0–100%. The minimal-notch color and FPS label color keep separate opacity settings, preview changes while dragging, and save on release.
 
 The notch, cards, buttons, search fields, and scrollbars change colors together over 220 ms. Switching themes again mid-transition starts from the colors currently on screen. With reduced motion enabled, the new colors appear immediately.
 
@@ -179,6 +179,7 @@ In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, bri
 | **Timing** | Adjust the hover delay (250 ms), close delay (1 second), and popup duration (2.65 seconds). |
 | **Display** | Choose a monitor, follow the Windows primary display, or select **Follow pointer**. |
 | **Sounds** | Enable, preview, or replace the built-in sounds for Windows notifications, prayer reminders, and Pomodoro with custom WAV files. |
+| **FPS meter** | Under **Typography**, set font size (10–32 px), weight (100–900), choose an installed font, or **Import font…** from a TTF/OTF file up to 20 MB. Imported fonts are copied into `%LOCALAPPDATA%\wi-notch\fonts` and loaded privately for HexNotch. Right-click a label in the preview or Readings list to rename it. Names are saved per reading; temperature stays in °C, power in W, and RAM/VRAM in GiB. |
 
 ### Pages
 

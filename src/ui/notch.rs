@@ -2002,15 +2002,16 @@ impl Notch {
         }
     }
 
-    fn surface_palette(&self, minimal_color: Option<u32>) -> super::palette::Palette {
-        let Some(color) = minimal_color else {
+    fn surface_palette(&self, minimal_color: Option<u32>, opacity: u32) -> super::palette::Palette {
+        if minimal_color.is_none() && opacity == 100 {
             return self.palette;
-        };
+        }
         // Fade the strip color with the last part of its size transition.
         // Every settled clock, popup and expanded panel keeps the main theme.
         let fade_end = (self.compact_size.1 + COLLAPSED_SIZE.1) / 2.;
         let amount = ((fade_end - self.height) / (fade_end - COLLAPSED_SIZE.1)).clamp(0., 1.);
-        self.palette.with_surface_color(color, amount)
+        self.palette
+            .with_minimal_color(minimal_color, opacity, amount)
     }
 
     fn shoulder(&self, s: &AppearanceSettings) -> f32 {
@@ -2162,10 +2163,13 @@ impl Render for Notch {
             .child(body)
             .when(radius > 0., |root| {
                 root.child(
-                    shoulders(radius, self.surface_palette(settings.minimal_color))
-                        .left(bounds.origin.x)
-                        .top(px(0.))
-                        .w(bounds.size.width),
+                    shoulders(
+                        radius,
+                        self.surface_palette(settings.minimal_color, settings.minimal_opacity),
+                    )
+                    .left(bounds.origin.x)
+                    .top(px(0.))
+                    .w(bounds.size.width),
                 )
             })
     }
@@ -2457,6 +2461,7 @@ impl Notch {
         let settings = self.appearance.read(cx);
         let theme = self.palette;
         let minimal_color = settings.minimal_color;
+        let minimal_opacity = settings.minimal_opacity;
         let layout = settings.layout;
         let ambient = settings.ambient;
         // Only the unobstructed clock restores this state. Banners and panels end the gesture.
@@ -2780,7 +2785,9 @@ impl Notch {
                     || self.clipboard.gesture.is_some(),
                 |notch| notch.child(Self::drag_pointer_tracking(cx)),
             )
-            .bg(rgba(self.surface_palette(minimal_color).fill()))
+            .bg(rgba(
+                self.surface_palette(minimal_color, minimal_opacity).fill(),
+            ))
             .rounded_b(radius)
             .when(layout.floating, |n| n.rounded_t(radius))
             .text_color(rgb(theme.ink()))

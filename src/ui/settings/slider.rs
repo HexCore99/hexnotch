@@ -28,6 +28,9 @@ pub(super) trait SliderPage: Sized + 'static {
     const TRACK: f32 = 194.;
     const STEP: u32 = 1;
     const UNIT: &'static str = "px";
+    fn unit(_row: usize) -> &'static str {
+        Self::UNIT
+    }
     fn drag(&mut self) -> &mut Option<Drag>;
     fn commit(&mut self, row: usize, value: u32, cx: &mut Context<Self>);
     fn range(row: usize) -> (u32, u32) {
@@ -89,16 +92,13 @@ pub(super) trait SliderPage: Sized + 'static {
             .h(px(46.))
             .opacity(if enabled { 1. } else { 0.48 })
             .child(div().flex_1().child(name))
-            .child(
-                div()
-                    .text_color(rgb(0xc6c6cd))
-                    .mr(px(16.))
-                    .child(if Self::UNIT.is_empty() {
-                        value.to_string()
-                    } else {
-                        format!("{value} {}", Self::UNIT)
-                    }),
-            )
+            .child(div().text_color(rgb(0xc6c6cd)).mr(px(16.)).child(
+                if Self::unit(row).is_empty() {
+                    value.to_string()
+                } else {
+                    format!("{value} {}", Self::unit(row))
+                },
+            ))
             .child(Self::slider_track(row, value, enabled, accent, cx).mr(px(5.)))
     }
 
@@ -191,6 +191,26 @@ pub(super) fn row_box() -> Div {
 mod tests {
     use super::{Drag, SliderPage};
     use gpui::px;
+    #[test]
+    fn meter_typography_sliders_use_pixels_and_snap_to_font_weights() {
+        use crate::ui::settings::meter::MeterPage;
+        let weight = Drag {
+            row: 3,
+            left: px(0.),
+            width: px(MeterPage::TRACK),
+            value: 600,
+        };
+        assert_eq!(weight.at::<MeterPage>(px(-20.)), 100);
+        assert_eq!(weight.at::<MeterPage>(px(MeterPage::TRACK / 2.)), 500);
+        assert_eq!(weight.at::<MeterPage>(px(MeterPage::TRACK + 20.)), 900);
+        let size = Drag { row: 2, ..weight };
+        assert_eq!(size.at::<MeterPage>(px(0.)), 10);
+        assert_eq!(size.at::<MeterPage>(px(MeterPage::TRACK)), 32);
+        assert_eq!(MeterPage::unit(0), "%");
+        assert_eq!(MeterPage::unit(2), "px");
+        assert_eq!(MeterPage::unit(3), "");
+    }
+
     #[test]
     fn page_height_tracks_use_the_full_width_and_keep_safe_minimums() {
         use crate::{appearance::NotchPage, ui::settings::pages::Pages};
