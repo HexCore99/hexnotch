@@ -2,6 +2,18 @@
 
 User-visible changes to HexNotch and its earlier releases as WiNotch.
 
+## v1.7.21
+
+### Fixed
+
+- Fixed the release test so version updates no longer fail the build.
+
+### Improved
+
+- Remember administrator mode through Windows Task Scheduler after the first approval, so later launches can run without another elevation prompt.
+- Remove the scheduled task when administrator mode is turned off.
+- Explain how Windows remembers the administrator setting in Permissions settings.
+
 ## v1.7.2
 
 ### Improved
