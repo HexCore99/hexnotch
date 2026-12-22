@@ -13,3 +13,5 @@ mod scrollbar;
 mod settings;
 mod updates;
 mod volume;
+
+pub(crate) mod meter_fonts;

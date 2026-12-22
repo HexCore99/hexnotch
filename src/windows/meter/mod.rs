@@ -1,8 +1,10 @@
+pub(crate) mod fonts;
 mod frames;
 mod games;
 mod overlay;
 mod positioning;
 mod sensors;
+mod text;
 
 use super::{display::Monitor, task_manager::sys};
 pub use games::{GameRules, foreground_executable, is_executable};
@@ -23,12 +25,89 @@ pub const LABELS: [&str; 12] = [
     "FPS", "AVG", "1% LOW", "FRAME", "CPU", "GPU", "RAM", "VRAM", "CPU", "GPU", "CPU", "GPU",
 ];
 
+pub const METRIC_NAMES: [&str; 12] = [
+    "FPS",
+    "Average FPS",
+    "1% low",
+    "Frame time",
+    "CPU usage",
+    "GPU usage",
+    "RAM usage",
+    "VRAM usage",
+    "CPU temperature",
+    "GPU temperature",
+    "CPU power",
+    "GPU power",
+];
+pub fn metric_unit(index: usize) -> &'static str {
+    match index {
+        0..=2 => "FPS",
+        3 => "ms",
+        4 | 5 => "%",
+        6 | 7 => "GiB",
+        8 | 9 => "°C",
+        10 | 11 => "W",
+        _ => "",
+    }
+}
+
+/// Bounded UTF-8 storage keeps the frequently sampled meter options Copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetricLabel([u8; 96]);
+impl Default for MetricLabel {
+    fn default() -> Self {
+        Self([0; 96])
+    }
+}
+impl MetricLabel {
+    pub fn new(text: &str) -> Result<Self, &'static str> {
+        let text = text.trim();
+        if text.chars().take(25).count() > 24 {
+            return Err("Use a label of up to 24 characters.");
+        }
+        if text.chars().any(char::is_control) {
+            return Err("Use a single-line label without control characters.");
+        }
+        let mut label = Self::default();
+        label.0[..text.len()].copy_from_slice(text.as_bytes());
+        Ok(label)
+    }
+    pub fn as_str(&self) -> &str {
+        let end = self
+            .0
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(self.0.len());
+        std::str::from_utf8(&self.0[..end]).unwrap_or_default()
+    }
+}
+impl Serialize for MetricLabel {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+fn labels_are_default(labels: &[MetricLabel; 12]) -> bool {
+    labels.iter().all(|label| label.as_str().is_empty())
+}
+fn read_labels<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[MetricLabel; 12], D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(std::array::from_fn(|index| {
+        values
+            .get(index)
+            .and_then(|value| value.as_str())
+            .and_then(|text| MetricLabel::new(text).ok())
+            .unwrap_or_default()
+    }))
+}
+
 pub fn format_value(i: usize, value: Option<f64>) -> String {
     let Some(v) = value else { return "—".into() };
     match i {
         3 => format!("{v:.1}ms"),
         4 | 5 => format!("{v:.0}%"),
-        6 | 7 => format!("{v:.1}G"),
+        6 | 7 => format!("{v:.1} GiB"),
         8 | 9 => format!("{v:.0} °C"),
         10 | 11 => format!("{v:.0} W"),
         _ => format!("{v:.0}"),
@@ -46,6 +125,17 @@ pub struct Options {
     pub rows: usize,
     pub mask: u16,
     pub accent: Option<u32>,
+    pub label_opacity: u32,
+    #[serde(
+        default,
+        deserialize_with = "read_labels",
+        skip_serializing_if = "labels_are_default"
+    )]
+    pub custom_labels: [MetricLabel; 12],
+    pub font_family: fonts::FontFamily,
+    pub font_size: u32,
+    pub font_weight: u32,
+    pub font_revision: u32,
     pub order: [usize; LABELS.len()],
     pub grouped: bool,
     pub group_rows: usize,
@@ -63,6 +153,12 @@ impl Default for Options {
             rows: 2,
             mask: 0xf7,
             accent: None,
+            label_opacity: 100,
+            custom_labels: [MetricLabel::default(); 12],
+            font_family: Default::default(),
+            font_size: 16,
+            font_weight: 600,
+            font_revision: 0,
             order: std::array::from_fn(|i| i),
             grouped: false,
             group_rows: GROUPS.len(),
@@ -98,6 +194,36 @@ impl Options {
     pub fn move_group(&mut self, group: usize, to: usize) {
         self.group_order = self.ordered_groups();
         move_item(&mut self.group_order, group, to);
+    }
+    pub fn label(&self, index: usize) -> &str {
+        let custom = self.custom_labels[index].as_str();
+        if custom.is_empty() {
+            LABELS[index]
+        } else {
+            custom
+        }
+    }
+    pub fn set_label(&mut self, index: usize, text: &str) -> Result<(), &'static str> {
+        let label = MetricLabel::new(text)?;
+        let slot = self
+            .custom_labels
+            .get_mut(index)
+            .ok_or("Unknown reading.")?;
+        *slot = if label.as_str() == LABELS[index] {
+            MetricLabel::default()
+        } else {
+            label
+        };
+        Ok(())
+    }
+    pub fn text_size(self) -> u32 {
+        self.font_size.clamp(10, 32)
+    }
+    pub fn text_weight(self) -> u32 {
+        ((self.font_weight.clamp(100, 900) + 50) / 100) * 100
+    }
+    pub fn label_rgba(self) -> u32 {
+        (self.label_color() << 8) | ((self.label_opacity.min(100) * 255 + 50) / 100)
     }
     pub fn label_color(self) -> u32 {
         self.accent.unwrap_or(0x69efca)
@@ -342,6 +468,85 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_metric_names_are_independent_and_never_change_units() {
+        let mut options = Options::default();
+        options.set_label(4, "Processor load").unwrap();
+        options.set_label(8, "CPU temperature (socket)").unwrap();
+        options.set_label(10, "Package power").unwrap();
+        options.set_label(6, "System memory").unwrap();
+        options.set_label(7, "Video memory").unwrap();
+        options.move_label(8, 0);
+        assert_eq!(
+            options.label(options.ordered()[0]),
+            "CPU temperature (socket)"
+        );
+        assert_eq!(metric_unit(options.ordered()[0]), "°C");
+        let restored: Options =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(restored, options);
+        assert_eq!(restored.label(4), "Processor load");
+        assert_eq!(restored.label(8), "CPU temperature (socket)");
+        assert_eq!(restored.label(9), "GPU");
+        assert_eq!(format_value(8, Some(64.)), "64 °C");
+        assert_eq!(format_value(10, Some(54.)), "54 W");
+        assert_eq!(format_value(6, Some(18.9)), "18.9 GiB");
+        assert_eq!(format_value(7, Some(2.)), "2.0 GiB");
+        assert_eq!(format_value(4, Some(16.)), "16%");
+        assert_eq!(format_value(3, Some(6.9)), "6.9ms");
+        assert_eq!(format_value(6, None), "—");
+        assert_eq!(metric_unit(8), "°C");
+        assert_eq!(metric_unit(10), "W");
+        assert_eq!(metric_unit(6), "GiB");
+        options.set_label(8, " ").unwrap();
+        assert_eq!(options.label(8), LABELS[8]);
+    }
+
+    #[test]
+    fn old_and_malformed_names_keep_defaults_and_other_preferences() {
+        let old: Options = serde_json::from_str(r#"{"font_size":22}"#).unwrap();
+        for (index, label) in LABELS.iter().enumerate() {
+            assert_eq!(old.label(index), *label);
+        }
+        let mut options = old;
+        assert!(options.set_label(0, &"x".repeat(25)).is_err());
+        assert!(options.set_label(0, "line\nbreak").is_err());
+        options.set_label(0, "幀率 — FPS").unwrap();
+        let restored: Options =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(restored.label(0), "幀率 — FPS");
+        let short: Options =
+            serde_json::from_str(r#"{"font_size":22,"custom_labels":["Frame rate",false]}"#)
+                .unwrap();
+        assert_eq!(short.font_size, 22);
+        assert_eq!(short.label(0), "Frame rate");
+        assert_eq!(short.label(1), LABELS[1]);
+        assert_eq!(short.label(11), LABELS[11]);
+    }
+
+    #[test]
+    fn typography_defaults_and_custom_choices_round_trip() {
+        let defaults: Options = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.font_family.name(), "Segoe UI");
+        assert_eq!(defaults.text_size(), 16);
+        assert_eq!(defaults.text_weight(), 600);
+        let mut options = defaults;
+        options.font_family = fonts::FontFamily::new("Consolas").unwrap();
+        options.font_size = 24;
+        options.font_weight = 400;
+        let restored: Options =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(restored, options);
+        options.font_size = u32::MAX;
+        options.font_weight = u32::MAX;
+        assert_eq!(options.text_size(), 32);
+        assert_eq!(options.text_weight(), 900);
+        options.font_size = 0;
+        options.font_weight = 0;
+        assert_eq!(options.text_size(), 10);
+        assert_eq!(options.text_weight(), 100);
+    }
 
     #[test]
     #[ignore = "shows the overlay on an interactive Windows desktop"]

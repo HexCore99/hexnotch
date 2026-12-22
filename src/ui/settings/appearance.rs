@@ -157,7 +157,28 @@ impl ColorPage for AppearancePage {
         &mut self.picker
     }
     fn commit_color(&mut self, color: Option<u32>, cx: &mut Context<Self>) {
-        self.apply(|s| s.minimal_color = color, cx)
+        self.apply(
+            |s| {
+                s.minimal_color = color;
+                if color.is_none() {
+                    s.minimal_opacity = 100;
+                }
+            },
+            cx,
+        )
+    }
+    fn color_opacity(&self, cx: &App) -> u32 {
+        self.appearance.read(cx).minimal_opacity.min(100)
+    }
+    fn preview_opacity(&mut self, opacity: u32, cx: &mut Context<Self>) {
+        self.appearance.update(cx, |s, cx| {
+            s.minimal_opacity = opacity.min(100);
+            cx.notify();
+        });
+        cx.notify();
+    }
+    fn commit_opacity(&mut self, opacity: u32, cx: &mut Context<Self>) {
+        self.apply(|s| s.minimal_opacity = opacity.min(100), cx);
     }
     fn preview_color(&mut self, color: u32, cx: &mut Context<Self>) {
         self.appearance.update(cx, |s, cx| {
@@ -282,11 +303,12 @@ impl AppearancePage {
         &self,
         theme: Background,
         custom: Option<u32>,
+        opacity: u32,
         floating: bool,
         cx: &Context<Self>,
     ) -> Div {
         let palette = crate::ui::palette::Palette::from(theme);
-        let palette = custom.map_or(palette, |color| palette.with_surface_color(color, 1.));
+        let palette = palette.with_minimal_color(custom, opacity, 1.);
         let colors = [
             (0x000000, "Black"),
             (0xffffff, "White"),
@@ -331,6 +353,7 @@ impl AppearancePage {
                 &self.picker,
                 preview,
                 palette.color(),
+                opacity,
                 custom.is_none(),
                 cx,
             ))
@@ -668,7 +691,13 @@ impl Render for AppearancePage {
                         cx,
                     )),
             )
-            .child(self.minimal_color(theme, s.minimal_color, layout.floating, cx))
+            .child(self.minimal_color(
+                theme,
+                s.minimal_color,
+                s.minimal_opacity,
+                layout.floating,
+                cx,
+            ))
             .child(Self::indicators(theme, s.ambient, self.preview, cx))
             .child(Self::shape(layout.floating, cx))
             .child(
