@@ -90,6 +90,8 @@ A trailing slash limits matches to folders. Ranking considers exact names, filen
 
 Search indexes names and watches selected locations for changes. You can search during indexing, though results may be incomplete on large drives. Switching pages keeps the index ready. Disabling Search releases it, and enabling Search builds it again.
 
+Enable **Settings → Search → Clear input when closed** to empty the query whenever Search closes or you switch to another page. This option is off by default.
+
 If a result is missing, open **Settings → Search** and choose **Re-scan**. The scanner skips links and junctions to avoid loops, so add the target folder directly if a game library points to another drive.
 
 Enable **Always run as administrator** to search folders that require administrator access. This applies to the whole app on its next launch. Choose **Restart now** to apply the change immediately. Windows may ask for approval, and some folders may still deny access.
@@ -217,6 +219,8 @@ The search index is temporary and is deleted when it closes. Clipboard images us
 **Upgrading from WiNotch v1.2.0?** Quit WiNotch from the tray and run **HexNotch-Setup-x64.exe** in the same Windows account. For a portable copy, replace the old executable with the new portable download and run it once. This is a one-time manual download because the v1.2.0 updater cannot follow the GitHub repository redirect. [Upgrade and compatibility details](docs/rebranding.md)
 
 In installed and portable releases, open **Settings → Updates** to check for a new release. **Download and update** verifies the download, replaces the current executable, and restarts HexNotch.
+
+The **Change log** section below the update controls shows published GitHub release notes. Expand a version to read its notes, or choose **Load older releases** to browse the full release history.
 
 To update manually, quit HexNotch and run the new Setup or replace your portable executable with the new portable file. Settings carry over because they are stored in `%LOCALAPPDATA%\wi-notch\settings.json`.
 

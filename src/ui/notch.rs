@@ -1272,6 +1272,7 @@ impl Notch {
             self.last_resting_minimal = mode == Mode::Collapsed;
         }
         self.mode = mode;
+        self.sync_search_input(cx);
         if !self.level_hud_allowed() {
             self.dismiss_level_huds();
         }
@@ -1514,6 +1515,7 @@ impl Notch {
             self.calendar = Some(Calendar::default());
             self.tasks.open_calendar();
         }
+        self.sync_search_input(cx);
         cx.notify();
     }
 

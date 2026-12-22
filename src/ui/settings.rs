@@ -1,5 +1,6 @@
 mod animation;
 mod appearance;
+mod changelog;
 mod clipboard;
 mod color;
 mod display;
@@ -96,7 +97,7 @@ impl Page {
             Self::Shortcuts => {
                 "Select a shortcut and press a key combination. Press Esc to cancel."
             }
-            Self::Update => "Check for new versions of HexNotch.",
+            Self::Update => "Check for new versions and see what changed in each release.",
             Self::Feedback => "Ask a question, report a bug, or request a feature.",
         }
     }

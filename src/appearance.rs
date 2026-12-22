@@ -427,6 +427,7 @@ pub struct AppearanceSettings {
     pub recent_apps: Vec<PathBuf>,
     pub flyout_search: bool,
     pub flyout_search_animation: bool,
+    pub search_clear_on_close: bool,
     pub search_favorites: Vec<PathBuf>,
     pub search_locations: Vec<PathBuf>,
     #[serde(
@@ -475,6 +476,7 @@ impl Default for AppearanceSettings {
             recent_apps: Vec::new(),
             flyout_search: true,
             flyout_search_animation: true,
+            search_clear_on_close: false,
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
@@ -637,6 +639,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn search_clear_on_close_is_opt_in_and_survives_restart() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut settings = AppearanceSettings::load_from(dir.path());
+        assert!(!settings.search_clear_on_close);
+        for enabled in [true, false] {
+            settings.search_clear_on_close = enabled;
+            settings.save_to(dir.path())?;
+            assert_eq!(
+                AppearanceSettings::load_from(dir.path()).search_clear_on_close,
+                enabled
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn error_reporting_requires_opt_in_and_persists_both_choices() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let mut settings = AppearanceSettings::load_from(dir.path());
@@ -781,6 +799,7 @@ mod tests {
             recent_apps: Vec::new(),
             flyout_search: true,
             flyout_search_animation: true,
+            search_clear_on_close: false,
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
@@ -1114,6 +1133,7 @@ mod tests {
             recent_apps: Vec::new(),
             flyout_search: false,
             flyout_search_animation: false,
+            search_clear_on_close: true,
             search_favorites: vec![PathBuf::from("D:/Projects/Notes.txt")],
             search_locations: vec![PathBuf::from(r"D:\Projects")],
             page_order: [

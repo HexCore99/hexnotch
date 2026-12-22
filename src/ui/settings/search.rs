@@ -167,6 +167,7 @@ impl Render for SearchPage {
         let settings = self.settings.read(cx);
         let flyout = settings.flyout_search;
         let animate = settings.flyout_search_animation;
+        let clear_on_close = settings.search_clear_on_close;
         let switch =
             setting_switch("flyout-search", flyout).on_press(cx.listener(move |page, _, _, cx| {
                 page.save_failed = update_settings(
@@ -188,6 +189,19 @@ impl Render for SearchPage {
                 cx.notify();
             }),
         );
+        let clear_switch = setting_switch("search-clear-on-close", clear_on_close)
+            .tooltip(super::tip(
+                "Empty the search field when Search closes or you switch to another page.",
+            ))
+            .on_press(cx.listener(move |page, _, _, cx| {
+                page.save_failed = update_settings(
+                    &page.settings,
+                    |settings| settings.search_clear_on_close = !clear_on_close,
+                    cx,
+                )
+                .is_err();
+                cx.notify();
+            }));
         super::page_stack()
             .child(setting_group(
                 "Appearance",
@@ -196,6 +210,13 @@ impl Render for SearchPage {
                     setting_row("Flyout animation", animation_switch),
                 ],
             ))
+            .child(setting_group("Behavior", [setting_row(
+                div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).py(px(10.))
+                    .child("Clear input when closed")
+                    .child(div().text_size(px(11.)).text_color(rgb(MUTED_TEXT))
+                        .child("Clear the search field when Search closes or you switch pages.")),
+                clear_switch,
+            )]))
             .child(setting_group("Search locations", [
                 setting_row("Folders", super::action("Add folders…", true).on_press(cx.listener(|p,_,_,cx|p.pick(cx)))),
                 setting_row("Search index", div().flex().gap(px(6.)).child(rescan)
