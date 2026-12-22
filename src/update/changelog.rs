@@ -98,12 +98,13 @@ mod tests {
 
     #[test]
     fn history_includes_installed_older_and_prerelease_versions_without_assets() {
-        let page = parse_page(br####"[
-            {"id":1,"tag_name":"v1.7.0","body":"### Fixed\n- A bug","published_at":"2026-12-21T17:43:10Z","prerelease":false,"draft":false},
+        let history = r####"[
+            {"id":1,"tag_name":"vCURRENT_VERSION","body":"### Fixed\n- A bug","published_at":"2026-12-21T17:43:10Z","prerelease":false,"draft":false},
             {"id":2,"tag_name":"v1.5.1","body":null,"published_at":null,"prerelease":false,"draft":false},
             {"id":3,"tag_name":"v1.8.0-beta.1","published_at":null,"prerelease":true,"draft":false},
             {"id":4,"tag_name":"v2.0.0","published_at":null,"prerelease":false,"draft":true}
-        ]"####, true).unwrap();
+        ]"####.replace("CURRENT_VERSION", crate::update::CURRENT_VERSION);
+        let page = parse_page(history.as_bytes(), true).unwrap();
         assert_eq!(page.releases.len(), 3);
         assert_eq!(page.releases[0].date(), "Dec 21, 2026");
         assert!(page.releases[0].installed());
