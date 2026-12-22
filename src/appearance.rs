@@ -430,6 +430,7 @@ pub struct AppearanceSettings {
     pub flyout_search: bool,
     pub flyout_search_animation: bool,
     pub search_clear_on_close: bool,
+    pub page_dock_at_top: bool,
     pub search_favorites: Vec<PathBuf>,
     pub search_locations: Vec<PathBuf>,
     #[serde(
@@ -481,6 +482,7 @@ impl Default for AppearanceSettings {
             flyout_search: true,
             flyout_search_animation: true,
             search_clear_on_close: false,
+            page_dock_at_top: true,
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
@@ -832,6 +834,7 @@ mod tests {
             flyout_search: true,
             flyout_search_animation: true,
             search_clear_on_close: false,
+            page_dock_at_top: true,
             search_favorites: Vec::new(),
             search_locations: crate::windows::search::defaults(),
             page_order: NotchPage::DEFAULT_ORDER,
@@ -1168,6 +1171,7 @@ mod tests {
             flyout_search: false,
             flyout_search_animation: false,
             search_clear_on_close: true,
+            page_dock_at_top: false,
             search_favorites: vec![PathBuf::from("D:/Projects/Notes.txt")],
             search_locations: vec![PathBuf::from(r"D:\Projects")],
             page_order: [

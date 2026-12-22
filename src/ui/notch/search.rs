@@ -1,4 +1,4 @@
-use super::{Notch, PAGE_ARROW_WIDTH, Page, SettingsPage, render_icon_pixels};
+use super::{HEADER_HEIGHT, Notch, PAGE_ARROW_WIDTH, Page, SettingsPage, render_icon_pixels};
 use crate::ui::{
     button::PressFeedback,
     scrollbar::{GUTTER, with_scroll_handle, with_scrollbar},
@@ -192,8 +192,10 @@ impl Search {
         let split = self.view == View::Both;
         let rows = self.view.flyout_rows(self.recent_count, self.hits.len());
         // Input, filters, key hints and padding, plus the optional section headings.
-        let chrome =
-            135. + if split { 26. } else { 0. } + if self.message.is_some() { 20. } else { 0. };
+        let chrome = HEADER_HEIGHT
+            + 135.
+            + if split { 26. } else { 0. }
+            + if self.message.is_some() { 20. } else { 0. };
         let headings = if self.view == View::Results {
             self.hits
                 .iter()

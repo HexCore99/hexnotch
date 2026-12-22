@@ -1,6 +1,6 @@
 use super::motion::PressFeedback;
 use super::{
-    MUTED_TEXT, save_error, setting_switch,
+    MUTED_TEXT, save_error, setting_group, setting_row, setting_switch,
     slider::{Drag, SliderPage},
     update_settings,
 };
@@ -401,6 +401,7 @@ impl Pages {
 impl Render for Pages {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings.read(cx);
+        let dock_at_top = settings.page_dock_at_top;
         let (shown, hidden): (Vec<_>, Vec<_>) = settings
             .page_order
             .into_iter()
@@ -408,6 +409,15 @@ impl Render for Pages {
         let blend = 1. - (-self.last_frame.elapsed().as_secs_f32() * 20.).exp();
         self.last_frame = Instant::now();
         super::page_stack()
+            .child(setting_group("Navigation", [setting_row(
+                div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).py(px(10.))
+                    .child("Page dock at top")
+                    .child(div().text_size(px(11.)).text_color(rgb(MUTED_TEXT))
+                        .child("Turn off to place the dock at the bottom and the date and time at the top.")),
+                setting_switch("page-dock-at-top", dock_at_top).on_press(cx.listener(|this, _, _, cx| {
+                    this.change(|settings| settings.page_dock_at_top = !settings.page_dock_at_top, cx);
+                })),
+            )]))
             .child(Self::track_drag(cx))
             .child(Self::track_move(cx))
             .when(!shown.is_empty(), |d| {

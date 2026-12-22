@@ -130,7 +130,7 @@ impl Notch {
             self.closing_panel = None;
             self.volume_stretch = 0.;
         }
-        // A flyout has no navigation bar. Keep the previous page reachable on hover.
+        // Closing Search restores the previous page for the next hover.
         if !open
             && matches!(self.mode, Mode::Compact | Mode::Collapsed)
             && self.selection.page == Some(Page::Search)
@@ -239,7 +239,17 @@ impl Notch {
             .text_color(rgb(theme.ink()))
             .font_weight(FontWeight(600.))
             .child(
-                self.search_panel(width, height - 12., window, cx)
+                div()
+                    .relative()
+                    .w(px(width))
+                    .h(px(HEADER_HEIGHT))
+                    .flex_none()
+                    .opacity(opacity)
+                    .child(self.page_arrow(PageDirection::Left, 1., cx))
+                    .child(self.page_arrow(PageDirection::Right, 1., cx)),
+            )
+            .child(
+                self.search_panel(width, height - 12. - HEADER_HEIGHT, window, cx)
                     .opacity(opacity),
             );
         Some(root.child(panel))
