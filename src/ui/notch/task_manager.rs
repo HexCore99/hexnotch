@@ -261,7 +261,7 @@ impl Notch {
                     .on_press(cx.listener(|n, _, window, cx| {
                         n.task_manager.message =
                             task_manager::open_task_manager(window).err().map(|error| {
-                                eprintln!("Could not open Task Manager: {error}");
+                                crate::diagnostic_error!("Could not open Task Manager: {error}");
                                 use ::windows::Win32::Foundation::{
                                     ERROR_ACCESS_DENIED, ERROR_ACCESS_DISABLED_BY_POLICY,
                                     ERROR_CANCELLED,

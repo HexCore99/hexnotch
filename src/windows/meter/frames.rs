@@ -244,7 +244,7 @@ impl Trace {
         p.FlushTimer = 1;
         let mut handle = CONTROLTRACE_HANDLE::default();
         if let Err(err) = unsafe { StartTraceW(&mut handle, name, &mut props.info) }.ok() {
-            eprintln!("Direct ETW capture unavailable: {err}");
+            crate::diagnostic_error!("Direct ETW capture unavailable: {err}");
             return None;
         }
         let trace = Self {

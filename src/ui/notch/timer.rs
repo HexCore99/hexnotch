@@ -218,7 +218,7 @@ impl Notch {
                 let alarm = match TimerAlarm::start(file.as_deref()).await {
                     Ok(alarm) => alarm,
                     Err(error) => {
-                        eprintln!("Couldn’t start the timer alarm: {error}");
+                        crate::diagnostic_error!("Couldn’t start the timer alarm: {error}");
                         let _ = this.update(cx, |notch, cx| {
                             play_alert_sound(
                                 AlertSound::Timer,
@@ -232,7 +232,7 @@ impl Notch {
                 while alarm.wait_for_end().await {
                     cx.background_executor().timer(ALARM_PAUSE).await;
                     if let Err(error) = alarm.replay() {
-                        eprintln!("Couldn’t replay the timer alarm: {error}");
+                        crate::diagnostic_error!("Couldn’t replay the timer alarm: {error}");
                         break;
                     }
                 }

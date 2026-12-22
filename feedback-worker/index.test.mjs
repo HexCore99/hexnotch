@@ -72,3 +72,57 @@ test("returns an error when the email provider declines a report", async (t) => 
   assert.equal(result.status, 502);
   assert.equal(await result.text(), "");
 });
+
+const diagnostic = {
+  id,
+  version: "1.7.0",
+  occurred_at: 1797897600,
+  category: "Could not initialize the tray icon",
+  source: "src/ui/notch.rs:788",
+};
+function telemetryRequest(data = diagnostic) {
+  const original = request(JSON.stringify(data));
+  return new Request("https://worker.example.test/telemetry", original);
+}
+
+test("delivers structured diagnostics without adding personal data to email", async (t) => {
+  const mail = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }));
+  assert.equal((await worker.fetch(telemetryRequest(), env)).status, 202);
+  const [, options] = mail.mock.calls[0].arguments;
+  const email = JSON.parse(options.body);
+  assert.equal(options.headers["Idempotency-Key"], "hexnotch-telemetry/" + id);
+  assert.equal(email.subject, "[HexNotch] Automatic error report");
+  assert.match(email.text, /Could not initialize the tray icon/);
+  assert.match(email.text, /src\/ui\/notch.rs:788/);
+  assert.equal(email.reply_to, undefined);
+  assert.deepEqual(email.to, [env.FEEDBACK_TO]);
+});
+
+test("rejects telemetry with extra data, invalid sources and invalid timestamps", async (t) => {
+  const mail = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("Invalid reports must not be forwarded");
+  });
+  for (const invalid of [
+    { ...diagnostic, message: "private content" },
+    { ...diagnostic, reply_email: "private@example.test" },
+    { ...diagnostic, source: "C:/Users/Person/Project/src/main.rs:1" },
+    { ...diagnostic, source: "../private.rs:1" },
+    { ...diagnostic, source: "/home/person/private.rs:1" },
+    { ...diagnostic, occurred_at: -1 },
+    { ...diagnostic, occurred_at: Number.MAX_SAFE_INTEGER },
+    { ...diagnostic, category: "Error\nInjected header" },
+    { ...diagnostic, id: "0".repeat(32) },
+  ]) assert.equal((await worker.fetch(telemetryRequest(invalid), env)).status, 422);
+  assert.equal(mail.mock.callCount(), 0);
+});
+
+test("rate limits telemetry and preserves its retry key on provider failure", async (t) => {
+  const mail = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  const blocked = { limit: async () => ({ success: false }) };
+  assert.equal((await worker.fetch(telemetryRequest(), { ...env, REPORTS_PER_IP: blocked })).status, 429);
+  assert.equal(mail.mock.callCount(), 0);
+  assert.equal((await worker.fetch(telemetryRequest(), env)).status, 502);
+  assert.equal((await worker.fetch(telemetryRequest(), env)).status, 502);
+  assert.equal(mail.mock.calls[0].arguments[1].headers["Idempotency-Key"],
+    mail.mock.calls[1].arguments[1].headers["Idempotency-Key"]);
+});

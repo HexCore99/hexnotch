@@ -45,11 +45,11 @@ impl Sampler {
             .name("taskmgr-bridge".into())
             .spawn(move || {
                 if let Err(error) = bridge(tx, rx, sort) {
-                    eprintln!("task manager worker failed: {error}");
+                    crate::diagnostic_error!("task manager worker failed: {error}");
                 }
             });
         if let Err(e) = spawned {
-            eprintln!("task manager sampler failed to start: {e}");
+            crate::diagnostic_error!("task manager sampler failed to start: {e}");
         }
         Sampler { cmd }
     }

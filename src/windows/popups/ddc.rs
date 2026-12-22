@@ -196,7 +196,7 @@ pub(super) fn run(
             if let Some(&level) = pending.get(&monitor.name)
                 && !monitor.set_brightness(level)
             {
-                eprintln!("Could not set brightness for {}", monitor.name);
+                crate::diagnostic_error!("Could not set brightness for {}", monitor.name);
             }
             let Some(level) = monitor.brightness() else {
                 monitor.failures = monitor.failures.saturating_add(1);

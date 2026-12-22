@@ -135,7 +135,7 @@ fn dismiss_after_delivery(toast: &Toast, original: &(String, Vec<u8>)) {
             == Some(original)
         && let Err(error) = listener.dismiss(toast.key)
     {
-        eprintln!("Couldn't dismiss the activated notification: {error}");
+        crate::diagnostic_error!("Couldn't dismiss the activated notification: {error}");
     }
 }
 

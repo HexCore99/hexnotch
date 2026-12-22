@@ -539,7 +539,7 @@ impl Notch {
                             && let Err(error) =
                                 crate::windows::audio::set_output_level(&device, level)
                         {
-                            eprintln!("Could not adjust audio output: {error}");
+                            crate::diagnostic_error!("Could not adjust audio output: {error}");
                         }
                         (
                             read_default_output(read_peak),
@@ -759,7 +759,7 @@ impl Notch {
                                         |settings| settings.monitor = monitor,
                                         cx,
                                     ) {
-                                        eprintln!(
+                                        crate::diagnostic_error!(
                                             "Failed to save the tray display selection: {error}"
                                         );
                                     }
@@ -770,7 +770,9 @@ impl Notch {
                                         |settings| settings.always_minimal = minimal,
                                         cx,
                                     ) {
-                                        eprintln!("Failed to save the tray notch mode: {error}");
+                                        crate::diagnostic_error!(
+                                            "Failed to save the tray notch mode: {error}"
+                                        );
                                     }
                                 }
                                 TrayCommand::Quit => cx.quit(),
@@ -783,7 +785,7 @@ impl Notch {
                 })
                 .detach();
             }
-            Err(error) => eprintln!("Could not initialize the tray icon: {error}"),
+            Err(error) => crate::diagnostic_error!("Could not initialize the tray icon: {error}"),
         }
         let drop_state = DropState::default();
         drop_state.set_enabled(shelf_visible);
@@ -803,7 +805,9 @@ impl Notch {
                 })
                 .detach();
             }
-            Err(error) => eprintln!("Failed to register the File Shelf drop target: {error}"),
+            Err(error) => {
+                crate::diagnostic_error!("Failed to register the File Shelf drop target: {error}")
+            }
         }
         let clipboard = Clipboard::new(
             appearance.read(cx).page_visible(Page::Clipboard),
@@ -900,7 +904,9 @@ impl Notch {
             brightness_pending: None,
             brightness_hovered: false,
             volume_keys: VolumeKeyWatch::start()
-                .inspect_err(|error| eprintln!("Failed to watch volume keys: {error}"))
+                .inspect_err(|error| {
+                    crate::diagnostic_error!("Failed to watch volume keys: {error}")
+                })
                 .ok(),
             notifications: Notifications::new(access),
             appearance,
@@ -954,7 +960,7 @@ impl Notch {
             |s| s.meter.enabled = !s.meter.enabled,
             cx,
         ) {
-            eprintln!("Failed to save FPS meter setting: {err}");
+            crate::diagnostic_error!("Failed to save FPS meter setting: {err}");
         }
     }
 
@@ -978,7 +984,7 @@ impl Notch {
                     cx,
                 )
             {
-                eprintln!("Failed to save game detection rule: {err}");
+                crate::diagnostic_error!("Failed to save game detection rule: {err}");
             }
             return;
         }
@@ -1597,7 +1603,7 @@ impl Notch {
                     }
                     Ok(outcome) => {
                         if outcome == OpenOutcome::AppOnly {
-                            eprintln!(
+                            crate::diagnostic_error!(
                                 "Opened only the source app. Notification action unavailable."
                             );
                         }
@@ -1608,7 +1614,9 @@ impl Notch {
                         }
                     }
                     Err(error) => {
-                        eprintln!("Failed to open the notification's source app: {error}");
+                        crate::diagnostic_error!(
+                            "Failed to open the notification's source app: {error}"
+                        );
                         this.notifications.action_error =
                             Some((key, "Windows couldn’t open this app."));
                         cx.notify();
@@ -1637,7 +1645,7 @@ impl Notch {
                 }
             }
             Err(error) => {
-                eprintln!("Failed to dismiss a Windows notification: {error}");
+                crate::diagnostic_error!("Failed to dismiss a Windows notification: {error}");
                 self.notifications.action_error =
                     Some((key, "Windows couldn’t dismiss this notification."));
             }
@@ -1700,7 +1708,7 @@ impl Notch {
                             .finish_clear(&requested, &cleared, Instant::now())
                     }
                     Err(error) => {
-                        eprintln!("Failed to clear Windows notifications: {error}");
+                        crate::diagnostic_error!("Failed to clear Windows notifications: {error}");
                         notch.notifications.clearing = false;
                         notch.notifications.clear_failed = true;
                     }
@@ -1940,7 +1948,7 @@ impl Notch {
                 cx,
             )
         {
-            eprintln!("Failed to save FPS meter position: {err}");
+            crate::diagnostic_error!("Failed to save FPS meter position: {err}");
         }
         let settings = self.appearance.read(cx);
         if !settings.meter.enabled && !self.meter.active() {
@@ -1988,7 +1996,7 @@ impl Notch {
             self.shoulder(settings),
             monitor,
         ) {
-            eprintln!("Failed to position the notch: {error}");
+            crate::diagnostic_error!("Failed to position the notch: {error}");
         }
     }
 
@@ -2083,7 +2091,7 @@ impl Notch {
             ) {
                 Ok(handle) => Some(handle),
                 Err(error) => {
-                    eprintln!("Failed to open settings: {error}");
+                    crate::diagnostic_error!("Failed to open settings: {error}");
                     None
                 }
             };

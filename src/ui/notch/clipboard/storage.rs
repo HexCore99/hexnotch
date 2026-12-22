@@ -63,7 +63,7 @@ impl Store {
                             }
                         };
                         if let Err(error) = &result {
-                            eprintln!("Clipboard storage failed: {error}");
+                            crate::diagnostic_error!("Clipboard storage failed: {error}");
                         }
                         saved = result.is_ok();
                         let _ = results.try_send(saved);

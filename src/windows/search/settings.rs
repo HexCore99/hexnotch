@@ -371,7 +371,7 @@ fn load_at(cache: Option<&Path>) -> Catalog {
                     .filter(|e| !names.contains(&query::fold(&e.name))),
             );
         }
-        Err(e) => eprintln!("Could not enumerate Control Panel: {e}"),
+        Err(e) => crate::diagnostic_error!("Could not enumerate Control Panel: {e}"),
     }
     let mut seen = HashSet::new();
     entries.retain(|e| seen.insert((query::fold(&e.name), e.launch.clone())));
