@@ -9,12 +9,16 @@ use crate::{
 
 pub(super) struct UpdatePage {
     updates: Entity<Updates>,
+    changelog: Entity<super::changelog::ChangeLog>,
 }
 
 impl UpdatePage {
     pub fn new(updates: Entity<Updates>, cx: &mut Context<Self>) -> Self {
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
-        Self { updates }
+        Self {
+            updates,
+            changelog: cx.new(|_| super::changelog::ChangeLog::new()),
+        }
     }
 }
 
@@ -81,6 +85,7 @@ impl Render for UpdatePage {
                     .clone()
                     .map(|message| div().text_color(rgb(0xffa59c)).child(message)),
             )
+            .child(self.changelog.clone())
     }
 }
 

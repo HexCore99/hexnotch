@@ -1,3 +1,4 @@
+pub(crate) mod changelog;
 mod install;
 
 use std::{

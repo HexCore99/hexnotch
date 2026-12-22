@@ -43,55 +43,10 @@ impl Button {
 }
 struct Feedback {
     focus: FocusHandle,
-    focus_amount: Cell<Transition>,
     background: Cell<ColorTransition>,
     border: Cell<ColorTransition>,
     pulse: Cell<Option<(Instant, f32)>>,
 }
-// Retarget from the currently displayed value so quick selection changes
-// (including keyboard navigation) never snap back to an earlier state.
-#[derive(Clone, Copy)]
-struct Transition {
-    from: f32,
-    to: f32,
-    start: Instant,
-}
-
-impl Transition {
-    fn new(value: f32) -> Self {
-        Self {
-            from: value,
-            to: value,
-            start: Instant::now(),
-        }
-    }
-
-    fn sample(self, now: Instant) -> f32 {
-        let t = (now.saturating_duration_since(self.start).as_secs_f32() / 0.18).min(1.);
-        self.to + (self.from - self.to) * (1. - t).powi(3)
-    }
-
-    fn update(cell: &Cell<Self>, target: f32, window: &mut Window, reduced: bool) -> f32 {
-        let now = Instant::now();
-        let mut state = cell.get();
-        if reduced {
-            state = Self::new(target);
-        } else if state.to != target {
-            state = Self {
-                from: state.sample(now),
-                to: target,
-                start: now,
-            };
-        }
-        cell.set(state);
-        let value = state.sample(now);
-        if (value - target).abs() > 0.001 {
-            window.request_animation_frame();
-        }
-        value
-    }
-}
-
 #[derive(Clone, Copy)]
 struct ColorTransition {
     from: Rgba,
@@ -162,7 +117,6 @@ impl RenderOnce for Button {
             .unwrap_or(rgba(0));
         let state = window.use_keyed_state(key, cx, |_, cx| Feedback {
             focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            focus_amount: Cell::new(Transition::new(0.)),
             background: Cell::new(ColorTransition::new(background_color)),
             border: Cell::new(ColorTransition::new(border_color)),
             pulse: Cell::new(None),
@@ -176,33 +130,9 @@ impl RenderOnce for Button {
             element = element.bg(bg);
         }
         element = element.border_color(border);
-        let focused = feedback.focus.is_focused(window);
-        let amount = Transition::update(
-            &feedback.focus_amount,
-            u8::from(focused) as f32,
-            window,
-            reduced,
-        );
         element = element
             .track_focus(&feedback.focus)
-            .when(amount > 0., |element| {
-                element.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _| {
-                            let alpha = (amount * 155.) as u32;
-                            window.paint_quad(
-                                fill(bounds, rgba(0))
-                                    .corner_radii(px(5.))
-                                    .border_widths(px(1.))
-                                    .border_color(rgba(0x8acbe800 | alpha)),
-                            );
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-            });
+            .focus_visible(|style| style.opacity(0.82));
         if !cx.reduce_motion()
             && let Some((start, strength)) = feedback.pulse.get()
         {

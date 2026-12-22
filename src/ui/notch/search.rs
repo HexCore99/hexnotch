@@ -172,6 +172,19 @@ pub(super) struct Search {
 }
 
 impl Search {
+    fn clear_input_when_hidden(&mut self, enabled: bool, visible: bool, cx: &mut App) {
+        if !enabled || visible || self.input.read(cx).value().is_empty() {
+            return;
+        }
+        // Invalidate in-flight results and deferred Enter actions immediately.
+        // TextChanged then restores the normal empty-query recent/favorites view.
+        self.generation += 1;
+        self.pending = None;
+        self.menu = None;
+        self.view = View::Both;
+        self.input.update(cx, TextInput::clear);
+    }
+
     pub(super) fn flyout_height(&self) -> Option<f32> {
         if self.awaiting {
             return None;
@@ -279,7 +292,17 @@ impl Notch {
         }
     }
 
+    pub(super) fn sync_search_input(&mut self, cx: &mut Context<Self>) {
+        let settings = self.appearance.read(cx);
+        let enabled = settings.search_clear_on_close;
+        let visible = self.mode == super::Mode::Expanded(Some(Page::Search))
+            && self.calendar.is_none()
+            && settings.page_visible(Page::Search);
+        self.search.clear_input_when_hidden(enabled, visible, cx);
+    }
+
     pub(super) fn sync_search(&mut self, cx: &mut Context<Self>) {
+        self.sync_search_input(cx);
         let state = &mut self.search;
         if self.mode != super::Mode::Expanded(Some(Page::Search)) || self.calendar.is_some() {
             state.menu = None;
