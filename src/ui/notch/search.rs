@@ -67,16 +67,32 @@ fn file_visual(name: &str) -> (&'static str, &'static str, u32) {
     }
 }
 
-// Headings occupy scroll children, but never result indices or keyboard stops.
-fn result_child(hits: &[Hit], selected: usize) -> usize {
-    let headings = hits
-        .iter()
-        .take(selected + 1)
+// Layout offsets include section headings, but keyboard selection counts only hits.
+fn result_offsets(hits: &[Hit], row: f32, headings: bool) -> Vec<f32> {
+    let mut y = 0.;
+    hits.iter()
         .enumerate()
-        .filter(|(i, hit)| *i == 0 || section(hit) != section(&hits[*i - 1]))
-        .count();
-    selected + headings
+        .map(|(i, h)| {
+            if headings && (i == 0 || section(h) != section(&hits[i - 1])) {
+                y += SECTION_HEIGHT;
+            }
+            let top = y;
+            y += row;
+            top
+        })
+        .collect()
 }
+
+fn visible_results(offsets: &[f32], row: f32, scroll: f32, height: f32) -> std::ops::Range<usize> {
+    let total = offsets.last().copied().unwrap_or_default() + row;
+    let top = scroll.clamp(0., (total - height).max(0.));
+    let start = offsets
+        .partition_point(|y| *y + row <= top)
+        .saturating_sub(1);
+    let end = (offsets.partition_point(|y| *y < top + height) + 1).min(offsets.len());
+    start..end
+}
+
 fn favorite_columns(body_width: f32) -> usize {
     ((body_width + TILE_GAP) / 70.).floor().max(1.) as usize
 }
@@ -167,6 +183,9 @@ pub(super) struct Search {
     navigated: bool,
     scroll: UniformListScrollHandle,
     result_scroll: ScrollHandle,
+    filters: super::filters::FilterRail,
+    reveal: super::filters::Reveal,
+    pub(super) wheel: crate::ui::scrollbar::Wheel,
     busy: bool,
     message: Option<&'static str>,
 }
@@ -243,16 +262,18 @@ impl Search {
         let owner = cx.weak_entity();
         let input = cx.new(|cx| {
             TextInput::new("search-query", "Search apps, files and folders", cx)
+                .search_field()
                 .in_notch(owner)
                 .select_words_on_click()
         });
         cx.subscribe(&input, |n, _, _: &TextChanged, cx| {
+            let typing = n.search.view == View::Results;
             n.search.view = if n.search.input.read(cx).value().trim().is_empty() {
                 View::Both
             } else {
                 View::Results
             };
-            n.run_search(cx);
+            n.request_search(typing && n.search.view == View::Results, cx);
         })
         .detach();
         Self {
@@ -274,6 +295,9 @@ impl Search {
             navigated: false,
             scroll: UniformListScrollHandle::new(),
             result_scroll: ScrollHandle::new(),
+            filters: Default::default(),
+            reveal: Default::default(),
+            wheel: Default::default(),
             busy: false,
             message: None,
         }
@@ -366,6 +390,10 @@ impl Notch {
                             s.menu = None;
                         }
                         s.recent_count = result.recent_count;
+                        if s.awaiting {
+                            s.wheel.cancel();
+                            s.result_scroll.set_offset(point(px(0.), px(0.)));
+                        }
                         s.hits = result.hits;
                         s.awaiting = false;
                         s.dispatch_pending(cx);
@@ -423,14 +451,21 @@ impl Notch {
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
+        self.request_search(false, cx);
+    }
+
+    fn request_search(&mut self, keep_results: bool, cx: &mut Context<Self>) {
         let s = &mut self.search;
         let Some((send, _)) = &s.live else { return };
         s.menu = None;
         s.generation += 1;
         s.pending = None;
-        s.hits.clear();
+        s.wheel.cancel();
+        if !keep_results {
+            s.hits.clear();
+            s.result_scroll.set_offset(point(px(0.), px(0.)));
+        }
         s.recent_count = 0;
-        s.result_scroll.set_offset(point(px(0.), px(0.)));
         s.scroll
             .0
             .borrow()
@@ -463,6 +498,7 @@ impl Notch {
         };
         s.awaiting = send.try_send(request).is_ok();
         if !s.awaiting {
+            s.hits.clear();
             s.rescan = None;
         }
         cx.notify();
@@ -735,7 +771,13 @@ impl Notch {
             )
     }
 
-    fn search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn search_key(
+        &mut self,
+        headings: bool,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let width = self.appearance.read(cx).layout.open_width as f32;
         let s = &mut self.search;
         if event.keystroke.key == "enter" && s.menu.is_none() {
@@ -748,14 +790,17 @@ impl Notch {
             } else {
                 Action::Open
             };
-            if let Some(hit) = s.hits.get(s.selected).cloned() {
-                self.search_action(&hit, action, window, cx);
-            } else if s.awaiting && s.view == View::Results {
+            if s.awaiting && s.view == View::Results {
                 s.pending = Some((action, window.window_handle(), std::time::Instant::now()));
+            } else if let Some(hit) = s.hits.get(s.selected).cloned() {
+                self.search_action(&hit, action, window, cx);
             }
             return;
         }
         s.pending = None;
+        if s.awaiting {
+            return;
+        }
         let columns = s
             .view
             .columns(width - 2. * PAGE_ARROW_WIDTH, self.flyout.is_some());
@@ -781,11 +826,24 @@ impl Notch {
             _ => return,
         }
         .unwrap_or(pos);
+        s.wheel.cancel();
         s.navigated = true;
         s.selected = cells[next].unwrap();
         if s.view == View::Results {
-            s.result_scroll
-                .scroll_to_item(result_child(&s.hits, s.selected));
+            let row = if self.flyout.is_some() {
+                FLYOUT_ROW
+            } else {
+                43.
+            };
+            let y = result_offsets(&s.hits, row, headings)[s.selected];
+            let height = f32::from(s.result_scroll.bounds().size.height);
+            let top = -f32::from(s.result_scroll.offset().y);
+            let next = if s.selected == 0 {
+                0.
+            } else {
+                top.min(y).max(y + row - height)
+            };
+            s.result_scroll.set_offset(point(px(0.), px(-next)));
         } else {
             s.scroll
                 .scroll_to_item(next / columns, ScrollStrategy::Nearest);
@@ -808,6 +866,9 @@ impl Notch {
         let flyout = self.flyout.is_some();
         let grid = s.view != View::Results;
         let tiles = grid && !flyout;
+        // Short embedded panels need the space for a complete first result.
+        // Every row already identifies its kind.
+        let headings = flyout || height >= 168.;
         let row_height = if flyout { FLYOUT_ROW } else { 43. };
         let body = width - 2. * PAGE_ARROW_WIDTH;
         let columns = s.view.columns(body, flyout);
@@ -816,58 +877,63 @@ impl Notch {
         let tile_width = (body - GUTTER + TILE_GAP - divider_gap) / columns as f32 - TILE_GAP;
         let tab = |label: &'static str, icon: &'static str, view: View| {
             let active = s.view == view || s.view == View::Both;
-            let tint = rgb(if active { theme.accent() } else { muted });
+            let tint = rgb(if active { theme.ink() } else { muted });
             div()
                 .id(label)
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .px(px(5.))
-                .py(px(4.))
-                .rounded_md()
+                .px(px(9.))
+                .h(px(28.))
+                .rounded(px(9.))
                 .cursor_pointer()
                 .text_color(tint)
                 .when(active, |d| d.bg(rgba((theme.accent() << 8) | 0x24)))
                 .hover(|d| d.bg(rgba(theme.overlay(0x20))))
-                .child(svg().path(icon).size(px(13.)).text_color(tint))
+                .child(svg().path(icon).size(px(14.)).text_color(if active {
+                    rgb(theme.accent())
+                } else {
+                    tint
+                }))
                 .when(body >= 380. && !(flyout && split), |d| d.child(label))
+                .when(flyout && split, |d| {
+                    d.tooltip(crate::ui::settings::tip(label))
+                })
                 .on_press(cx.listener(move |n, _, _, cx| {
                     let empty = n.search.input.read(cx).value().trim().is_empty();
+                    n.search.reveal.start();
                     n.search.view = n.search.view.toggle(view, empty);
                     n.run_search(cx);
                 }))
         };
+        let widths = [38., 51., 46., 62.];
+        let index = FILTERS.iter().position(|(_, k)| *k == s.kind).unwrap();
+        let filters = s.filters.render(theme, widths, index, window, cx).children(
+            FILTERS
+                .into_iter()
+                .zip(widths)
+                .map(|((label, kind), width)| {
+                    super::filters::segment(theme, label, width, s.kind == kind).on_press(
+                        cx.listener(move |n, _, _, cx| {
+                            if n.search.kind == kind {
+                                return;
+                            }
+                            n.search.reveal.start();
+                            n.search.kind = kind;
+                            n.run_search(cx);
+                        }),
+                    )
+                }),
+        );
         let tabs = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(4.))
             .text_size(px(11.))
-            .children(FILTERS.map(|(label, kind)| {
-                div()
-                    .id(label)
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .text_color(rgb(muted))
-                    .when(s.kind == kind, |d| {
-                        d.bg(rgb(theme.selected)).text_color(rgb(theme.ink()))
-                    })
-                    .hover(|d| d.bg(rgba(theme.overlay(0x24))))
-                    .child(label)
-                    .on_press(cx.listener(move |n, _, _, cx| {
-                        if n.search.kind == kind {
-                            return;
-                        }
-                        n.search.kind = kind;
-                        n.run_search(cx);
-                    }))
-            }))
+            .child(filters)
             .child(div().flex_1())
             .child(tab("Recent", "clock.svg", View::Recent))
-            .when(!flyout || !split, |d| {
-                d.child(div().text_color(rgb(muted)).child("|"))
-            })
             .child(tab("Favorites", "search-star.svg", View::Favorites));
         let empty = if s.busy {
             "Indexing…"
@@ -878,22 +944,33 @@ impl Notch {
         };
         let notch = cx.entity();
         let cells = s.view.cells(columns, s.recent_count, s.hits.len());
-        let rows = if (!grid || flyout) && cells.is_empty() {
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(rgb(muted))
-                .text_size(px(13.))
-                .child(if flyout && s.awaiting {
+        let rows = if cells.is_empty() {
+            super::filters::empty(
+                theme,
+                match s.view {
+                    View::Favorites => "search-star.svg",
+                    View::Recent => "clock.svg",
+                    _ => "search.svg",
+                },
+                if s.awaiting {
                     ""
                 } else if grid && !s.busy && s.kind == Kind::All {
-                    "No saved items yet"
+                    match s.view {
+                        View::Favorites => "No favorites yet",
+                        View::Recent => "No recent apps",
+                        _ => "Search for an app, file or folder",
+                    }
                 } else {
                     empty
-                })
+                },
+            )
         } else {
+            let handle = if grid {
+                s.scroll.0.borrow().base_handle.clone()
+            } else {
+                s.result_scroll.clone()
+            };
+            s.wheel.advance(&handle, window, cx);
             let row_count = cells.len().div_ceil(columns);
             let rows_owner = notch.clone();
             let render_rows = move |view: &Notch,
@@ -901,134 +978,186 @@ impl Notch {
                                     window: &mut Window,
                                     cx: &App| {
                 let s = &view.search;
-                let item = |(i, hit): (usize, &Hit)| {
-                    let icon = s.icons.get(&hit.path).cloned().flatten();
-                    let (symbol, kind, color) = match hit.kind {
-                        Kind::App if hit.is_system_setting() => (
-                            "settings.svg",
-                            hit.system_setting_label().unwrap_or("Settings"),
-                            theme.accent(),
-                        ),
-                        Kind::Folder => ("search-folder.svg", "Folder", 0xf2c15a),
-                        Kind::File => file_visual(&hit.name),
-                        _ => ("display-fill.svg", "App", 0x70e7d1),
-                    };
-                    let target = hit.clone();
-                    let context = target.clone();
-                    div()
-                        .id(("result", i))
-                        .flex()
-                        .when(tiles, |tile| {
-                            tile.w(px(tile_width))
-                                .h(px(61.))
-                                .flex_none()
-                                .flex_col()
-                                .justify_center()
-                                .gap(px(4.))
-                                .px(px(4.))
-                                .bg(rgba(theme.overlay(0x0c)))
-                        })
-                        .when(!tiles, |row| {
-                            row.h(px(row_height))
-                                .px(px(8.))
-                                .gap(px(10.))
-                                .when(split, |r| r.w(px(tile_width)).flex_none())
-                                .when(!split, |r| r.w_full())
-                        })
-                        .items_center()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(
-                            s.selected == i && (!tiles || s.navigated || s.menu.is_some()),
-                            |d| d.bg(rgb(theme.selected)),
-                        )
-                        .hover(|d| d.bg(rgba(theme.overlay(0x20))))
-                        .child(
-                            div()
-                                .size(px(if tiles { 28. } else { 23. }))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(icon.is_none(), |d| {
-                                    d.child(
-                                        svg()
-                                            .path(symbol)
-                                            .size(px(if tiles { 25. } else { 20. }))
-                                            .text_color(rgb(color)),
-                                    )
-                                })
-                                .when_some(icon, |d, image| {
-                                    d.child(img(view.list_images.visible(image)).size_full())
-                                }),
-                        )
-                        .when(tiles, |tile| {
-                            tile.child(
-                                div()
-                                    .w_full()
-                                    .text_center()
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .line_height(px(14.))
-                                    .child(hit.name.clone()),
+                let item =
+                    |(i, hit): (usize, &Hit)| {
+                        let icon = s.icons.get(&hit.path).cloned().flatten();
+                        let (symbol, kind, color) = match hit.kind {
+                            Kind::App if hit.is_system_setting() => (
+                                "settings.svg",
+                                hit.system_setting_label().unwrap_or("Settings"),
+                                theme.accent(),
+                            ),
+                            Kind::Folder => ("search-folder.svg", "Folder", 0xf2c15a),
+                            Kind::File => file_visual(&hit.name),
+                            _ => ("display-fill.svg", "App", 0x70e7d1),
+                        };
+                        let generation = s.generation;
+                        let target = hit.clone();
+                        let context = target.clone();
+                        div()
+                            .id(("result", i))
+                            .relative()
+                            .flex()
+                            .when(tiles, |tile| {
+                                tile.w(px(tile_width))
+                                    .h(px(61.))
+                                    .flex_none()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(4.))
+                                    .px(px(4.))
+                                    .bg(rgb(theme.card))
+                                    .border_1()
+                                    .border_color(rgba(theme.overlay(0x12)))
+                            })
+                            .when(!tiles, |row| {
+                                row.h(px(row_height))
+                                    .flex_none()
+                                    .px(px(8.))
+                                    .gap(px(10.))
+                                    .when(split, |r| r.w(px(tile_width)).flex_none())
+                                    .when(!split, |r| r.w_full())
+                            })
+                            .items_center()
+                            .rounded(px(11.))
+                            .cursor_pointer()
+                            .when(
+                                s.selected == i && (!tiles || s.navigated || s.menu.is_some()),
+                                |d| {
+                                    d.bg(rgb(theme.selected))
+                                        .when(tiles, |d| d.border_color(rgb(theme.accent())))
+                                        .when(!tiles, |d| {
+                                            d.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(1.))
+                                                    .top(px((row_height - 17.) / 2.))
+                                                    .h(px(17.))
+                                                    .w(px(3.))
+                                                    .rounded_full()
+                                                    .bg(rgb(theme.accent())),
+                                            )
+                                        })
+                                },
                             )
-                        })
-                        .when(!tiles, |row| {
-                            row.child(
+                            .when(
+                                s.selected != i || (tiles && !s.navigated && s.menu.is_none()),
+                                |d| d.hover(|d| d.bg(rgb(theme.hover))),
+                            )
+                            .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .child(
-                                        div().truncate().text_size(px(13.)).child(hit.name.clone()),
-                                    )
-                                    .when(hit.kind != Kind::App, |d| {
+                                    .size(px(if tiles { 28. } else { 31. }))
+                                    .rounded(px(9.))
+                                    .when(icon.is_none(), |d| d.bg(rgba(color << 8 | 0x20)))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(icon.is_none(), |d| {
+                                        d.child(svg().path(symbol).size(px(18.)).text_color(rgb(
+                                            if theme.light() { theme.ink() } else { color },
+                                        )))
+                                    })
+                                    .when_some(icon, |d, image| {
                                         d.child(
-                                            div()
-                                                .text_size(px(10.))
-                                                .text_color(rgb(muted))
-                                                .truncate()
-                                                .child(parent_label(&hit.path)),
+                                            img(view.list_images.visible(image))
+                                                .size(px(if tiles { 28. } else { 24. })),
                                         )
                                     }),
                             )
-                            .child(div().text_size(px(10.)).text_color(rgb(muted)).child(kind))
-                            .when(
-                                view.appearance
-                                    .read(cx)
-                                    .search_favorites
-                                    .contains(&hit.path),
-                                |row| {
-                                    row.child(
-                                        svg()
-                                            .path("menu-pin.svg")
-                                            .size(px(13.))
-                                            .text_color(rgb(theme.accent())),
-                                    )
-                                },
+                            .when(tiles, |tile| {
+                                tile.child(
+                                    div()
+                                        .w_full()
+                                        .text_center()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .line_height(px(14.))
+                                        .child(hit.name.clone()),
+                                )
+                            })
+                            .when(!tiles, |row| {
+                                row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(hit.name.clone()),
+                                        )
+                                        .when(hit.kind != Kind::App, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .text_color(rgb(muted))
+                                                    .truncate()
+                                                    .child(parent_label(&hit.path)),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(muted))
+                                        .px(px(7.))
+                                        .py(px(2.))
+                                        .rounded(px(6.))
+                                        .bg(rgba(theme.overlay(0x10)))
+                                        .child(kind),
+                                )
+                                .when(
+                                    view.appearance
+                                        .read(cx)
+                                        .search_favorites
+                                        .contains(&hit.path),
+                                    |row| {
+                                        row.child(
+                                            svg()
+                                                .path("menu-pin.svg")
+                                                .size(px(13.))
+                                                .text_color(rgb(theme.accent())),
+                                        )
+                                    },
+                                )
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                window.listener_for(
+                                    &notch,
+                                    move |n, event: &MouseDownEvent, window, cx| {
+                                        if n.search.awaiting
+                                            || n.search.generation != generation
+                                            || n.search.hits.get(i) != Some(&context)
+                                        {
+                                            return;
+                                        }
+                                        let x = f32::from(event.position.x)
+                                            - (f32::from(window.viewport_size().width) - body)
+                                                * 0.5;
+                                        let left = if x + 211. <= body { x } else { x - 211. };
+                                        n.search.menu = Some((
+                                            context.clone(),
+                                            left.clamp(0., (body - 211.).max(0.)),
+                                        ));
+                                        n.search.selected = i;
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    },
+                                ),
                             )
-                        })
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            window.listener_for(
-                                &notch,
-                                move |n, event: &MouseDownEvent, window, cx| {
-                                    let x = f32::from(event.position.x)
-                                        - (f32::from(window.viewport_size().width) - body) * 0.5;
-                                    let left = if x + 211. <= body { x } else { x - 211. };
-                                    n.search.menu = Some((
-                                        context.clone(),
-                                        left.clamp(0., (body - 211.).max(0.)),
-                                    ));
-                                    n.search.selected = i;
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                },
-                            ),
-                        )
-                        .on_press(window.listener_for(&notch, move |n, _, window, cx| {
-                            n.search_action(&target, Action::Open, window, cx)
-                        }))
-                };
+                            .on_press(window.listener_for(&notch, move |n, _, window, cx| {
+                                if n.search.awaiting
+                                    || n.search.generation != generation
+                                    || n.search.hits.get(i) != Some(&target)
+                                {
+                                    return;
+                                }
+                                n.search_action(&target, Action::Open, window, cx)
+                            }))
+                    };
 
                 range
                     .map(|row| {
@@ -1077,14 +1206,25 @@ impl Notch {
                     })
                     .collect()
             };
-            if !grid {
-                // Search is capped at 60 hits. A regular scroll container lets
-                // headings be shorter than result rows, without padding every item.
-                let rendered: Vec<AnyElement> = render_rows(self, 0..s.hits.len(), window, cx);
-                let mut children = Vec::with_capacity(rendered.len() + 3);
-                for (i, row) in rendered.into_iter().enumerate() {
+            let content = if !grid {
+                // Keep full scroll geometry while building icons and handlers only near the viewport.
+                let offsets = result_offsets(&s.hits, row_height, headings);
+                let viewport = f32::from(handle.bounds().size.height);
+                let range = visible_results(
+                    &offsets,
+                    row_height,
+                    -f32::from(handle.offset().y),
+                    if viewport > 0. { viewport } else { height },
+                );
+                let rendered: Vec<AnyElement> = render_rows(self, range.clone(), window, cx);
+                let mut children = Vec::with_capacity(rendered.len() + 5);
+                let spacer = |height| div().flex_none().h(px(height)).into_any_element();
+                if range.start > 0 {
+                    children.push(spacer(offsets[range.start - 1] + row_height));
+                }
+                for (i, row) in range.clone().zip(rendered) {
                     let title = section(&s.hits[i]);
-                    if i == 0 || title != section(&s.hits[i - 1]) {
+                    if headings && (i == 0 || title != section(&s.hits[i - 1])) {
                         children.push(
                             div()
                                 .h(px(SECTION_HEIGHT))
@@ -1093,12 +1233,16 @@ impl Notch {
                                 .items_center()
                                 .px(px(8.))
                                 .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(muted))
                                 .child(title)
                                 .into_any_element(),
                         );
                     }
                     children.push(row);
+                }
+                if range.end < s.hits.len() {
+                    children.push(spacer(offsets[s.hits.len() - 1] - offsets[range.end - 1]));
                 }
                 let content = div()
                     .id("grouped-search-results")
@@ -1114,7 +1258,8 @@ impl Notch {
                     render_rows(rows_owner.read(cx), range, window, cx)
                 });
                 with_scrollbar(theme, "search-bar", rows, &s.scroll)
-            }
+            };
+            s.wheel.wrap(content, handle)
         };
         div()
             .w(px(body))
@@ -1122,8 +1267,8 @@ impl Notch {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .py(px(8.))
+            .gap(px(7.))
+            .py(px(5.))
             .relative()
             .capture_key_down(cx.listener(move |n, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
@@ -1136,6 +1281,7 @@ impl Notch {
                 {
                     window.prevent_default();
                     cx.stop_propagation();
+                    n.search.reveal.start();
                     n.search.kind = next_filter(n.search.kind, key.modifiers.shift);
                     n.run_search(cx);
                     return;
@@ -1144,7 +1290,7 @@ impl Notch {
                     && matches!(event.keystroke.key.as_str(), "left" | "right")
                     && n.search.menu.is_none()
                 {
-                    n.search_key(event, window, cx);
+                    n.search_key(headings, event, window, cx);
                     return;
                 }
                 if n.search.menu.is_some() && event.keystroke.key == "escape" {
@@ -1153,7 +1299,9 @@ impl Notch {
                     cx.notify();
                 }
             }))
-            .on_key_down(cx.listener(Self::search_key))
+            .on_key_down(
+                cx.listener(move |n, event, window, cx| n.search_key(headings, event, window, cx)),
+            )
             .child(
                 div()
                     .flex()
@@ -1163,10 +1311,20 @@ impl Notch {
                     .child(
                         div()
                             .id("search-locations")
-                            .px(px(9.))
-                            .py(px(6.))
-                            .rounded_md()
-                            .bg(rgba(theme.overlay(0x16)))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(11.))
+                            .h(px(32.))
+                            .rounded(px(10.))
+                            .bg(rgb(theme.card))
+                            .child(
+                                svg()
+                                    .path("search-folder.svg")
+                                    .size(px(15.))
+                                    .text_color(rgb(theme.muted())),
+                            )
                             .hover(|d| d.bg(rgba(theme.overlay(0x2a))))
                             .cursor_pointer()
                             .text_size(px(12.))
@@ -1203,7 +1361,7 @@ impl Notch {
             .when_some(s.message, |d, msg| {
                 d.child(div().text_color(rgb(muted)).text_size(px(10.)).child(msg))
             })
-            .child(rows)
+            .child(s.reveal.apply(rows, window, cx))
             .when(flyout, |d| {
                 d.child(
                     div()
@@ -1216,11 +1374,29 @@ impl Notch {
                         .border_color(rgb(theme.border))
                         .text_size(px(11.))
                         .text_color(rgb(muted))
-                        .child("Enter  Open")
-                        .child("Ctrl+Enter  Show in folder")
-                        .child("Tab  Filter")
-                        .child(div().flex_1())
-                        .child("Esc  Close"),
+                        .children(
+                            [
+                                ("Enter", "Open"),
+                                ("Ctrl + Enter", "Show in folder"),
+                                ("Tab", "Filter"),
+                                ("Esc", "Close"),
+                            ]
+                            .map(|(key, action)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .rounded(px(5.))
+                                            .px(px(6.))
+                                            .bg(rgb(theme.control))
+                                            .text_color(rgb(theme.ink()))
+                                            .child(key),
+                                    )
+                                    .child(action)
+                            }),
+                        ),
                 )
             })
             .when_some(s.menu.as_ref(), |d, (hit, left)| {
@@ -1283,7 +1459,7 @@ mod tests {
 
     #[test]
     fn result_scrolling_counts_headings_but_selection_counts_hits() {
-        use super::{Hit, result_child, section};
+        use super::{Hit, result_offsets, section, visible_results};
         let hit = |name: &str, kind, path: &str| Hit {
             name: name.into(),
             kind,
@@ -1305,15 +1481,14 @@ mod tests {
             hit("Folder", Kind::Folder, "C:/folder"),
             hit("File", Kind::File, "C:/file.txt"),
         ];
-        assert_eq!(
-            (0..hits.len())
-                .map(|i| result_child(&hits, i))
-                .collect::<Vec<_>>(),
-            [1, 2, 4, 5, 7, 8]
-        );
+        let offsets = result_offsets(&hits, 43., true);
+        assert_eq!(result_offsets(&hits[..3], 43., false), [0., 43., 86.]);
+        assert_eq!(offsets, [28., 71., 142., 185., 256., 299.]);
+        assert_eq!(visible_results(&offsets, 43., 0., 80.), 0..3);
+        assert_eq!(visible_results(&offsets, 43., 900., 80.), 3..6);
         assert_eq!(section(&hits[2]), "Settings");
         assert_eq!(section(&hits[4]), section(&hits[5]));
-        assert_eq!(result_child(&hits[2..4], 0), 1);
+        assert_eq!(result_offsets(&hits[2..4], 46., true), [28., 74.]);
     }
 
     #[test]

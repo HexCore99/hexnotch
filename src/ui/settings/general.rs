@@ -21,6 +21,21 @@ pub(super) struct GeneralPage {
     diagnostics_error: Option<&'static str>,
 }
 
+fn option(icon: &'static str, label: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(11.))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(16.))
+                .flex_none()
+                .text_color(rgb(super::ACCENT)),
+        )
+        .child(label)
+}
+
 impl GeneralPage {
     pub(super) fn new(settings: Entity<AppearanceSettings>, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
@@ -121,18 +136,22 @@ impl GeneralPage {
                     }
                 }),
             );
-        setting_group("Startup", [setting_row("Open on startup", toggle)]).when_some(
-            self.startup_error.or(status),
-            |group, message| {
-                group.child(
-                    div()
-                        .px(px(6.0))
-                        .text_size(px(11.0))
-                        .text_color(rgb(MUTED_TEXT))
-                        .child(message),
-                )
-            },
+        setting_group(
+            "Startup",
+            [setting_row(
+                option("awake.svg", "Open HexNotch when I sign in"),
+                toggle,
+            )],
         )
+        .when_some(self.startup_error.or(status), |group, message| {
+            group.child(
+                div()
+                    .px(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED_TEXT))
+                    .child(message),
+            )
+        })
     }
 
     fn update_settings(
@@ -178,11 +197,11 @@ impl GeneralPage {
     fn diagnostics_group(&self, cx: &Context<Self>) -> Div {
         let enabled = self.settings.read(cx).error_reporting;
         setting_group("Privacy & diagnostics", [
-            setting_row("Send error reports (optional)",
+            setting_row(option("menu-shield.svg","Send error reports (optional)"),
                 setting_switch("error-reporting", enabled)
                     .tooltip(super::tip("Share error categories with the developer. Off by default."))
                     .on_press(cx.listener(|page, _, _, cx| page.toggle_reporting(cx)))),
-            setting_row("Local error log", super::action("Open logs", true)
+            setting_row(option("search-document.svg","Local error log"), super::action("Open logs", true)
                 .on_press(cx.listener(|page, _, _, cx| {
                     if crate::telemetry::open_logs().is_err() {
                         page.diagnostics_error = Some("Couldn’t open the local logs folder.");
@@ -293,14 +312,18 @@ impl Render for GeneralPage {
             .child(setting_group(
                 "Notch",
                 [
-                    setting_row("Minimize when idle", auto_switch),
-                    setting_row("Idle delay", delay),
-                    setting_row(always_label, always_switch),
+                    setting_row(option("moon.svg", "Minimize when idle"), auto_switch),
+                    setting_row(option("clock.svg", "Idle delay"), delay)
+                        .when(!auto, |d| d.opacity(0.56)),
+                    setting_row(option("list-bullets.svg", always_label), always_switch),
                 ],
             ))
             .child(setting_group(
                 "Playback",
-                [setting_row("Sync visualizer", sync_switch)],
+                [setting_row(
+                    option("music.svg", "Sync visualizer with audio"),
+                    sync_switch,
+                )],
             ))
             .child(self.diagnostics_group(cx))
             .when(self.save_failed, |page| page.child(save_error()))

@@ -177,7 +177,7 @@ impl ChangeLog {
             .flex_col()
             .min_w_0()
             .rounded_xl()
-            .bg(rgb(0x28282a))
+            .bg(rgb(super::SURFACE))
             .overflow_hidden()
             .child(
                 div()

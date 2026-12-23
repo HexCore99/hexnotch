@@ -18,7 +18,7 @@ const ROW: f32 = 46.;
 const GAP: f32 = 10.;
 const PAD: f32 = 12.;
 const VALUE_WIDTH: f32 = 48.;
-const ACCENT: u32 = 0xb49be2;
+use super::ACCENT;
 
 pub(super) fn grip() -> Div {
     div()
@@ -213,6 +213,7 @@ impl Pages {
         i: usize,
         visible: bool,
         lifted: bool,
+        narrow: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let settings = self.settings.read(cx);
@@ -242,37 +243,41 @@ impl Pages {
                 }),
             )
             .child(grip())
-            .child(
-                div()
-                    .w(px(19.))
-                    .flex_none()
-                    .text_center()
-                    .whitespace_nowrap()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED_TEXT))
-                    .child(if visible {
-                        (i + 1).to_string()
-                    } else {
-                        "–".into()
-                    }),
-            )
-            .child(
-                div()
-                    .w(px(33.))
-                    .h(px(25.))
-                    .flex_none()
-                    .rounded_md()
-                    .bg(rgb(0x1c1c20))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        svg()
-                            .path(page_icon(page))
-                            .size(px(16.))
-                            .text_color(rgb(if visible { 0xb9aaff } else { MUTED_TEXT })),
-                    ),
-            )
+            .when(!narrow, |d| {
+                d.child(
+                    div()
+                        .w(px(19.))
+                        .flex_none()
+                        .text_center()
+                        .whitespace_nowrap()
+                        .text_size(px(11.))
+                        .text_color(rgb(MUTED_TEXT))
+                        .child(if visible {
+                            (i + 1).to_string()
+                        } else {
+                            "–".into()
+                        }),
+                )
+            })
+            .when(!narrow, |d| {
+                d.child(
+                    div()
+                        .w(px(33.))
+                        .h(px(25.))
+                        .flex_none()
+                        .rounded_md()
+                        .bg(rgb(0x1c1c20))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path(page_icon(page))
+                                .size(px(16.))
+                                .text_color(rgb(if visible { ACCENT } else { MUTED_TEXT })),
+                        ),
+                )
+            })
             .child(div().truncate().text_size(px(13.)).child(page.label()));
         div()
             .id(page.label())
@@ -283,9 +288,9 @@ impl Pages {
             .items_center()
             .px(px(PAD))
             .gap(px(GAP))
-            .when(i > 0, |d| d.border_t_1().border_color(rgb(0x303032)))
-            .bg(rgb(if lifted { 0x494452 } else { 0x28282a }))
-            .hover(|d| d.bg(rgb(0x36363a)))
+            .when(i > 0, |d| d.border_t_1().border_color(rgb(super::DIVIDER)))
+            .bg(rgb(if lifted { 0x394962 } else { super::SURFACE }))
+            .hover(|d| d.bg(rgb(0x2d3340)))
             .when(lifted, |d| d.shadow_lg())
             .child(handle)
             .child(Self::slider_track(slider_index, value, true, ACCENT, cx))
@@ -354,10 +359,17 @@ impl Pages {
             let top = *pos;
             rows.push((
                 lifted,
-                self.row(page, i, visible, lifted, cx)
-                    .top(px(top))
-                    .when(i == 0, |row| row.rounded_t_xl())
-                    .when(i + 1 == count, |row| row.rounded_b_xl()),
+                self.row(
+                    page,
+                    i,
+                    visible,
+                    lifted,
+                    window.viewport_size().width < px(800.),
+                    cx,
+                )
+                .top(px(top))
+                .when(i == 0, |row| row.rounded_t_xl())
+                .when(i + 1 == count, |row| row.rounded_b_xl()),
             ));
             y += ROW;
         }
@@ -406,7 +418,11 @@ impl Render for Pages {
             .page_order
             .into_iter()
             .partition(|p| settings.page_visible(*p));
-        let blend = 1. - (-self.last_frame.elapsed().as_secs_f32() * 20.).exp();
+        let blend = if cx.reduce_motion() {
+            1.
+        } else {
+            1. - (-self.last_frame.elapsed().as_secs_f32() * 20.).exp()
+        };
         self.last_frame = Instant::now();
         super::page_stack()
             .child(setting_group("Navigation", [setting_row(
@@ -467,6 +483,7 @@ mod tests {
             Controls,
             Tasks,
             Timer,
+            Notes,
         ];
         s.toggle_page_visibility(Pomodoro);
         insert(&mut s, FileShelf, 0);

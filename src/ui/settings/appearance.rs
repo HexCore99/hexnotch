@@ -106,11 +106,11 @@ impl AppearancePage {
                                         .overflow_hidden()
                                         .border_2()
                                         .border_color(if active {
-                                            rgb(0x61e4ec)
+                                            rgb(ACCENT)
                                         } else {
                                             rgba(0xffffff24)
                                         })
-                                        .hover(|d| d.border_color(rgb(0x61e4ec)))
+                                        .hover(|d| d.border_color(rgb(ACCENT)))
                                         .bg(rgb(if theme == Background::Glass {
                                             0x364044
                                         } else {
@@ -139,7 +139,7 @@ impl AppearancePage {
                                     div()
                                         .text_center()
                                         .text_size(px(10.))
-                                        .text_color(rgb(if active { 0x61e4ec } else { 0xc4c4cc }))
+                                        .text_color(rgb(if active { ACCENT } else { 0xc4c4cc }))
                                         .child(name),
                                 )
                                 .on_press(cx.listener(move |p, _, _, cx| {
@@ -278,7 +278,7 @@ fn preview(l: Layout, gap: u32, theme: Background, open: bool, ambient: AmbientS
         )
 }
 
-const ACCENT: u32 = 0x62dce6;
+use super::ACCENT;
 const MUTED: u32 = 0xb9b9c1;
 const LINE: u32 = 0x36363b;
 const CLOSED: [usize; 3] = [0, 1, 4];
@@ -322,7 +322,7 @@ impl AppearancePage {
             .w(px(94.))
             .h(px(32.))
             .rounded_md()
-            .bg(rgb(0x46465e))
+            .bg(rgb(0x41496a))
             .flex()
             .justify_center()
             .items_start()
@@ -524,7 +524,7 @@ impl AppearancePage {
                 div()
                     .flex()
                     .rounded_lg()
-                    .bg(rgb(0x2a2a2f))
+                    .bg(rgb(super::SURFACE))
                     .p(px(4.))
                     .gap(px(3.))
                     .children(
@@ -541,8 +541,8 @@ impl AppearancePage {
                                 .justify_center()
                                 .gap(px(9.))
                                 .text_color(rgb(if active { 0xffffff } else { MUTED }))
-                                .when(active, |d| d.bg(rgb(0x494950)))
-                                .when(!active, |d| d.hover(|d| d.bg(rgb(0x37373d))))
+                                .when(active, |d| d.bg(rgb(0x324b69)))
+                                .when(!active, |d| d.hover(|d| d.bg(rgb(super::CONTROL_HOVER))))
                                 .child(
                                     div()
                                         .w(px(18.))
@@ -588,7 +588,7 @@ impl AppearancePage {
                             .rounded_md()
                             .border_1()
                             .border_color(rgb(0x45454c))
-                            .bg(rgb(0x28282d))
+                            .bg(rgb(super::SURFACE))
                             .child(format!("{value} px")),
                     ),
             )
@@ -608,7 +608,7 @@ impl AppearancePage {
             .gap(px(6.))
             .p(px(12.))
             .rounded_xl()
-            .bg(rgb(0x28282a))
+            .bg(rgb(super::SURFACE))
             .child(
                 div()
                     .flex()
@@ -659,8 +659,8 @@ impl Render for AppearancePage {
                     .overflow_hidden()
                     .bg(linear_gradient(
                         125.,
-                        linear_color_stop(rgb(0x46465e), 0.),
-                        linear_color_stop(rgb(0x304951), 1.),
+                        linear_color_stop(rgb(0x41496a), 0.),
+                        linear_color_stop(rgb(0x254753), 1.),
                     ))
                     .children([(false, "Closed"), (true, "Open")].map(|(open, label)| {
                         div()

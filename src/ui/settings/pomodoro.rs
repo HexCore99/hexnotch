@@ -126,7 +126,7 @@ impl PomodoroPage {
             .pl(px(12.0))
             .pr(px(8.0))
             .when(index > 0, |row| {
-                row.border_t_1().border_color(rgb(0x303032))
+                row.border_t_1().border_color(rgb(super::DIVIDER))
             })
             .drag_over::<SessionDrag>(move |style, session, _, _| {
                 if session.index == index {
@@ -232,7 +232,7 @@ impl Render for PomodoroPage {
                             .max_h(px(280.0))
                             .overflow_y_scroll()
                             .rounded_xl()
-                            .bg(rgb(0x28282a))
+                            .bg(rgb(super::SURFACE))
                             .when(names.is_empty(), |list| {
                                 list.child(
                                     div()

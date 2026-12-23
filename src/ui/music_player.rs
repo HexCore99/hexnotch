@@ -118,9 +118,11 @@ pub struct MusicPlayer {
     track: Option<NowPlaying>,
     recovery: TimelineRecovery,
     refresh_task: Option<Task<()>>,
-    artwork: Option<Arc<RenderImage>>,
     artwork_task: Option<Task<()>>,
 }
+
+pub(super) struct ArtworkChanged(pub Option<Arc<RenderImage>>);
+impl EventEmitter<ArtworkChanged> for MusicPlayer {}
 
 impl MusicPlayer {
     pub fn new((theme, width, height): (Palette, f32, f32)) -> Self {
@@ -314,32 +316,41 @@ impl MusicPlayer {
             }
             // Cancel the old load before a different track can replace the cover.
             self.artwork_task = None;
-            if let Some(artwork) = self.artwork.take() {
-                cx.drop_image(artwork, None);
-            }
             if let Some(track) = self.track.clone() {
                 let svg_renderer = cx.svg_renderer();
                 self.artwork_task = Some(cx.spawn(async move |this, cx| {
-                    let Some((content_type, bytes)) = track.read_artwork().await else {
-                        return;
+                    let artwork = if let Some((content_type, bytes)) = track.read_artwork().await {
+                        cx.background_executor()
+                            .spawn(async move {
+                                let format = artwork_format(&content_type, &bytes)?;
+                                let cover =
+                                    if matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
+                                        image::load_from_memory(&bytes).ok()?
+                                    } else {
+                                        let frame = Image::from_bytes(format, bytes)
+                                            .to_image_data(svg_renderer)
+                                            .ok()?;
+                                        let size = frame.size(0);
+                                        let mut pixels = image::RgbaImage::from_raw(
+                                            size.width.0 as u32,
+                                            size.height.0 as u32,
+                                            frame.as_bytes(0)?.to_vec(),
+                                        )?;
+                                        for pixel in pixels.pixels_mut() {
+                                            pixel.0.swap(0, 2);
+                                        }
+                                        image::DynamicImage::ImageRgba8(pixels)
+                                    };
+                                Some(panorama(cover))
+                            })
+                            .await
+                    } else {
+                        None
                     };
-                    let artwork = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let format = artwork_format(&content_type, &bytes)?;
-                            if matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
-                                return cover_thumbnail(&bytes);
-                            }
-                            Image::from_bytes(format, bytes)
-                                .to_image_data(svg_renderer)
-                                .ok()
-                        })
-                        .await;
-                    let _ = this.update(cx, |player, cx| {
-                        player.artwork = artwork;
-                        cx.notify();
-                    });
+                    let _ = this.update(cx, |_, cx| cx.emit(ArtworkChanged(artwork)));
                 }));
+            } else {
+                cx.emit(ArtworkChanged(None));
             }
         }
 
@@ -442,18 +453,20 @@ impl MusicPlayer {
             .flex_none()
             .w(px(width))
             .h(px(24.))
-            .child(match self.wave_started.filter(|_| seek) {
-                Some(start) => played_wave(
-                    if waiting { width } else { x - gap },
-                    self.theme.accent(),
-                    ((start.elapsed().as_secs_f64() * 12.) % 17.) as f32,
-                )
-                .into_any_element(),
-                None => bar(0., x - gap, self.theme.accent()).into_any_element(),
-            })
+            .child(
+                match self.wave_started.filter(|_| seek && !cx.reduce_motion()) {
+                    Some(start) => played_wave(
+                        if waiting { width } else { x - gap },
+                        self.theme.accent(),
+                        ((start.elapsed().as_secs_f64() * 12.) % 17.) as f32,
+                    )
+                    .into_any_element(),
+                    None => bar(0., x - gap, self.theme.accent()).into_any_element(),
+                },
+            )
             .child(bar(
                 x + gap,
-                if waiting && self.wave_started.is_some() {
+                if waiting && self.wave_started.is_some() && !cx.reduce_motion() {
                     0.
                 } else {
                     width - x - gap
@@ -522,19 +535,23 @@ impl MusicPlayer {
             "next" => 6.,
             _ => 0.,
         };
-        let size = if id == "play-pause" { 28. } else { 21. };
+        let primary = id == "play-pause" && enabled;
+        let size = if id == "play-pause" { 22. } else { 18. };
         div()
             .id(id)
             .w(px(42.0))
-            .h(px(29.0))
+            .h(px(42.0))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
+            .rounded_full()
+            .when(primary, |b| b.bg(rgb(self.theme.ink())))
             .child(
                 svg()
                     .path(icon)
-                    .text_color(rgb(if enabled {
+                    .text_color(rgb(if primary {
+                        self.theme.color()
+                    } else if enabled {
                         self.theme.ink()
                     } else {
                         self.theme.muted()
@@ -546,7 +563,13 @@ impl MusicPlayer {
             .when(enabled, |button| {
                 button
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(self.theme.hover)))
+                    .hover(|style| {
+                        style.bg(rgb(if primary {
+                            self.theme.muted()
+                        } else {
+                            self.theme.hover
+                        }))
+                    })
                     .on_press(cx.listener(move |player, _, _, cx| {
                         if !cx.reduce_motion() {
                             player.pressed = Some((id, Instant::now()));
@@ -581,11 +604,6 @@ impl Render for MusicPlayer {
                 self.pressed = None;
             }
         }
-        let accent = if self.theme.color() == 0 {
-            0x8980ff
-        } else {
-            self.theme.accent()
-        };
         let track = self.track.as_ref();
         let title = match track {
             Some(track) if !track.title.is_empty() => track.title.as_str(),
@@ -594,7 +612,7 @@ impl Render for MusicPlayer {
         };
         let artist = track.map_or("", |track| track.artist.as_str());
         let (elapsed, duration) = track.map_or((0., 0), |track| {
-            if track.playing {
+            if track.playing && !cx.reduce_motion() {
                 window.request_animation_frame();
             }
             (track.position(Instant::now()), track.timeline.duration)
@@ -638,88 +656,40 @@ impl Render for MusicPlayer {
             )
         };
 
-        let cover = div()
-            .relative()
-            .size(px(82.))
-            .flex_none()
-            .rounded_xl()
-            .bg(rgb(self.theme.card))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when_some(self.artwork.clone(), |tile, art| {
-                tile.child(
-                    img(art)
-                        .size_full()
-                        .rounded_xl()
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .when(self.artwork.is_none(), |tile| {
-                tile.child(
-                    svg()
-                        .path("music.svg")
-                        .size(px(34.))
-                        .text_color(rgb(accent)),
-                )
-            })
-            .when(self.artwork.is_some(), |tile| {
-                tile.child(
-                    div()
-                        .absolute()
-                        .bottom(px(-3.))
-                        .right(px(-3.))
-                        .size(px(26.))
-                        .rounded_lg()
-                        .border_2()
-                        .border_color(rgb(self.theme.color()))
-                        .bg(rgb(accent))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            svg()
-                                .path("music.svg")
-                                .size(px(14.))
-                                .text_color(rgb(self.theme.on_accent())),
-                        ),
-                )
-            });
+        let compact = self.height < 165.;
+        let subtitle = match (artist, track) {
+            ("", Some(t)) => t.source_name().to_owned(),
+            (_, Some(t)) => format!("{} {} {}", artist, '\u{b7}', t.source_name()),
+            _ => String::new(),
+        };
         let details = div()
-            .flex_1()
-            .min_w(px(0.))
+            .flex_none()
+            .w(px(self.width * 0.63))
             .flex()
             .flex_col()
             .child(
                 div()
                     .truncate()
-                    .text_size(px(18.))
+                    .text_size(px(if compact { 22. } else { 28. }))
+                    .line_height(px(if compact { 26. } else { 34. }))
                     .font_weight(FontWeight::BOLD)
                     .child(title.to_owned()),
             )
-            .when(!artist.is_empty(), |d| {
+            .when(!subtitle.is_empty(), |d| {
                 d.child(
                     div()
                         .truncate()
                         .text_size(px(13.))
-                        .text_color(rgb(accent))
-                        .child(artist.to_owned()),
-                )
-            })
-            .when_some(track, |d, t| {
-                d.child(
-                    div()
-                        .truncate()
-                        .text_size(px(11.))
+                        .line_height(px(18.))
                         .text_color(rgb(self.theme.muted()))
-                        .child(t.source_name().to_owned()),
+                        .child(subtitle),
                 )
             });
         let controls = div()
             .flex_none()
             .flex()
-            .flex_col()
-            .gap(px(9.))
+            .items_center()
+            .justify_between()
             .child(
                 div()
                     .flex()
@@ -767,24 +737,13 @@ impl Render for MusicPlayer {
                     )
                     .child(self.slider(Slider::Volume, level, self.volume.is_some(), cx)),
             );
-        let extra = (self.height - crate::notch_geometry::PANEL_HEIGHT).max(0.);
-        let track_gap = 8. + (extra * 0.5).min(60.);
         div()
             .w(px(self.width))
             .h(px(self.height))
             .flex()
             .flex_col()
             .justify_center()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .mb(px(track_gap))
-                    .child(cover)
-                    .child(details)
-                    .child(controls),
-            )
+            .child(details.mb(px(if compact { 2. } else { 12. })))
             .child(self.slider(
                 Slider::Seek,
                 progress,
@@ -808,26 +767,47 @@ impl Render for MusicPlayer {
                         format!("-{}", format_time(duration.saturating_sub(elapsed)))
                     }),
             )
+            .child(controls.mt(px(if compact { 2. } else { 10. })))
     }
 }
 
-// Keep a three-times DPI cover for the 82px tile instead of retaining the
-// original album image. Crop to match the tile's ObjectFit::Cover.
-fn cover_thumbnail(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let cover = image::load_from_memory(bytes).ok()?;
-    let side = cover.width().min(cover.height());
-    let square = cover.crop_imm(
-        (cover.width() - side) / 2,
-        (cover.height() - side) / 2,
-        side,
-        side,
-    );
-    let pixels = if side > 246 {
-        square.thumbnail(246, 246)
-    } else {
-        square
-    };
-    Some(super::notifications::render_image(pixels.into_rgba8()))
+// Build the detail mask once on the background executor. Alpha lets the
+// selected theme show through under the labels, navigation and sliders.
+fn panorama(cover: image::DynamicImage) -> Arc<RenderImage> {
+    use image::imageops::FilterType::{CatmullRom, Triangle};
+    let width = cover.width().clamp(2, 960);
+    let height = (width * 264 / 505).max(1);
+    // Crop before scaling so unusually tall or wide media cannot inflate the intermediate bitmap.
+    let crop_w = cover
+        .width()
+        .min((cover.height().saturating_mul(505) / 264).max(1));
+    let crop_h = cover
+        .height()
+        .min((cover.width().saturating_mul(264) / 505).max(1));
+    let mut sharp = cover
+        .crop_imm(
+            (cover.width() - crop_w) / 2,
+            (cover.height() - crop_h) / 2,
+            crop_w,
+            crop_h,
+        )
+        .resize_exact(width, height, Triangle)
+        .into_rgba8();
+    let small = image::imageops::resize(&sharp, 64, 34, Triangle);
+    let blurred = image::imageops::blur(&small, 2.);
+    let soft = image::imageops::resize(&blurred, width, height, CatmullRom);
+    for (x, y, pixel) in sharp.enumerate_pixels_mut() {
+        let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+        let ramp = |t: f32| super::animation::smoothstep(t.clamp(0., 1.));
+        let detail = ramp((u - 0.53) / 0.26) * ramp((v - 0.14) / 0.14) * ramp((0.46 - v) / 0.13);
+        let blurred = soft.get_pixel(x, y);
+        for channel in 0..4 {
+            let a = blurred[channel] as f32;
+            pixel[channel] = (a + (pixel[channel] as f32 - a) * detail).round() as u8;
+        }
+        pixel[3] = (pixel[3] as f32 * (0.21 + 0.69 * detail)) as u8;
+    }
+    super::notifications::render_image(sharp)
 }
 
 fn artwork_format(content_type: &str, bytes: &[u8]) -> Option<ImageFormat> {
@@ -911,13 +891,20 @@ mod tests {
     }
 
     #[test]
-    fn static_cover_is_cropped_and_bounded() {
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::new(640, 480)
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        let cover = super::cover_thumbnail(bytes.get_ref()).unwrap();
-        assert_eq!(cover.as_bytes(0).unwrap().len(), 246 * 246 * 4);
+    fn panorama_keeps_detail_away_from_chrome_and_bounds_memory() {
+        let cover = super::panorama(image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_pixel(1250, 1000, image::Rgba([255, 100, 20, 255])),
+        ));
+        let pixels = cover.as_bytes(0).unwrap();
+        assert_eq!(pixels.len(), 960 * 501 * 4);
+        let alpha = |x: usize, y: usize| pixels[4 * (y * 960 + x) + 3];
+        assert!(alpha(810, 160) > 210);
+        assert!(
+            alpha(810, 240) < 70
+                && alpha(100, 160) < 70
+                && alpha(810, 460) < 70
+                && alpha(810, 20) < 70
+        );
     }
 
     #[test]

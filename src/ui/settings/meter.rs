@@ -14,7 +14,6 @@ use crate::{
 use std::path::PathBuf;
 use std::time::Instant;
 const ROW: f32 = 36.;
-const AQUA: u32 = 0x61e4ec;
 
 pub(super) fn tip_callout(icon: &'static str, text: &'static str) -> Div {
     div()
@@ -23,18 +22,18 @@ pub(super) fn tip_callout(icon: &'static str, text: &'static str) -> Div {
         .gap(px(9.))
         .rounded_lg()
         .border_1()
-        .border_color(rgb(0x345652))
-        .bg(rgb(0x213331))
+        .border_color(rgb(0x344b65))
+        .bg(rgb(0x1f2c3d))
         .px(px(11.))
         .py(px(8.))
         .text_size(px(12.))
-        .text_color(rgb(0xe1f2ef))
+        .text_color(rgb(0xe0efff))
         .child(
             svg()
                 .path(icon)
                 .size(px(14.))
                 .flex_none()
-                .text_color(rgb(AQUA)),
+                .text_color(rgb(ACCENT)),
         )
         .child(div().min_w_0().child(text))
 }
@@ -286,8 +285,8 @@ impl MeterPage {
                         if page.choosing_font { page.refresh_fonts(cx); page.font_filter.update(cx, TextInput::clear); }
                         cx.notify();
                     }))),
-            Self::slider(2, o.text_size(), true, AQUA, cx),
-            Self::slider(3, o.text_weight(), true, AQUA, cx),
+            Self::slider(2, o.text_size(), true, ACCENT, cx),
+            Self::slider(3, o.text_weight(), true, ACCENT, cx),
         ])
         .when(self.choosing_font, |group| group.child(div().rounded_lg().bg(rgb(0x242426)).p(px(10.)).flex().flex_col().gap(px(8.))
             .child(self.font_filter.clone())
@@ -548,7 +547,7 @@ impl Render for MeterPage {
             }
         }
         let row = || div().flex().flex_wrap().items_center().gap(px(6.));
-        let group = |items: Div| items.p(px(10.)).rounded_xl().bg(rgb(0x28282a));
+        let group = |items: Div| items.p(px(10.)).rounded_xl().bg(rgb(super::SURFACE));
         let targets = row()
             .when(o.games, |d| {
                 d.child(
@@ -639,7 +638,7 @@ impl Render for MeterPage {
                     .items_center()
                     .gap(px(10.))
                     .px(px(12.))
-                    .bg(rgb(if lifted { 0x414a56 } else { 0x28282a }))
+                    .bg(rgb(if lifted { 0x414a56 } else { super::SURFACE }))
                     .when(pos == 0, |d| d.rounded_t_xl())
                     .when(pos + 1 == LABELS.len(), |d| d.rounded_b_xl())
                     .when(lifted, |d| d.shadow_md().rounded_lg())
@@ -694,7 +693,7 @@ impl Render for MeterPage {
             .h(px(ROW * LABELS.len() as f32))
             .overflow_hidden()
             .rounded_xl()
-            .bg(rgb(0x28282a))
+            .bg(rgb(super::SURFACE))
             .children(rows.into_iter().map(|(_, r)| r));
         let grouping = setting_row(
             "Group readings",
@@ -726,7 +725,11 @@ impl Render for MeterPage {
                     .gap(px(12.))
                     .px(px(12.))
                     .cursor_pointer()
-                    .bg(rgb(if lifted.is_some() { 0x414a56 } else { 0x28282a }))
+                    .bg(rgb(if lifted.is_some() {
+                        0x414a56
+                    } else {
+                        super::SURFACE
+                    }))
                     .hover(|d| d.bg(rgb(0x414a56)))
                     .when(lifted.is_some(), |d| d.shadow_md().rounded_lg())
                     .child(pages::grip())
@@ -917,7 +920,7 @@ impl Render for MeterPage {
             .on_press(cx.listener(|p, _, _, cx| p.change(cx, |o| o.enabled = !o.enabled)));
         let header = div()
             .rounded_xl()
-            .bg(rgb(0x28282a))
+            .bg(rgb(super::SURFACE))
             .child(setting_row("Show FPS meter", toggle))
             .child(setting_row("Track", targets));
         let section = |name, items| {
@@ -933,8 +936,8 @@ impl Render for MeterPage {
             .p(px(8.))
             .bg(linear_gradient(
                 125.,
-                linear_color_stop(rgb(0x46465e), 0.),
-                linear_color_stop(rgb(0x304951), 1.),
+                linear_color_stop(rgb(0x41496a), 0.),
+                linear_color_stop(rgb(0x254753), 1.),
             ))
             .child(preview);
         page_stack()
@@ -971,7 +974,7 @@ impl Render for MeterPage {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().rounded_xl().bg(rgb(0x28282a)).child(grouping))
+                    .child(div().rounded_xl().bg(rgb(super::SURFACE)).child(grouping))
                     .when(o.grouped, |d| d.child(groups))
                     .child(readings)
                     .child(note("Drag readings or groups to reorder them. A dash means no reading is available. Right-click a label here or in the preview to rename it; units stay fixed.")),
@@ -979,8 +982,8 @@ impl Render for MeterPage {
             .child(setting_group(
                 "Position",
                 [
-                    Self::slider(0, o.x, true, AQUA, cx),
-                    Self::slider(1, o.y, true, AQUA, cx),
+                    Self::slider(0, o.x, true, ACCENT, cx),
+                    Self::slider(1, o.y, true, ACCENT, cx),
                 ],
             ))
             .child(tip_callout("menu-info.svg", "Hold Ctrl and left-drag the meter to move it."))

@@ -15,6 +15,7 @@ mod popups;
 mod prayer;
 mod search;
 mod shortcuts;
+mod sidebar;
 mod slider;
 pub(super) mod text_input;
 mod update;
@@ -33,14 +34,16 @@ use update::UpdatePage;
 
 use super::updates::Updates;
 use crate::appearance::AppearanceSettings;
-use crate::icons::tomato;
 use crate::windows::window::remove_window_border;
 
-const CONTROL_BACKGROUND: u32 = 0x3a3a3c;
-const CONTROL_HOVER: u32 = 0x4a4a4d;
-const MUTED_TEXT: u32 = 0xa8a8aa;
+const SURFACE: u32 = 0x22252e;
+const DIVIDER: u32 = 0x323641;
+const ACCENT: u32 = 0x94ccff;
+const CONTROL_BACKGROUND: u32 = 0x363b48;
+const CONTROL_HOVER: u32 = 0x454c5d;
+const MUTED_TEXT: u32 = 0xaab2c3;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Page {
     General,
     Shortcuts,
@@ -64,7 +67,7 @@ impl Page {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
-            Self::Animation => "Timing",
+            Self::Animation => "Animation",
             Self::Popups => "Popups",
             Self::Pages => "Pages",
             Self::Display => "Display",
@@ -76,7 +79,7 @@ impl Page {
             Self::Search => "Search",
             Self::Meter => "FPS meter",
             Self::Update => "Updates",
-            Self::Feedback => "Send feedback",
+            Self::Feedback => "Feedback",
         }
     }
 
@@ -86,7 +89,7 @@ impl Page {
             Self::Appearance => "Preview the notch and adjust its theme, shape and size.",
             Self::Pages => "Drag a page to reorder it. Use its switch to show or hide it.",
             Self::Display => "Choose a monitor or let the notch follow your pointer.",
-            Self::Animation => "Set how long the notch waits to open, close or dismiss a popup.",
+            Self::Animation => "Choose how the notch moves and when it opens or closes.",
             Self::Popups => "Choose which events briefly appear in the notch.",
             Self::Notifications => "Preview each alert or choose a custom WAV file.",
             Self::Clipboard => "Choose how many items to keep and whether to save them on this PC.",
@@ -106,6 +109,9 @@ impl Page {
 pub struct SettingsView {
     _icon: Option<crate::windows::tray::SettingsIcon>,
     page: Page,
+    sidebar: sidebar::Sidebar,
+    wallpaper_preview: Option<std::rc::Rc<Task<()>>>,
+    scrolls: std::collections::HashMap<Page, ScrollHandle>,
     transition: Option<(std::time::Instant, f32)>,
     general_page: Entity<GeneralPage>,
     appearance_page: Entity<AppearancePage>,
@@ -136,7 +142,7 @@ impl SettingsView {
         page: Page,
         cx: &mut App,
     ) -> Result<WindowHandle<Self>> {
-        let mut dimensions = size(px(864.), px(724.));
+        let mut dimensions = size(px(904.), px(742.));
         if let Some(display) = cx.primary_display() {
             let screen = display.bounds().size;
             dimensions.width = dimensions.width.min((screen.width - px(32.)).max(px(652.)));
@@ -182,6 +188,9 @@ impl SettingsView {
                     Self {
                         _icon: icon,
                         page,
+                        sidebar: Default::default(),
+                        wallpaper_preview: None,
+                        scrolls: Default::default(),
                         transition: None,
                         shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
                         general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),
@@ -237,107 +246,27 @@ impl SettingsView {
         self.page = page;
         cx.notify();
     }
-
-    fn sidebar_item(&self, page: Page, compact: bool, cx: &Context<Self>) -> Button {
-        let selected = self.page == page;
-        let update_available =
-            page == Page::Update && self.updates.read(cx).available_version.is_some();
-        let (icon, badge_color) = match page {
-            Page::General => (
-                div()
-                    .font_family("Segoe UI Symbol")
-                    .text_size(px(14.0))
-                    .text_color(rgb(0xffffff))
-                    .child("⚙")
-                    .into_any_element(),
-                rgb(0x4f7eca),
-            ),
-            Page::Appearance => (sidebar_icon("circle-half.svg"), rgb(0x56627a)),
-            Page::Pages => (sidebar_icon("list-bullets.svg"), rgb(0x6960af)),
-            Page::Popups => (sidebar_icon("bell.svg"), rgb(0xab617d)),
-            Page::Animation => (sidebar_icon("easing-curve.svg"), rgb(0x316e68)),
-            Page::Display => (sidebar_icon("display-fill.svg"), rgb(0x5454d4)),
-            Page::Notifications => (
-                div()
-                    .font_family("Segoe UI Symbol")
-                    .text_size(px(12.0))
-                    .child("🔔")
-                    .into_any_element(),
-                rgb(0x785534),
-            ),
-            Page::PrayerTimes => (
-                div()
-                    .font_family("Segoe UI Symbol")
-                    .text_size(px(14.0))
-                    .child("☾")
-                    .into_any_element(),
-                rgb(0x6b49a6),
-            ),
-            Page::Pomodoro => (tomato(14.0).into_any_element(), rgb(0x4e2d4d)),
-            Page::Shortcuts => (
-                div().text_size(px(14.)).child("⌨").into_any_element(),
-                rgb(0x53528b),
-            ),
-            Page::Meter => (sidebar_icon("focus-chart.svg"), rgb(0x227e71)),
-            Page::Search => (sidebar_icon("search.svg"), rgb(0x326476)),
-            Page::Clipboard => (sidebar_icon("clipboard.svg"), rgb(0x386b60)),
-            Page::Update => (sidebar_icon("chevrons-up.svg"), rgb(0x345d83)),
-            Page::Feedback => (sidebar_icon("menu-info.svg"), rgb(0x386b60)),
-        };
-        div()
-            .id(page.title())
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .h(px(if compact { 29. } else { 34. }))
-            .flex_none()
-            .rounded_md()
-            .cursor_pointer()
-            .when(selected && !update_available, |item| {
-                item.bg(rgb(0x323238)).font_weight(FontWeight::MEDIUM)
-            })
-            .when(!selected && !update_available, |item| {
-                item.hover(|style| style.bg(rgb(0x1e1e20)))
-            })
-            .when(update_available, |item| {
-                item.bg(rgb(if selected { 0xeeb942 } else { 0xf6c854 }))
-                    .text_color(rgb(0x211a0a))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|style| style.bg(rgb(0xffd568)))
-            })
-            .child(
-                div()
-                    .size(px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .bg(if update_available {
-                        rgb(0x76550e)
-                    } else {
-                        badge_color
-                    })
-                    .child(icon),
-            )
-            .child(page.title())
-            .on_press(cx.listener(move |this, _, _, cx| {
-                this.show_page(page, cx);
-            }))
-    }
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = window.viewport_size().height < px(644.);
+        let narrow = window.viewport_size().width < px(800.);
+        if self.page == Page::Appearance {
+            self.wallpaper_preview
+                .get_or_insert_with(|| super::watch_wallpaper(cx));
+        } else {
+            self.wallpaper_preview = None;
+        }
+        let sidebar = self.sidebar(window, cx);
+        let scroll = self.scrolls.entry(self.page).or_default().clone();
         let mut offset = 0.;
         let mut opacity = 1.;
         if let Some((start, direction)) = self.transition {
-            let t = start.elapsed().as_secs_f32() / 0.235;
+            let t = start.elapsed().as_secs_f32() / 0.215;
             if t < 1. && !cx.reduce_motion() {
                 let rest = (1. - t).powi(3);
-                offset = direction * 26. * rest;
-                opacity = 1. - 0.68 * rest;
+                offset = direction * 12. * rest;
+                opacity = 1. - 0.48 * rest;
                 window.request_animation_frame();
             } else {
                 self.transition = None;
@@ -384,89 +313,10 @@ impl Render for SettingsView {
             .flex()
             .rounded_xl()
             .overflow_hidden()
-            .bg(rgb(0x1c1c1e))
-            .text_color(rgb(0xf4f4f5))
+            .bg(rgb(0x15171e))
+            .text_color(rgb(0xf2f5fb))
             .text_size(px(13.0))
-            .child(
-                div()
-                    .w(px(192.0))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .px(px(10.0))
-                    .rounded_l_xl()
-                    .bg(rgb(0x151517))
-                    .child(
-                        div()
-                            .h(px(60.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .px(px(12.0))
-                            .window_control_area(WindowControlArea::Drag)
-                            .text_size(px(16.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(img("hexnotch-window.png").size(px(24.0)).flex_none())
-                            .child("Settings"),
-                    )
-                    .child(
-                        div()
-                            .id("settings-navigation")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .children(
-                                [
-                                    ("App", &[Page::General, Page::Shortcuts, Page::Update][..]),
-                                    (
-                                        "Notch",
-                                        &[
-                                            Page::Appearance,
-                                            Page::Pages,
-                                            Page::Display,
-                                            Page::Animation,
-                                            Page::Popups,
-                                        ][..],
-                                    ),
-                                    (
-                                        "Features",
-                                        &[
-                                            Page::Clipboard,
-                                            Page::Search,
-                                            Page::Meter,
-                                            Page::Pomodoro,
-                                            Page::PrayerTimes,
-                                            Page::Notifications,
-                                        ][..],
-                                    ),
-                                ]
-                                .map(|(label, pages)| {
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(if compact { 1. } else { 2. }))
-                                        .pb(px(if compact { 6. } else { 12. }))
-                                        .child(section_title(label).pl(px(10.)).pb(px(3.)))
-                                        .children(
-                                            pages
-                                                .iter()
-                                                .map(|&page| self.sidebar_item(page, compact, cx)),
-                                        )
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .border_t_1()
-                            .border_color(rgb(0x303032))
-                            .pt(px(6.))
-                            .pb(px(10.))
-                            .child(self.sidebar_item(Page::Feedback, compact, cx)),
-                    ),
-            )
+            .child(sidebar)
             .child(
                 div()
                     .flex_1()
@@ -474,10 +324,11 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .px(px(22.0))
+                    .pl(px(if narrow { 16. } else { 26. }))
+                    .pr(px(if narrow { 7. } else { 17. }))
                     .child(
                         div()
-                            .h(px(60.0))
+                            .h(px(66.0))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -488,9 +339,10 @@ impl Render for SettingsView {
                                     .flex()
                                     .items_center()
                                     .window_control_area(WindowControlArea::Drag)
-                                    .text_size(px(22.0))
+                                    .text_size(px(25.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .left(px(offset * 0.5))
+                                    .relative()
+                                    .top(px(offset * 0.4))
                                     .opacity(opacity)
                                     .child(self.page.title()),
                             )
@@ -515,10 +367,11 @@ impl Render for SettingsView {
                     )
                     .child(
                         div()
-                            .mt(px(-10.))
-                            .pb(px(10.))
+                            .mt(px(-14.))
+                            .pb(px(14.))
                             .flex_none()
-                            .left(px(offset * 0.7))
+                            .relative()
+                            .top(px(offset * 0.65))
                             .opacity(opacity)
                             .child(if self.page == Page::Meter {
                                 meter::tip_callout("menu-shield.svg", self.page.description())
@@ -529,31 +382,30 @@ impl Render for SettingsView {
                                     .child(self.page.description())
                             }),
                     )
-                    .child(
+                    .child(super::scrollbar::with_scroll_handle(
+                        Default::default(),
+                        "settings-scrollbar",
                         div()
                             .id(("settings-content", self.page as usize))
+                            .track_scroll(&scroll)
+                            .min_w_0()
+                            .h_full()
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
                             .overflow_x_hidden()
                             .child(
                                 div()
-                                    .left(px(offset))
+                                    .relative()
+                                    .top(px(offset))
                                     .opacity(opacity)
                                     .pb(px(20.))
                                     .child(content),
                             ),
-                    ),
+                        &scroll,
+                    )),
             )
     }
-}
-
-fn sidebar_icon(path: &'static str) -> AnyElement {
-    svg()
-        .path(path)
-        .size(px(12.0))
-        .text_color(rgb(0xffffff))
-        .into_any_element()
 }
 
 pub(super) fn update_settings(
@@ -577,7 +429,7 @@ fn section_title(title: &'static str) -> Div {
     div()
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0xc1c1c8))
+        .text_color(rgb(0xc8d3e6))
         .child(title)
 }
 
@@ -625,7 +477,7 @@ impl Render for Tip {
     }
 }
 
-fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
+pub(super) fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |_, cx| cx.new(|_| Tip(text.into())).into()
 }
 
@@ -633,28 +485,26 @@ fn setting_group(title: &'static str, rows: impl IntoIterator<Item = Div>) -> Di
     div()
         .flex()
         .flex_col()
-        .gap(px(7.0))
-        .child(section_title(title))
+        .gap(px(8.0))
+        .child(section_title(title).pl(px(3.)))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .rounded_xl()
                 .overflow_hidden()
-                .bg(rgb(0x28282a))
+                .bg(rgb(SURFACE))
                 .children(rows.into_iter().enumerate().map(|(index, row)| {
-                    row.when(index > 0, |row| {
-                        row.border_t_1().border_color(rgb(0x303032))
-                    })
+                    row.when(index > 0, |row| row.border_t_1().border_color(rgb(DIVIDER)))
                 })),
         )
 }
 
 fn setting_row(label: impl IntoElement, control: impl IntoElement) -> Div {
     div()
-        .min_h(px(46.0))
+        .min_h(px(48.0))
         .gap(px(10.))
-        .px(px(12.0))
+        .px(px(14.0))
         .flex()
         .items_center()
         .justify_between()
@@ -717,6 +567,6 @@ fn chip(label: &'static str, on: bool) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|style| style.opacity(0.88))
         .border_1()
-        .border_color(rgb(if on { 0x558982 } else { CONTROL_BACKGROUND }))
-        .when(on, |d| d.bg(rgb(0x1b403d)).text_color(rgb(0x98f7df)))
+        .border_color(rgb(if on { 0x587da7 } else { CONTROL_BACKGROUND }))
+        .when(on, |d| d.bg(rgb(0x243b54)).text_color(rgb(ACCENT)))
 }

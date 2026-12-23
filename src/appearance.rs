@@ -39,9 +39,29 @@ impl ClipboardSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionStyle {
+    Classic,
+    #[default]
+    SoftSpring,
+}
+
+fn classic_style() -> MotionStyle {
+    MotionStyle::Classic
+}
+fn legacy_animation() -> AnimationSettings {
+    AnimationSettings {
+        style: MotionStyle::Classic,
+        ..Default::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AnimationSettings {
+    #[serde(default = "classic_style")]
+    pub style: MotionStyle,
     pub hover_ms: u32,
     pub leave_ms: u32,
     pub popup_ms: u32,
@@ -52,6 +72,7 @@ pub struct AnimationSettings {
 impl Default for AnimationSettings {
     fn default() -> Self {
         Self {
+            style: MotionStyle::SoftSpring,
             hover_ms: 250,
             leave_ms: 1000,
             popup_ms: 2650,
@@ -64,6 +85,14 @@ impl Default for AnimationSettings {
 impl AnimationSettings {
     pub fn popup_time(self) -> std::time::Duration {
         std::time::Duration::from_millis(self.popup_ms.clamp(250, 8000).into())
+    }
+
+    pub fn notch_duration_ms(self, expanding: bool) -> u32 {
+        match self.style {
+            MotionStyle::Classic => self.duration_ms(expanding),
+            MotionStyle::SoftSpring if expanding => 350,
+            MotionStyle::SoftSpring => 260,
+        }
     }
 
     pub fn duration_ms(self, expanding: bool) -> u32 {
@@ -235,20 +264,21 @@ pub enum NotchPage {
     Controls,
     Tasks,
     Timer,
+    Notes,
 }
 
 impl NotchPage {
     pub const fn minimum_height(self) -> u32 {
         match self {
             Self::ScreenTime => 225,
-            Self::Tasks => 340,
+            Self::Tasks | Self::Notes => 340,
             Self::Timer => 300,
             Self::Pomodoro => 261,
             _ => 211,
         }
     }
 
-    pub const DEFAULT_ORDER: [Self; 11] = [
+    pub const DEFAULT_ORDER: [Self; 12] = [
         Self::Music,
         Self::Search,
         Self::Clipboard,
@@ -260,6 +290,7 @@ impl NotchPage {
         Self::Controls,
         Self::Tasks,
         Self::Timer,
+        Self::Notes,
     ];
 
     pub fn label(self) -> &'static str {
@@ -275,11 +306,12 @@ impl NotchPage {
             Self::Controls => "Control Panel",
             Self::Tasks => "Tasks",
             Self::Timer => "Timer",
+            Self::Notes => "Notes",
         }
     }
 }
 
-fn legacy_page_order() -> [NotchPage; 11] {
+fn legacy_page_order() -> [NotchPage; 12] {
     use NotchPage::*;
     [
         Music,
@@ -293,10 +325,11 @@ fn legacy_page_order() -> [NotchPage; 11] {
         Controls,
         Tasks,
         Timer,
+        Notes,
     ]
 }
 
-fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 11], D::Error>
+fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 12], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -331,7 +364,10 @@ where
             if order.len() == 10 && !order.contains(&NotchPage::Timer) {
                 order.push(NotchPage::Timer);
             }
-            <[NotchPage; 11]>::try_from(order).ok()
+            if order.len() == 11 && !order.contains(&NotchPage::Notes) {
+                order.push(NotchPage::Notes);
+            }
+            <[NotchPage; 12]>::try_from(order).ok()
         })
         .filter(|order| {
             NotchPage::DEFAULT_ORDER
@@ -411,6 +447,7 @@ pub struct AppearanceSettings {
     pub minimal_opacity: u32,
     pub ambient: AmbientStyle,
     pub corners: Corners,
+    #[serde(default = "legacy_animation")]
     pub animation: AnimationSettings,
     pub clipboard: ClipboardSettings,
     pub notification_sounds: NotificationSounds,
@@ -437,7 +474,7 @@ pub struct AppearanceSettings {
         default = "legacy_page_order",
         deserialize_with = "deserialize_page_order"
     )]
-    pub page_order: [NotchPage; 11],
+    pub page_order: [NotchPage; 12],
     #[serde(default, deserialize_with = "deserialize_hidden_pages")]
     hidden_pages: Vec<NotchPage>,
     pub idle_collapse_delay_secs: u32,
@@ -520,7 +557,7 @@ impl AppearanceSettings {
             .get(&page)
             .copied()
             .unwrap_or(match page {
-                NotchPage::Tasks => crate::notch_geometry::MAX_OPEN_HEIGHT,
+                NotchPage::Tasks | NotchPage::Notes => crate::notch_geometry::MAX_OPEN_HEIGHT,
                 NotchPage::Timer => self.layout.open_height.max(340),
                 _ => self.layout.open_height,
             })
@@ -732,7 +769,7 @@ mod tests {
             assert_eq!(
                 s.page_height(page),
                 match page {
-                    NotchPage::Tasks => 420,
+                    NotchPage::Tasks | NotchPage::Notes => 420,
                     NotchPage::Timer => 340,
                     _ => 264,
                 }
@@ -752,6 +789,19 @@ mod tests {
         let old: AppearanceSettings =
             serde_json::from_str(r#"{"animation":{"expand_ms":425,"shrink_ms":500}}"#).unwrap();
         assert_eq!(old.animation.expand_ms, 425);
+        assert_eq!(old.animation.notch_duration_ms(true), 425);
+        assert_eq!(old.animation.style, MotionStyle::Classic);
+        let fresh = AppearanceSettings::default();
+        assert_eq!(fresh.animation.notch_duration_ms(true), 350);
+        assert_eq!(fresh.animation.notch_duration_ms(false), 260);
+        let saved = serde_json::to_string(&fresh).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AppearanceSettings>(&saved)
+                .unwrap()
+                .animation
+                .style,
+            MotionStyle::SoftSpring
+        );
         assert_eq!(old.animation.leave_ms, 1000);
         assert_eq!(old.animation.hover_ms, 250);
         assert_eq!(old.animation.popup_time().as_millis(), 2650);
@@ -866,6 +916,7 @@ mod tests {
                 NotchPage::Controls,
                 NotchPage::Tasks,
                 NotchPage::Timer,
+                NotchPage::Notes,
             ]
         );
         assert_eq!(
@@ -876,6 +927,7 @@ mod tests {
                 NotchPage::Controls,
                 NotchPage::Tasks,
                 NotchPage::Timer,
+                NotchPage::Notes,
             ]
         );
         fs::write(directory.path().join("settings.json"), "invalid JSON")?;
@@ -897,7 +949,7 @@ mod tests {
         assert!(settings.open_on_startup);
         assert!(!settings.run_as_administrator);
         assert!(!settings.error_reporting);
-        assert_eq!(settings.animation, AnimationSettings::default());
+        assert_eq!(settings.animation, legacy_animation());
         for sound in [
             AlertSound::Notification,
             AlertSound::Prayer,
@@ -951,6 +1003,7 @@ mod tests {
                 NotchPage::Controls,
                 NotchPage::Tasks,
                 NotchPage::Timer,
+                NotchPage::Notes,
             ]
         );
         assert!(!settings.page_visible(NotchPage::Music));
@@ -979,6 +1032,7 @@ mod tests {
                 NotchPage::Controls,
                 NotchPage::Tasks,
                 NotchPage::Timer,
+                NotchPage::Notes,
             ],
         );
         assert!(!settings.page_visible(NotchPage::FileShelf));
@@ -1014,6 +1068,15 @@ mod tests {
         assert_eq!(settings.page_order[9], NotchPage::Tasks);
         assert!(settings.page_visible(NotchPage::Tasks));
         assert!(!settings.page_visible(NotchPage::Clipboard));
+    }
+
+    #[test]
+    fn existing_layout_appends_notes_without_resetting_preferences() {
+        let settings:AppearanceSettings=serde_json::from_str(r#"{"page_order":["timer","tasks","controls","search","task_manager","screen_time","clipboard","file_shelf","pomodoro","prayer_times","music"],"hidden_pages":["tasks"]}"#).unwrap();
+        assert_eq!(settings.page_order[0], NotchPage::Timer);
+        assert_eq!(settings.page_order[11], NotchPage::Notes);
+        assert!(settings.page_visible(NotchPage::Notes));
+        assert!(!settings.page_visible(NotchPage::Tasks));
     }
 
     #[test]
@@ -1186,6 +1249,7 @@ mod tests {
                 NotchPage::Controls,
                 NotchPage::Tasks,
                 NotchPage::Timer,
+                NotchPage::Notes,
             ],
             hidden_pages: vec![NotchPage::Music],
             idle_collapse_delay_secs: 45,

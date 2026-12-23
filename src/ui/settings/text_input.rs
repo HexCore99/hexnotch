@@ -1,4 +1,13 @@
+mod notes;
+pub(in crate::ui) use notes::{History, Styles, Tool};
+pub(in crate::ui) struct NoteCursor;
+impl EventEmitter<NoteCursor> for TextInput {}
+use crate::ui::{
+    note_format::{Format, syntax},
+    palette::Palette,
+};
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{prelude::*, *};
@@ -10,6 +19,7 @@ pub(in crate::ui) struct TextInput {
     id: &'static str,
     placeholder: &'static str,
     focus: FocusHandle,
+    search_field: bool,
     password: bool,
     vertical_padding: f32,
     value: String,
@@ -22,7 +32,9 @@ pub(in crate::ui) struct TextInput {
     blink: Option<Task<()>>,
     layout: Option<(ShapedLine, Bounds<Pixels>)>,
     wrap: bool,
-    wrapped_layout: Option<(WrappedLine, Bounds<Pixels>)>,
+    editor: Option<Box<notes::Editor>>,
+    highlights: Option<(Palette, Rc<Vec<TextRun>>)>,
+    wrapped_layout: Option<(Document, Bounds<Pixels>)>,
     scroll_y: Pixels,
     follow_caret: bool,
 }
@@ -53,7 +65,121 @@ impl EventEmitter<TextChanged> for TextInput {}
 
 const ROW: f32 = 17.;
 
+// GPUI shapes each newline-delimited paragraph independently. Keep byte
+// indices in document coordinates for selection, mouse hits and IME ranges.
+struct Paragraph {
+    start: usize,
+    top: Pixels,
+    line: WrappedLine,
+    row: Pixels,
+}
+struct Document {
+    paragraphs: Vec<Paragraph>,
+    height: Pixels,
+}
+impl Document {
+    fn new(lines: impl IntoIterator<Item = (WrappedLine, Pixels)>) -> Self {
+        let mut start = 0;
+        let mut height = px(0.);
+        let paragraphs = lines
+            .into_iter()
+            .map(|(line, row)| {
+                let p = Paragraph {
+                    row,
+                    start,
+                    top: height,
+                    line,
+                };
+                start += p.line.len() + 1;
+                height += p.line.size(row).height.max(row);
+                p
+            })
+            .collect();
+        Self { paragraphs, height }
+    }
+
+    fn row_for(&self, index: usize) -> Pixels {
+        self.paragraphs
+            .get(
+                self.paragraphs
+                    .partition_point(|p| p.start <= index)
+                    .saturating_sub(1),
+            )
+            .map_or(px(ROW), |p| p.row)
+    }
+    fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
+        let i = self
+            .paragraphs
+            .partition_point(|p| p.start <= index)
+            .checked_sub(1)?;
+        let p = &self.paragraphs[i];
+        let local = if p.line.text.is_empty() {
+            point(px(0.), px(0.))
+        } else {
+            p.line.position_for_index(index - p.start, p.row)?
+        };
+        Some(local + point(px(0.), p.top))
+    }
+    fn index(&self, local: Point<Pixels>) -> usize {
+        let i = self
+            .paragraphs
+            .partition_point(|p| p.top <= local.y)
+            .saturating_sub(1);
+        let Some(p) = self.paragraphs.get(i) else {
+            return 0;
+        };
+        if local.y >= self.height {
+            return p.start + p.line.len();
+        }
+        let pos = local - point(px(0.), p.top);
+        p.start
+            + p.line
+                .closest_index_for_position(pos, p.row)
+                .unwrap_or_else(|i| i)
+    }
+}
+
+fn input_text(text: &str, multiline: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' if multiline => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\n' if multiline => out.push(ch),
+            '\t' if multiline => out.push_str("    "),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 impl TextInput {
+    pub(in crate::ui) fn note(mut self, multiline: bool) -> Self {
+        self.editor = Some(Default::default());
+        self.wrap = multiline;
+        self.vertical_padding = if multiline { 8. } else { 5. };
+        self
+    }
+    // Loading another note must not emit an edit or retain the previous selection.
+    pub(in crate::ui) fn load_note(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.highlights = None;
+        self.editor = Some(Default::default());
+        self.value = input_text(value, self.wrap);
+        self.marked = None;
+        self.drag_start = None;
+        self.layout = None;
+        self.wrapped_layout = None;
+        self.scroll_y = px(0.);
+        self.move_to(0, false);
+        cx.notify();
+    }
+
     pub(in crate::ui) fn tab_stop(mut self) -> Self {
         self.focus = self.focus.tab_stop(true).tab_index(0);
         self
@@ -75,6 +201,7 @@ impl TextInput {
             id,
             placeholder,
             focus: cx.focus_handle(),
+            search_field: false,
             password: false,
             vertical_padding: 8.,
             value: String::new(),
@@ -87,6 +214,8 @@ impl TextInput {
             blink: None,
             layout: None,
             wrap: false,
+            editor: None,
+            highlights: None,
             wrapped_layout: None,
             scroll_y: px(0.),
             follow_caret: true,
@@ -99,6 +228,12 @@ impl TextInput {
     }
     pub(in crate::ui) fn vertical_padding(mut self, padding: f32) -> Self {
         self.vertical_padding = padding;
+        self
+    }
+
+    pub(in crate::ui) fn search_field(mut self) -> Self {
+        self.search_field = true;
+        self.vertical_padding = 5.;
         self
     }
 
@@ -155,13 +290,7 @@ impl TextInput {
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
         if let Some((line, bounds)) = &self.wrapped_layout {
-            let local = position - bounds.origin;
-            let index = if local.y >= line.size(px(ROW)).height {
-                line.len()
-            } else {
-                line.closest_index_for_position(local, px(ROW))
-                    .unwrap_or_else(|i| i)
-            };
+            let index = line.index(position - bounds.origin);
             return self.value.floor_char_boundary(index.min(self.value.len()));
         }
         let x = position.x;
@@ -174,12 +303,13 @@ impl TextInput {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) -> Range<usize> {
-        let text: String = text
-            .chars()
-            .map(|ch| if ch.is_control() { ' ' } else { ch })
-            .collect();
+        let text = input_text(text, self.editor.is_some() && self.wrap);
         let end = range.start + text.len();
         self.drag_start = None;
+        self.highlights = None;
+        if !range.is_empty() || !text.is_empty() {
+            self.record_edit(range.clone(), &text);
+        }
         self.value.replace_range(range.clone(), &text);
         self.marked = None;
         self.move_to(end, false);
@@ -188,8 +318,84 @@ impl TextInput {
         range.start..end
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn format_note(&mut self, format: Format, cx: &mut Context<Self>) {
+        if self.rich()
+            && (format == Format::Outdent
+                || (format == Format::Indent && self.anchor != self.cursor))
+        {
+            self.indent_lines(format == Format::Outdent, cx);
+            return;
+        }
+        let edit = format.edit(&self.value, self.selection());
+        let backwards = self.cursor < self.anchor;
+        self.replace(edit.range, &edit.text, cx);
+        let Range { start, end } = edit.selection;
+        (self.anchor, self.cursor) = if backwards {
+            (end, start)
+        } else {
+            (start, end)
+        };
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.editor.is_some()
+            && key.modifiers.control
+            && !key.modifiers.alt
+            && matches!(key.key.as_str(), "z" | "y")
+        {
+            self.restore(key.key == "y" || key.modifiers.shift, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if self.rich()
+            && key.modifiers.control
+            && !key.modifiers.alt
+            && matches!(key.key.as_str(), "b" | "i" | "k")
+        {
+            if key.key != "k" {
+                self.rich_tool(
+                    if key.key == "b" {
+                        Tool::Bold
+                    } else {
+                        Tool::Italic
+                    },
+                    cx,
+                );
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if (matches!(
+            key.key.as_str(),
+            "left" | "right" | "home" | "end" | "up" | "down"
+        ) || (key.modifiers.control && key.key == "a"))
+            && let Some(e) = &mut self.editor
+        {
+            e.stop_typing();
+            cx.emit(NoteCursor);
+        }
+        if self.editor.is_some() && self.wrap && !key.modifiers.alt && !key.modifiers.platform {
+            let format = match (key.modifiers.control, key.key.as_str()) {
+                (false, "tab") => Some(if key.modifiers.shift {
+                    Format::Outdent
+                } else {
+                    Format::Indent
+                }),
+                (true, "b") => Some(Format::Bold),
+                (true, "i") => Some(Format::Italic),
+                (true, "k") => Some(Format::Link),
+                _ => None,
+            };
+            if let Some(format) = format {
+                window.prevent_default();
+                cx.stop_propagation();
+                self.format_note(format, cx);
+                return;
+            }
+        }
         let previous = self.value[..self.cursor]
             .char_indices()
             .next_back()
@@ -201,6 +407,23 @@ impl TextInput {
                 .map_or(0, char::len_utf8);
         let selection = self.selection();
         match (key.modifiers.control, key.key.as_str()) {
+            (false, "enter") if self.editor.is_some() && self.wrap => {
+                if !self.rich_enter(cx) {
+                    self.replace(selection, "\n", cx);
+                }
+            }
+            (false, "escape") if self.editor.is_some() => return,
+            (false, "home") if self.editor.is_some() && self.wrap => self.move_to(
+                self.value[..self.cursor].rfind('\n').map_or(0, |i| i + 1),
+                key.modifiers.shift,
+            ),
+            (false, "end") if self.editor.is_some() && self.wrap => self.move_to(
+                self.cursor
+                    + self.value[self.cursor..]
+                        .find('\n')
+                        .unwrap_or(self.value.len() - self.cursor),
+                key.modifiers.shift,
+            ),
             (true, "a") => {
                 self.anchor = 0;
                 self.cursor = self.value.len();
@@ -256,11 +479,14 @@ impl TextInput {
             }
             (false, "up" | "down") if self.wrap => {
                 if let Some((line, bounds)) = &self.wrapped_layout
-                    && let Some(offset) = line.position_for_index(self.cursor, px(ROW))
+                    && let Some(offset) = line.position_for_index(self.cursor)
                 {
-                    let direction = if key.key.as_str() == "up" { -1. } else { 1. };
-                    let target =
-                        bounds.origin + offset + point(px(0.), px(ROW * (direction + 0.5)));
+                    let step = if key.key.as_str() == "up" {
+                        -px(1.)
+                    } else {
+                        line.row_for(self.cursor) + px(1.)
+                    };
+                    let target = bounds.origin + offset + point(px(0.), step);
                     self.move_to(
                         if target.y < bounds.top() {
                             0
@@ -383,11 +609,11 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let range = byte_range(&self.value, range);
         if let Some((line, bounds)) = &self.wrapped_layout {
-            let start = bounds.origin + line.position_for_index(range.start, px(ROW))?;
-            let end = bounds.origin + line.position_for_index(range.end, px(ROW))?;
+            let start = bounds.origin + line.position_for_index(range.start)?;
+            let end = bounds.origin + line.position_for_index(range.end)?;
             return Some(Bounds::new(
                 start,
-                size((end.x - start.x).max(px(1.)), px(ROW)),
+                size((end.x - start.x).max(px(1.)), line.row_for(range.start)),
             ));
         }
         let (line, bounds) = self.layout.as_ref()?;
@@ -440,7 +666,11 @@ impl Render for TextInput {
         let cursor = self.cursor;
         let placeholder = self.value.is_empty();
         let display: SharedString = if placeholder {
-            self.placeholder.into()
+            if self.rich() {
+                "Start writing…".into()
+            } else {
+                self.placeholder.into()
+            }
         } else if self.password {
             "*".repeat(self.value.len()).into()
         } else {
@@ -457,11 +687,56 @@ impl Render for TextInput {
             } else {
                 palette.map_or(0x48484c, |p| p.border)
             }))
-            .bg(rgb(palette.map_or(0x28282a, |p| p.card)))
+            .bg(rgb(palette.map_or(super::SURFACE, |p| p.card)))
             .text_color(rgb(ink))
             .overflow_hidden()
             .px(px(8.))
             .py(px(self.vertical_padding))
+            .when(self.editor.is_some(), |d| {
+                d.rounded(px(10.))
+                    .when(self.wrap, |d| d.h_full())
+                    .when(!focused, |d| d.border_color(rgba(ink << 8 | 0x14)))
+            })
+            .when(self.search_field, |d| {
+                d.relative()
+                    .rounded(px(11.))
+                    .pl(px(32.))
+                    .when(!focused, |d| d.border_color(rgba(ink << 8 | 0x1a)))
+                    .child(
+                        svg()
+                            .absolute()
+                            .left(px(10.))
+                            .top(px(8.))
+                            .size(px(15.))
+                            .path("search.svg")
+                            .text_color(rgb(if focused { accent } else { muted })),
+                    )
+                    .when(!placeholder, |d| {
+                        d.pr(px(30.)).child(
+                            div()
+                                .id("clear-query")
+                                .tooltip(super::tip("Clear search"))
+                                .absolute()
+                                .right(px(5.))
+                                .top(px(5.))
+                                .size(px(20.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgba(ink << 8 | 0x10))
+                                .hover(|d| d.bg(rgba(ink << 8 | 0x22)))
+                                .child(svg().path("x.svg").size(px(11.)).text_color(rgb(muted)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|input, _, window, cx| {
+                                    input.clear(cx);
+                                    input.focus_field(window, cx);
+                                    cx.stop_propagation();
+                                })),
+                        )
+                    })
+            })
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(
                 MouseButton::Left,
@@ -469,6 +744,14 @@ impl Render for TextInput {
                     this.focus.focus(window, cx);
                     let x = event.position.x;
                     let index = this.index_at(event.position);
+                    if let Some(editor) = &mut this.editor {
+                        editor.stop_typing();
+                        cx.emit(NoteCursor);
+                        if this.toggle_box(index, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
                     this.move_to(index, event.modifiers.shift);
                     this.drag_start = Some((event.position, this.anchor));
                     if this.select_words
@@ -498,13 +781,40 @@ impl Render for TextInput {
                 }
             }));
         if self.wrap {
+            let full_height = self.editor.is_some();
+            let make_run = || TextRun {
+                len: display.len(),
+                font: window.text_style().font(),
+                color: rgb(if placeholder { muted } else { ink }).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            // Caret blinks and scrolling reuse the parsed runs.
+            let rich = self.rich().then(|| self.styles().clone());
+            let runs = if rich.is_none()
+                && self.editor.is_some()
+                && !placeholder
+                && let Some(theme) = palette
+            {
+                if let Some((cached, runs)) = &self.highlights
+                    && *cached == theme
+                {
+                    runs.clone()
+                } else {
+                    let runs = Rc::new(syntax::runs(&display, make_run(), theme));
+                    self.highlights = Some((theme, runs.clone()));
+                    runs
+                }
+            } else {
+                Rc::new(vec![make_run()])
+            };
             let scroll = self.scroll_y;
             let follow_caret = self.follow_caret;
             return field
                 .on_scroll(cx.listener(|input, event: &ScrollEvent, _, cx| {
                     if let Some((line, bounds)) = &input.wrapped_layout {
-                        let max_scroll =
-                            (line.size(px(ROW)).height - bounds.size.height).max(px(0.));
+                        let max_scroll = (line.height - bounds.size.height).max(px(0.));
                         let offset = (input.scroll_y - event.delta.pixel_delta(px(ROW)).y)
                             .clamp(px(0.), max_scroll);
                         if offset != input.scroll_y {
@@ -518,30 +828,46 @@ impl Render for TextInput {
                 .child(
                     canvas(
                         move |bounds, window, _| {
-                            let run = TextRun {
-                                len: display.len(),
-                                font: window.text_style().font(),
-                                color: rgb(if placeholder { muted } else { ink }).into(),
-                                background_color: None,
-                                underline: None,
-                                strikethrough: None,
+                            let width = Some((bounds.size.width - px(3.)).max(px(1.)));
+                            let line = if let Some(style) = rich {
+                                let mut start = 0;
+                                let mut shaped = Vec::new();
+                                for (i, text) in display.split('\n').enumerate() {
+                                    let size = style.size(i);
+                                    let mut spans = style.runs(&runs[0], start, text.len());
+                                    if style.heading(i) {
+                                        for span in &mut spans {
+                                            if span.font.weight == FontWeight::NORMAL {
+                                                span.font.weight = FontWeight::BOLD;
+                                            }
+                                        }
+                                    }
+                                    let paragraph = window
+                                        .text_system()
+                                        .shape_text(
+                                            SharedString::new(text),
+                                            px(f32::from(size)),
+                                            &spans,
+                                            width,
+                                            None,
+                                        )
+                                        .ok()?
+                                        .into_iter()
+                                        .next()?;
+                                    shaped.push((paragraph, px(f32::from(size) + 5.)));
+                                    start += text.len() + 1;
+                                }
+                                Document::new(shaped)
+                            } else {
+                                let lines = window
+                                    .text_system()
+                                    .shape_text(display, px(13.), &runs, width, None)
+                                    .ok()?;
+                                Document::new(lines.into_iter().map(|line| (line, px(ROW))))
                             };
-                            let line = window
-                                .text_system()
-                                .shape_text(
-                                    display,
-                                    px(13.),
-                                    &[run],
-                                    Some((bounds.size.width - px(3.)).max(px(1.))),
-                                    None,
-                                )
-                                .ok()?
-                                .into_iter()
-                                .next()?;
-                            let row = px(ROW);
-                            let caret = line.position_for_index(cursor, row)?;
-                            let max_scroll =
-                                (line.size(row).height - bounds.size.height).max(px(0.));
+                            let row = line.row_for(cursor);
+                            let caret = line.position_for_index(cursor)?;
+                            let max_scroll = (line.height - bounds.size.height).max(px(0.));
                             let offset = if follow_caret {
                                 scroll.min(caret.y).max(caret.y + row - bounds.size.height)
                             } else {
@@ -559,17 +885,25 @@ impl Render for TextInput {
                             let Some((line, caret, offset)) = shaped else {
                                 return;
                             };
-                            let row = px(ROW);
+                            let row = line.row_for(cursor);
                             let origin = bounds.origin - point(px(0.), offset);
                             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                                 if focused
                                     && !selection.is_empty()
-                                    && let Some(start) =
-                                        line.position_for_index(selection.start, row)
-                                    && let Some(end) = line.position_for_index(selection.end, row)
+                                    && let Some(start) = line.position_for_index(selection.start)
+                                    && let Some(end) = line.position_for_index(selection.end)
                                 {
-                                    let mut y = start.y.max(row * (offset / row).floor());
+                                    let mut y = start.y;
                                     while y <= end.y && y < offset + bounds.size.height {
+                                        let index = line
+                                            .paragraphs
+                                            .partition_point(|p| p.top <= y)
+                                            .saturating_sub(1);
+                                        let row = line.paragraphs[index].row;
+                                        if y + row < offset {
+                                            y += row;
+                                            continue;
+                                        }
                                         let left = if y == start.y { start.x } else { px(0.) };
                                         let right =
                                             if y == end.y { end.x } else { bounds.size.width };
@@ -583,7 +917,23 @@ impl Render for TextInput {
                                         y += row;
                                     }
                                 }
-                                let _ = line.paint(origin, row, TextAlign::Left, None, window, cx);
+                                let first = line
+                                    .paragraphs
+                                    .partition_point(|p| p.top <= offset)
+                                    .saturating_sub(1);
+                                for p in &line.paragraphs[first..] {
+                                    if p.top >= offset + bounds.size.height {
+                                        break;
+                                    }
+                                    let _ = p.line.paint(
+                                        origin + point(px(0.), p.top),
+                                        p.row,
+                                        TextAlign::Left,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
                                 if show_caret {
                                     window.paint_quad(fill(
                                         Bounds::new(
@@ -602,7 +952,13 @@ impl Render for TextInput {
                         },
                     )
                     .w_full()
-                    .h(px(ROW * 2.)),
+                    .map(|c| {
+                        if full_height {
+                            c.h_full()
+                        } else {
+                            c.h(px(ROW * 2.))
+                        }
+                    }),
                 );
         }
         field.child(
@@ -696,5 +1052,17 @@ mod tests {
         ] {
             assert_eq!(&value[..super::previous_word_start(value)], remaining);
         }
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    #[test]
+    fn keeps_markdown_paragraphs_and_indentation() {
+        assert_eq!(
+            super::input_text("# A\r\n\r\n\tcode\n", true),
+            "# A\n\n    code\n"
+        );
+        assert_eq!(super::input_text("a\nb", false), "a b");
     }
 }

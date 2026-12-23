@@ -1,9 +1,12 @@
 mod brightness;
 mod clipboard;
 mod controls;
+mod filters;
 mod flyout;
 mod focus_history;
 mod navigation;
+mod notes;
+mod panorama;
 mod playback_wave;
 mod pomodoro;
 mod screen_time;
@@ -22,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::animation::{PageDirection, SizeAnimation, page_transition_frame};
+use super::animation::{PAGE_SWITCH_DURATION, PageDirection, PageSwitch, SizeAnimation};
 use super::brightness::{BrightnessFeedback, brightness_bar};
 use super::calendar::Calendar;
 use super::music_player::MusicPlayer;
@@ -191,7 +194,7 @@ pub struct Notch {
     target_size: (f32, f32),
     animation: Option<SizeAnimation>,
     closing_panel: Option<ClosingPanel>,
-    page_switch: Option<(Instant, Page)>,
+    page_switch: Option<PageSwitch>,
     hover_timer: Option<(Instant, Task<()>)>,
     status: Option<(Status, Instant)>,
     volume_stretch: f32,
@@ -211,6 +214,7 @@ pub struct Notch {
     ambient: Option<(AmbientStyle, Instant)>,
     pub(super) calendar: Option<Calendar>,
     music_player: Entity<MusicPlayer>,
+    panorama: panorama::Panorama,
     prayer_schedule: Option<Schedule>,
     prayer_refresh: Option<Task<()>>,
     prayer_reminders: PrayerReminders,
@@ -220,6 +224,7 @@ pub struct Notch {
     shelf: Shelf,
     clipboard: Clipboard,
     tasks: tasks::TaskPanel,
+    notes: notes::Notes,
     screen_time: screen_time::ScreenTime,
     flyout: Option<flyout::Flight>,
     search: search::Search,
@@ -379,7 +384,8 @@ impl Notch {
                 .or_else(|| settings.visible_pages().next());
             if this
                 .page_switch
-                .is_some_and(|(_, previous)| !settings.page_visible(previous))
+                .as_ref()
+                .is_some_and(|switch| !switch.valid(|p| settings.page_visible(p)))
             {
                 this.page_switch = None;
             }
@@ -724,6 +730,7 @@ impl Notch {
             notch.pomodoro.checkpoint(Instant::now(), true);
             // Commit the final snapshot before GPUI's short async shutdown window starts.
             notch.clipboard.flush();
+            notch.notes.flush();
             let screen_time = notch.shutdown_screen_time();
             async move {
                 if let Some(done) = screen_time {
@@ -830,6 +837,19 @@ impl Notch {
             }
         })
         .detach();
+        let music_player = cx.new(|_| MusicPlayer::new(style));
+        cx.subscribe(
+            &music_player,
+            |this, _, art: &super::music_player::ArtworkChanged, cx| {
+                let visible =
+                    this.mode == Mode::Expanded(Some(Page::Music)) && this.calendar.is_none();
+                this.panorama.replace(art.0.clone(), visible, cx);
+                if visible {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         let mut notch = Self {
             palette: style.0,
             theme_transition: super::palette::ThemeTransition::new(style.0),
@@ -876,7 +896,8 @@ impl Notch {
             clock,
             ambient: None,
             calendar: None,
-            music_player: cx.new(|_| MusicPlayer::new(style)),
+            music_player,
+            panorama: Default::default(),
             prayer_schedule: None,
             prayer_refresh: None,
             prayer_reminders,
@@ -886,6 +907,7 @@ impl Notch {
             shelf,
             clipboard,
             tasks: tasks::TaskPanel::new(cx),
+            notes: notes::Notes::new(cx),
             screen_time: screen_time::ScreenTime::default(),
             flyout: None,
             search: search::Search::new(cx),
@@ -1008,12 +1030,19 @@ impl Notch {
         self.keyboard_open = true;
         self.suppress_hover = false;
         self.hover_timer = None;
-        self.page_switch = None;
         self.closing_panel = None;
         match key {
             Shortcut::Next => self.switch_page(PageDirection::Right, cx),
             Shortcut::Previous => self.switch_page(PageDirection::Left, cx),
+            Shortcut::Music | Shortcut::Search | Shortcut::Clipboard
+                if self.calendar.is_none() && matches!(self.mode, Mode::Expanded(Some(_))) =>
+            {
+                if let Some(page) = shortcut_page(key) {
+                    self.select_notch_page(page, cx);
+                }
+            }
             _ => {
+                self.page_switch = None;
                 self.calendar = None;
                 self.set_mode(self.hover_mode(), cx);
                 if key == Shortcut::Calendar && self.calendar.is_none() {
@@ -1237,7 +1266,11 @@ impl Notch {
                 .input
                 .update(cx, |input, cx| input.select_all(cx));
         }
+        if mode != Mode::Expanded(Some(Page::Search)) {
+            self.search.wheel.cancel();
+        }
         if mode != Mode::Expanded(Some(Page::Clipboard)) {
+            self.clipboard.wheel.cancel();
             self.clipboard.gesture = None;
         }
         let music_visible = mode == Mode::Expanded(Some(Page::Music));
@@ -1288,6 +1321,8 @@ impl Notch {
             self.reactive_wave = ReactiveWave::default();
         }
         self.sync_prayer_refresh(cx);
+        self.notes
+            .set_open(mode == Mode::Expanded(Some(Page::Notes)), cx);
         if mode != Mode::Expanded(Some(Page::Tasks)) {
             self.tasks.close();
         }
@@ -2455,16 +2490,19 @@ impl Notch {
         self.sync_controls(cx);
         self.sync_task_manager(window, cx);
         self.sync_search(cx);
-        let page_transition = self.page_switch.and_then(|(started, previous)| {
-            page_transition_frame(now.saturating_duration_since(started))
-                .map(|frame| (frame, previous))
-        });
+        let reduced = cx.reduce_motion();
+        let page_transition = self
+            .page_switch
+            .as_ref()
+            .filter(|switch| {
+                !reduced
+                    && self.mode == Mode::Expanded(Some(switch.target))
+                    && self.calendar.is_none()
+            })
+            .and_then(|switch| switch.sample(now));
         if page_transition.is_none() {
             self.page_switch = None;
         }
-        let page_opacity = page_transition
-            .as_ref()
-            .map_or(1.0, |(frame, _)| frame.opacity);
         let settings = self.appearance.read(cx);
         let theme = self.palette;
         let minimal_color = settings.minimal_color;
@@ -2499,6 +2537,7 @@ impl Notch {
         let search_height = page_height(Page::Search);
         let controls_height = page_height(Page::Controls);
         let task_height = page_height(Page::TaskManager);
+        let notes_height = page_height(Page::Notes);
         let tasks_height = page_height(Page::Tasks);
         let timer_height = page_height(Page::Timer);
         let screen_time_height = page_height(Page::ScreenTime);
@@ -2582,14 +2621,26 @@ impl Notch {
             )
         };
         let current_size = (self.width, self.height);
-        if target != self.target_size {
+        if reduced {
+            self.animation = None;
+            self.target_size = target;
+            (self.width, self.height) = target;
+        } else if target != self.target_size {
             let expanding =
                 target.1 > self.height || (target.1 == self.height && target.0 > self.width);
-            let duration = Duration::from_millis(settings.animation.duration_ms(expanding).into());
+            let duration =
+                Duration::from_millis(settings.animation.notch_duration_ms(expanding).into());
             self.target_size = target;
             self.animation = (current_size != target).then(|| {
-                if brightness.is_some() || was_brightness || matches!(self.mode, Mode::Preview(_)) {
+                if page_transition.is_some() {
+                    SizeAnimation::smooth(current_size, target, now, PAGE_SWITCH_DURATION)
+                } else if brightness.is_some()
+                    || was_brightness
+                    || matches!(self.mode, Mode::Preview(_))
+                {
                     SizeAnimation::smooth(current_size, target, now, duration)
+                } else if settings.animation.style == crate::appearance::MotionStyle::SoftSpring {
+                    SizeAnimation::spring(current_size, target, now, duration)
                 } else {
                     SizeAnimation::new(current_size, target, now, duration)
                 }
@@ -2615,28 +2666,26 @@ impl Notch {
         let closing = self.closing_panel;
         let shown_mode = closing.map_or(self.mode, |panel| panel.mode);
         let shown_calendar = closing.map_or(self.calendar, |panel| panel.calendar);
-        let visible_page = match (shown_mode, &page_transition) {
-            (Mode::Expanded(_), Some((frame, previous))) if !frame.incoming => Some(*previous),
-            (Mode::Expanded(page), _) => page,
+        let visible_page = match shown_mode {
+            Mode::Expanded(page) => page,
             _ => None,
         }
         .filter(|page| settings.page_visible(*page) || self.height_preview == Some(*page));
-        // The outgoing page keeps its own geometry until its fade finishes.
-        let top_inset = if shown_calendar.is_some() || shown_mode == Mode::Notifications {
-            0.
-        } else {
-            match visible_page {
-                Some(Page::PrayerTimes) => {
-                    (page_height(Page::PrayerTimes) - crate::notch_geometry::PANEL_HEIGHT).max(0.)
-                        * 0.5
-                }
-                Some(Page::Pomodoro) => {
-                    (page_height(Page::Pomodoro) - pomodoro::HEIGHT).max(0.) * 0.5
-                }
-                _ => 0.,
-            }
+        let prayer_inset =
+            (page_height(Page::PrayerTimes) - crate::notch_geometry::PANEL_HEIGHT).max(0.) * 0.5;
+        let pomodoro_inset = (page_height(Page::Pomodoro) - pomodoro::HEIGHT).max(0.) * 0.5;
+        let inset_for = |page| match page {
+            Page::PrayerTimes => prayer_inset,
+            Page::Pomodoro => pomodoro_inset,
+            _ => 0.,
         };
-        let prayer_visible = visible_page == Some(Page::PrayerTimes);
+        let top_inset = visible_page
+            .filter(|_| shown_calendar.is_none())
+            .map_or(0., inset_for);
+        let prayer_visible = visible_page == Some(Page::PrayerTimes)
+            || page_transition
+                .as_ref()
+                .is_some_and(|layers| layers.iter().any(|l| l.page == Page::PrayerTimes));
         self.hold_preview(preview_duration, cx);
         let prayer = if prayer_visible || self.mode == Mode::Expanded(Some(Page::PrayerTimes)) {
             let now = Utc::now();
@@ -2698,6 +2747,8 @@ impl Notch {
                 shelf_height
             } else if visible_page == Some(Page::Clipboard) {
                 clipboard_height
+            } else if visible_page == Some(Page::Notes) {
+                notes_height
             } else if visible_page == Some(Page::Tasks) {
                 tasks_height
             } else if visible_page == Some(Page::Timer) {
@@ -2755,8 +2806,7 @@ impl Notch {
         } else {
             ((panel_expansion - 0.55) / 0.40).clamp(0.0, 1.0)
         };
-        let content_opacity = player_opacity * page_opacity;
-        let page_body_visible = shown_calendar.is_none() && content_opacity > 0.0;
+        let page_body_visible = shown_calendar.is_none() && player_opacity > 0.0;
         self.list_images
             .begin_frame(visible_page.filter(|_| page_body_visible), window);
         // Route keys to Search regardless of how the page was opened.
@@ -2773,6 +2823,26 @@ impl Notch {
         let radius = px((layout.closed_corners as f32 * (1. - expansion)
             + layout.open_corners as f32 * expansion)
             .min(self.height / 2.));
+        let music_opacity = if !page_body_visible {
+            0.
+        } else if let Some(layers) = &page_transition {
+            layers
+                .iter()
+                .find(|l| l.page == Page::Music)
+                .map_or(0., |l| l.opacity * player_opacity)
+        } else if visible_page == Some(Page::Music) {
+            player_opacity
+        } else {
+            0.
+        };
+        let panorama = self.panorama.render(
+            music_opacity,
+            radius,
+            layout.floating,
+            theme.light(),
+            window,
+            cx,
+        );
         let notch = div()
             .id("notch")
             .absolute()
@@ -2798,7 +2868,8 @@ impl Notch {
             .rounded_b(radius)
             .when(layout.floating, |n| n.rounded_t(radius))
             .text_color(rgb(theme.ink()))
-            .font_weight(FontWeight(600.0));
+            .font_weight(FontWeight(600.0))
+            .children(panorama);
 
         if standalone_timer {
             let opacity = ((width - 190.) / 80.).clamp(0., 1.);
@@ -3083,7 +3154,7 @@ impl Notch {
                     self.pomodoro_prompt(cx)
                 })
             })
-            .when(top_inset > 0., |n| {
+            .when(top_inset > 0. && page_transition.is_none(), |n| {
                 n.child(div().flex_none().h(px(top_inset)))
             })
             .when_some(shown_calendar, |notch, calendar| {
@@ -3097,130 +3168,89 @@ impl Notch {
                     .opacity(player_opacity),
                 )
             })
-            .when(
-                visible_page == Some(Page::Music) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .opacity(content_opacity)
-                            .child(self.music_player.clone()),
-                    )
-                },
-            )
             .when_some(
-                prayer.filter(|_| page_body_visible),
-                |notch, (schedule, now)| {
-                    notch.child(
-                        prayer_times::panel(schedule, now, theme)
-                            .relative()
+                visible_page.filter(|_| page_body_visible),
+                |notch, current| {
+                    let mut panel = |page: Page| match page {
+                        Page::Music => div().child(self.music_player.clone()).into_any_element(),
+                        Page::PrayerTimes => div()
+                            .when_some(prayer, |d, (schedule, time)| {
+                                d.child(prayer_times::panel(schedule, time, theme))
+                            })
+                            .into_any_element(),
+                        Page::Pomodoro => {
+                            self.pomodoro_panel(now, page_width, cx).into_any_element()
+                        }
+                        Page::Timer => self
+                            .timer_panel(now, page_width, timer_height, cx)
+                            .into_any_element(),
+                        Page::FileShelf => self
+                            .shelf_panel(page_width, shelf_height, cx)
+                            .into_any_element(),
+                        Page::Clipboard => self
+                            .clipboard_panel(page_width, clipboard_height, window, cx)
+                            .into_any_element(),
+                        Page::Notes => self
+                            .notes_panel(page_width, notes_height, window, cx)
+                            .into_any_element(),
+                        Page::Tasks => self
+                            .tasks_panel(page_width, tasks_height, cx)
+                            .into_any_element(),
+                        Page::ScreenTime => self
+                            .screen_time_panel(page_width, screen_time_height, cx)
+                            .into_any_element(),
+                        Page::Controls => self
+                            .controls_panel(page_width, controls_height, cx)
+                            .into_any_element(),
+                        Page::TaskManager => self
+                            .task_manager_panel(page_width, task_height, cx)
+                            .into_any_element(),
+                        Page::Search => self
+                            .search_panel(page_width, search_height, window, cx)
+                            .into_any_element(),
+                    };
+                    let body = |page: Page| {
+                        div()
+                            .id(("notch-page", page as usize))
                             .flex_none()
-                            .opacity(content_opacity),
-                    )
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .w(px(page_width))
+                    };
+                    let Some(layers) = page_transition.as_ref() else {
+                        return notch
+                            .child(body(current).opacity(player_opacity).child(panel(current)));
+                    };
+                    let mut stack = div()
+                        .relative()
+                        .flex_none()
+                        .overflow_hidden()
+                        .w(px(page_width))
+                        .h(px((self.height - reserved).max(0.)));
+                    // Keep outgoing layers behind a hit-test barrier. The live destination
+                    // stays interactive and keeps its element IDs throughout the fade.
+                    for layer in layers
+                        .iter()
+                        .filter(|l| l.page != current)
+                        .chain(layers.iter().filter(|l| l.page == current))
+                    {
+                        if layer.page == current {
+                            stack = stack.child(div().absolute().inset_0().occlude());
+                        }
+                        let inset = inset_for(layer.page);
+                        stack = stack.child(
+                            body(layer.page)
+                                .absolute()
+                                .top(px(inset))
+                                .left(px(layer.x))
+                                .opacity(layer.opacity * player_opacity)
+                                .child(panel(layer.page)),
+                        );
+                    }
+                    notch.child(stack)
                 },
             )
-            .when(
-                visible_page == Some(Page::Pomodoro) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.pomodoro_panel(now, page_width, cx)
-                            .relative()
-                            .flex_none()
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(
-                visible_page == Some(Page::Timer) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.timer_panel(now, page_width, timer_height, cx)
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(
-                visible_page == Some(Page::FileShelf) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.shelf_panel(page_width, shelf_height, cx)
-                            .relative()
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(
-                visible_page == Some(Page::Clipboard) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.clipboard_panel(page_width, clipboard_height, cx)
-                            .relative()
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(
-                visible_page == Some(Page::Tasks) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.tasks_panel(page_width, tasks_height, cx)
-                            .relative()
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(
-                visible_page == Some(Page::ScreenTime) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.screen_time_panel(page_width, screen_time_height, cx)
-                            .relative()
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(
-                visible_page == Some(Page::Controls) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.controls_panel(page_width, controls_height, cx)
-                            .relative()
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(
-                visible_page == Some(Page::TaskManager) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.task_manager_panel(page_width, task_height, cx)
-                            .relative()
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(
-                visible_page == Some(Page::Search) && page_body_visible,
-                |notch| {
-                    notch.child(
-                        self.search_panel(page_width, search_height, window, cx)
-                            .relative()
-                            .opacity(content_opacity),
-                    )
-                },
-            )
-            .when(page_transition.is_some(), |notch| {
-                notch.child(
-                    div()
-                        .absolute()
-                        .top(px(panel_top))
-                        .bottom(px(footer_height))
-                        .left(px(PAGE_ARROW_WIDTH))
-                        .right(px(PAGE_ARROW_WIDTH))
-                        .occlude(),
-                )
-            })
             .when(show_navigation, |notch| {
                 notch
                     .child(self.page_arrow(PageDirection::Left, player_opacity, cx))

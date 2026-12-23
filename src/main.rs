@@ -64,24 +64,6 @@ fn main() {
         }
         let width = settings.layout.closed_width as f32;
         let height = settings.layout.closed_height as f32;
-        cx.spawn(async move |cx| {
-            let executor = cx.background_executor().clone();
-            let watch = executor.spawn(async { windows::wallpaper::watch() }).await;
-            loop {
-                if executor.spawn(async { windows::wallpaper::load() }).await {
-                    cx.update(App::refresh_windows);
-                }
-                let Some((_, events)) = &watch else {
-                    break;
-                };
-                if events.recv().await.is_err() {
-                    break;
-                }
-                executor.timer(std::time::Duration::from_millis(300)).await;
-                let _ = events.try_recv();
-            }
-        })
-        .detach();
         if !windows::startup::is_packaged()
             && let Err(error) = windows::startup::set_portable_enabled(settings.open_on_startup)
         {
@@ -103,6 +85,7 @@ fn main() {
         let origin = notch_origin(monitor.bounds, surface.width, settings.gap());
         let bounds = Bounds::new(origin, surface);
         let appearance = cx.new(|_| settings);
+        ui::observe_wallpaper(&appearance, cx);
 
         cx.open_window(
             WindowOptions {

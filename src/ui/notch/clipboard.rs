@@ -4,6 +4,7 @@ mod storage;
 use crate::ui::button::PressFeedback;
 use std::{
     borrow::Cow,
+    cell::RefCell,
     io::Cursor,
     path::PathBuf,
     rc::Rc,
@@ -29,7 +30,8 @@ use crate::windows::clipboard::{self as native, ImageKind, Payload, Watch};
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(3);
 const GRID_COLUMNS: usize = 3;
-const GRID_GAP: f32 = 4.;
+const GRID_GAP: f32 = 5.;
+const CARD_HEIGHT: f32 = 72.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Category {
@@ -60,6 +62,7 @@ impl Category {
 }
 
 struct Prepared {
+    title: SharedString,
     payload: Arc<Payload>,
     category: Category,
     bytes: usize,
@@ -78,6 +81,7 @@ impl Prepared {
 
     fn prepare(mut payload: Payload, persistent: bool) -> Option<Self> {
         let mut prepared = Self {
+            title: SharedString::default(),
             category: Category::Text,
             bytes: 0,
             thumbnail: None,
@@ -91,7 +95,9 @@ impl Prepared {
             Payload::Text(text) => {
                 prepared.category = text_category(text);
                 prepared.bytes = text.capacity();
-                prepared.search = text.to_lowercase();
+                if !text.is_ascii() {
+                    prepared.search = text.to_lowercase();
+                }
             }
             Payload::Files(paths) => {
                 prepared.category = Category::Files;
@@ -156,14 +162,40 @@ impl Prepared {
                 prepared.thumbnail = Some(thumbnail);
             }
         }
-        prepared.bytes += prepared.search.capacity();
+        let title = match &payload {
+            Payload::Text(text) => text
+                .trim()
+                .chars()
+                .take(240)
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect(),
+            Payload::Files(paths) => file_title(paths),
+            Payload::Image(_) | Payload::CachedPng(_) => prepared
+                .image_dimensions
+                .map_or_else(String::new, |(w, h)| format!("{w}×{h}")),
+        };
+        let title = if title.is_empty() {
+            "Whitespace".into()
+        } else {
+            title
+        };
+        prepared.bytes += prepared.search.capacity() + title.len();
+        prepared.title = title.into();
         prepared.payload = Arc::new(payload);
         Some(prepared)
     }
 
     fn matches(&self, category: Category, query: &str) -> bool {
-        (category == Category::All || category == self.category)
-            && (query.is_empty() || self.search.contains(query))
+        if category != Category::All && category != self.category {
+            return false;
+        }
+        if query.is_empty() {
+            return true;
+        }
+        match self.payload.as_ref() {
+            Payload::Text(text) if self.search.is_empty() => ascii_contains(text, query),
+            _ => self.search.contains(query),
+        }
     }
 
     fn same_content(&self, other: &Self) -> bool {
@@ -173,6 +205,36 @@ impl Prepared {
             _ if self.image_hash.is_some() => self.image_hash == other.image_hash,
             _ => false,
         }
+    }
+}
+
+// The query has already been lowercased. Fold ASCII clips in overlapping
+// windows only on filter changes, without retaining a second copy of each clip.
+fn ascii_contains(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if query.len() > text.len() || !query.is_ascii() {
+        return false;
+    }
+    let mut buf = [0u8; 8192];
+    if query.len() > buf.len() / 2 {
+        return text.to_ascii_lowercase().contains(query);
+    }
+    let finder = memchr::memmem::Finder::new(query);
+    let mut remaining = text.as_bytes();
+    loop {
+        let len = remaining.len().min(buf.len());
+        let part = &mut buf[..len];
+        part.copy_from_slice(&remaining[..len]);
+        part.make_ascii_lowercase();
+        if finder.find(part).is_some() {
+            return true;
+        }
+        if len == remaining.len() {
+            return false;
+        }
+        remaining = &remaining[len - (query.len() - 1)..];
     }
 }
 
@@ -326,9 +388,49 @@ struct Entry {
 struct History {
     entries: Vec<Entry>,
     next_id: usize,
+    filter: RefCell<Option<Filter>>,
+}
+
+struct Filter {
+    query: String,
+    category: Category,
+    order: Vec<usize>,
+    indices: Arc<[usize]>,
 }
 
 impl History {
+    // Entry contents are immutable; re-copy, deletion and trimming can change
+    // the order without changing the number of entries.
+    fn filtered(&self, category: Category, query: &str) -> Arc<[usize]> {
+        let query = query.trim();
+        let mut cached = self.filter.borrow_mut();
+        if let Some(filter) = cached.as_ref()
+            && filter.category == category
+            && filter.query == query
+            && filter
+                .order
+                .iter()
+                .copied()
+                .eq(self.entries.iter().map(|e| e.id))
+        {
+            return filter.indices.clone();
+        }
+        let lower = query.to_lowercase();
+        let indices: Arc<[usize]> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| entry.data.matches(category, &lower).then_some(i))
+            .collect();
+        *cached = Some(Filter {
+            category,
+            query: query.to_owned(),
+            order: self.entries.iter().map(|e| e.id).collect(),
+            indices: indices.clone(),
+        });
+        indices
+    }
+
     fn trim(&mut self, limit: usize) -> bool {
         let changed = self.entries.len() > limit;
         while self.entries.len() > limit {
@@ -423,6 +525,9 @@ pub(super) struct Clipboard {
     category: Category,
     pub(super) search: Entity<TextInput>,
     scroll: UniformListScrollHandle,
+    filters: super::filters::FilterRail,
+    reveal: super::filters::Reveal,
+    pub(super) wheel: crate::ui::scrollbar::Wheel,
     clear_until: Option<Instant>,
     status: Option<&'static str>,
     status_timer: Option<Task<()>>,
@@ -449,9 +554,13 @@ impl Clipboard {
         cx: &mut Context<Notch>,
     ) -> Self {
         let owner = cx.weak_entity();
-        let search =
-            cx.new(|cx| TextInput::new("clipboard-search", "Search history", cx).in_notch(owner));
+        let search = cx.new(|cx| {
+            TextInput::new("clipboard-search", "Find a clip", cx)
+                .search_field()
+                .in_notch(owner)
+        });
         cx.subscribe(&search, |notch, _, _: &TextChanged, cx| {
+            notch.clipboard.wheel.cancel();
             notch
                 .clipboard
                 .scroll
@@ -547,6 +656,9 @@ impl Clipboard {
             category: Category::All,
             search,
             scroll: UniformListScrollHandle::new(),
+            filters: Default::default(),
+            reveal: Default::default(),
+            wheel: Default::default(),
             clear_until: None,
             status: None,
             status_timer: None,
@@ -630,6 +742,7 @@ impl Clipboard {
         if let Some(store) = self.store.take() {
             self.storage_error = !store.flush().recv_blocking().unwrap_or(false);
         }
+        self.history.filter.get_mut().take();
         for entry in &mut self.history.entries {
             if let Some(image) = entry.thumbnail.take() {
                 cx.drop_image(image, None);
@@ -646,7 +759,11 @@ impl Clipboard {
         let mut images = Vec::new();
         for entry in &mut self.history.entries {
             match entry.data.payload.as_ref() {
-                Payload::Text(text) => entry.data.search = text.to_lowercase(),
+                Payload::Text(text) => {
+                    if !text.is_ascii() {
+                        entry.data.search = text.to_lowercase();
+                    }
+                }
                 Payload::Files(paths) => {
                     entry.data.search = paths
                         .iter()
@@ -839,6 +956,7 @@ impl Notch {
             if let Some(watch) = &self.clipboard.watch {
                 watch.discard_pending();
             }
+            self.clipboard.wheel.cancel();
             self.clipboard.history.entries.retain(|entry| entry.pinned);
             self.clipboard.save_history(cx);
             self.clipboard
@@ -849,7 +967,7 @@ impl Notch {
                 .set_offset(point(px(0.), px(0.)));
             self.clipboard_message("Unpinned items cleared", cx);
         } else {
-            self.clipboard_message("Click Clear again to remove unpinned items", cx);
+            self.clipboard_message("Click the trash icon again to remove unpinned items", cx);
             self.clipboard.clear_until = Some(Instant::now() + CLEAR_TIMEOUT);
         }
     }
@@ -950,36 +1068,30 @@ impl Notch {
         &self,
         width: f32,
         height: f32,
+        window: &mut Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = self.palette;
         let clipboard = &self.clipboard;
         let body_width = (width - 2.0 * PAGE_ARROW_WIDTH).max(1.0);
-        let query = clipboard.search.read(cx).value().trim().to_lowercase();
-        let entries: Vec<_> = clipboard
+        let entries = clipboard
             .history
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(i, entry)| entry.data.matches(clipboard.category, &query).then_some(i))
-            .collect();
+            .filtered(clipboard.category, clipboard.search.read(cx).value());
         let list = if entries.is_empty() {
-            div().flex_1().flex().child(
-                div()
-                    .m_auto()
-                    .text_size(px(12.))
-                    .text_color(rgb(self.palette.muted()))
-                    .child(if clipboard.loading {
-                        "Loading clipboard history…"
-                    } else if clipboard.watch.is_none() {
-                        "Clipboard history unavailable"
-                    } else if clipboard.history.entries.is_empty() && clipboard.paused {
-                        "Clipboard capture paused"
-                    } else if clipboard.history.entries.is_empty() {
-                        "Copied items will appear here"
-                    } else {
-                        "No matching items"
-                    }),
+            super::filters::empty(
+                theme,
+                "clipboard.svg",
+                if clipboard.loading {
+                    "Loading clipboard history…"
+                } else if clipboard.watch.is_none() {
+                    "Clipboard history unavailable"
+                } else if clipboard.history.entries.is_empty() && clipboard.paused {
+                    "Clipboard capture paused"
+                } else if clipboard.history.entries.is_empty() {
+                    "Copied items will appear here"
+                } else {
+                    "No matching items"
+                },
             )
         } else {
             let width =
@@ -997,7 +1109,7 @@ impl Notch {
                             let tiles = entries.iter().skip(row * GRID_COLUMNS).take(GRID_COLUMNS);
                             div()
                                 .w_full()
-                                .h(px(78. + GRID_GAP))
+                                .h(px(CARD_HEIGHT + GRID_GAP))
                                 .flex()
                                 .gap(px(GRID_GAP))
                                 .children(tiles.map(|&i| {
@@ -1007,16 +1119,34 @@ impl Notch {
                         .collect()
                 },
             );
-            crate::ui::scrollbar::with_scrollbar(theme, "clipboard-bar", rows, &clipboard.scroll)
+            let handle = clipboard.scroll.0.borrow().base_handle.clone();
+            clipboard.wheel.advance(&handle, window, cx);
+            clipboard.wheel.wrap(
+                crate::ui::scrollbar::with_scrollbar(
+                    theme,
+                    "clipboard-bar",
+                    rows,
+                    &clipboard.scroll,
+                ),
+                handle,
+            )
         };
-        let filters =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(3.))
-                .children(Category::OPTIONS.into_iter().map(|(category, label)| {
-                    button(theme, label, clipboard.category == category).on_press(cx.listener(
-                        move |notch, _, _, cx| {
+        let widths = [32., 39., 43., 53., 39.];
+        let index = Category::OPTIONS
+            .iter()
+            .position(|(c, _)| *c == clipboard.category)
+            .unwrap();
+        let filters = clipboard
+            .filters
+            .render(theme, widths, index, window, cx)
+            .children(Category::OPTIONS.into_iter().zip(widths).map(
+                |((category, label), width)| {
+                    super::filters::segment(theme, label, width, clipboard.category == category)
+                        .on_press(cx.listener(move |notch, _, _, cx| {
+                            notch.clipboard.wheel.cancel();
+                            if notch.clipboard.category != category {
+                                notch.clipboard.reveal.start();
+                            }
                             notch.clipboard.category = category;
                             notch
                                 .clipboard
@@ -1026,9 +1156,9 @@ impl Notch {
                                 .base_handle
                                 .set_offset(point(px(0.), px(0.)));
                             cx.notify();
-                        },
-                    ))
-                }));
+                        }))
+                },
+            ));
         let can_clear = clipboard.history.entries.iter().any(|entry| !entry.pinned);
         let clear_armed = clipboard
             .clear_until
@@ -1040,23 +1170,18 @@ impl Notch {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(7.))
-            .pb(px(5.))
+            .gap(px(8.))
+            .pt(px(5.))
+            .pb(px(3.))
             .overflow_hidden()
             .child(
                 div()
                     .flex()
                     .flex_none()
-                    .flex_wrap()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(7.))
+                    .child(div().flex_1().min_w_0().child(clipboard.search.clone()))
                     .child(filters)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(98.))
-                            .child(clipboard.search.clone()),
-                    )
                     .child(
                         div()
                             .flex()
@@ -1064,7 +1189,17 @@ impl Notch {
                             .child(
                                 button(
                                     theme,
-                                    if clipboard.paused { "Resume" } else { "Pause" },
+                                    if clipboard.paused {
+                                        "play.svg"
+                                    } else {
+                                        "pause.svg"
+                                    },
+                                    if clipboard.paused {
+                                        "Resume capture"
+                                    } else {
+                                        "Pause capture"
+                                    },
+                                    false,
                                     clipboard.paused,
                                 )
                                 .on_press(cx.listener(
@@ -1077,13 +1212,21 @@ impl Notch {
                                     },
                                 )),
                             )
-                            .when(can_clear, |toolbar| {
-                                toolbar.child(button(theme, "Clear", clear_armed).on_press(
-                                    cx.listener(|notch, _, _, cx| {
+                            .child(
+                                button(
+                                    theme,
+                                    "trash.svg",
+                                    "Clear unpinned clips",
+                                    false,
+                                    clear_armed,
+                                )
+                                .when(!can_clear, |b| b.opacity(0.36).cursor_default())
+                                .when(can_clear, |b| {
+                                    b.on_press(cx.listener(|notch, _, _, cx| {
                                         notch.clear_clipboard_history(cx);
-                                    }),
-                                ))
-                            }),
+                                    }))
+                                }),
+                            ),
                     ),
             )
             .when_some(
@@ -1100,7 +1243,7 @@ impl Notch {
                     )
                 },
             )
-            .child(list)
+            .child(clipboard.reveal.apply(list, window, cx))
     }
 
     fn clipboard_row(
@@ -1114,40 +1257,41 @@ impl Notch {
         let id = entry.id;
         let kind = entry.data.category.kind();
         let text_card = entry.data.category == Category::Text;
-        let title = match entry.data.payload.as_ref() {
-            Payload::Text(text) => text
-                .trim()
-                .chars()
-                .take(240)
-                .map(|ch| if ch.is_control() { ' ' } else { ch })
-                .collect(),
-            Payload::Files(paths) => file_title(paths),
-            Payload::Image(_) | Payload::CachedPng(_) => entry
-                .data
-                .image_dimensions
-                .map_or_else(String::new, |(w, h)| format!("{w}×{h}")),
+        let (symbol, tint) = match entry.data.category {
+            Category::Links => (
+                "open-external.svg",
+                if theme.light() { 0x006c61 } else { 0x68debd },
+            ),
+            Category::Files => (
+                "search-folder.svg",
+                if theme.light() { 0x865400 } else { 0xf1bf70 },
+            ),
+            Category::Images => ("search-image.svg", theme.accent()),
+            _ => (
+                "search-document.svg",
+                if theme.light() { 0x255bb7 } else { 0x95c4ff },
+            ),
         };
-        let title = if title.is_empty() {
-            "Whitespace".into()
-        } else {
-            title
-        };
+        let title = entry.data.title.clone();
         let missing = entry.data.missing;
         div()
             .id(("clipboard-row", id))
             .when(self.clipboard.dragging == Some(id), |row| row.opacity(0.62))
             .relative()
             .w(px(body_width))
-            .h(px(78.))
+            .h(px(CARD_HEIGHT))
             .flex_none()
             .flex()
             .items_start()
             .gap(px(3.))
-            .rounded_md()
+            .rounded(px(12.))
             .bg(rgb(theme.card))
             .text_color(rgb(theme.ink()))
             .border_1()
-            .border_color(rgb(theme.border))
+            .border_color(rgba(theme.overlay(0x16)))
+            .when(entry.pinned, |d| {
+                d.border_color(rgba(theme.accent() << 8 | 0x99))
+            })
             .overflow_hidden()
             .hover(|row| row.bg(rgb(theme.hover)).border_color(rgb(theme.accent())))
             .child(
@@ -1156,7 +1300,7 @@ impl Notch {
                     .flex_1()
                     .min_w_0()
                     .relative()
-                    .when(entry.thumbnail.is_none(), |d| d.p(px(5.)))
+                    .when(entry.thumbnail.is_none(), |d| d.px(px(9.)).pt(px(5.)))
                     .h_full()
                     .group("clipboard-content")
                     .cursor_pointer()
@@ -1181,23 +1325,36 @@ impl Notch {
                     .when(entry.thumbnail.is_none(), |d| {
                         d.child(
                             div()
-                                .h(px(20.))
+                                .h(px(21.))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .pr(px(40.))
                                 .text_size(px(10.))
-                                .text_color(rgb(theme.muted()))
-                                .child(drag_caption(kind)),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(tint))
+                                .child(
+                                    svg()
+                                        .path(symbol)
+                                        .size(px(13.))
+                                        .flex_none()
+                                        .text_color(rgb(tint)),
+                                )
+                                .child(div().flex_1().min_w_0().child(drag_caption(kind))),
                         )
                         .child(
                             div()
                                 .text_size(px(12.))
+                                .font_weight(FontWeight::NORMAL)
                                 .when(text_card, |text| {
-                                    text.whitespace_normal().line_height(px(15.)).line_clamp(3)
+                                    text.whitespace_normal().line_height(px(14.)).line_clamp(3)
                                 })
                                 .when(!text_card, |text| text.truncate())
                                 .child(title.clone()),
                         )
                     })
                     .when_some(entry.thumbnail.clone(), |row, thumbnail| {
-                        row.h(px(76.))
+                        row.h(px(CARD_HEIGHT - 2.))
                             .child(
                                 img(self.list_images.visible(thumbnail))
                                     .size_full()
@@ -1209,12 +1366,12 @@ impl Notch {
                                     .top_0()
                                     .left_0()
                                     .w_full()
-                                    .h(px(25.))
+                                    .h(px(29.))
                                     .bg(gpui::rgba((theme.card << 8) | 0xee))
                                     .flex()
                                     .items_center()
                                     .pl(px(5.))
-                                    .pr(px(66.))
+                                    .pr(px(52.))
                                     .text_size(px(10.))
                                     .child(drag_caption(title)),
                             )
@@ -1232,14 +1389,16 @@ impl Notch {
                 div()
                     .absolute()
                     .occlude()
-                    .right(px(3.))
-                    .top(px(1.))
+                    .right(px(4.))
+                    .top(px(4.))
                     .flex()
-                    .gap(px(3.))
+                    .gap(px(1.))
                     .child(
                         button(
                             theme,
+                            "menu-pin.svg",
                             if entry.pinned { "Unpin" } else { "Pin" },
+                            true,
                             entry.pinned,
                         )
                         .on_press(window.listener_for(
@@ -1260,9 +1419,8 @@ impl Notch {
                             },
                         )),
                     )
-                    .child(button(theme, "×", false).on_press(window.listener_for(
-                        entity,
-                        move |notch, _, _, cx| {
+                    .child(button(theme, "x.svg", "Remove clip", true, false).on_press(
+                        window.listener_for(entity, move |notch, _, _, cx| {
                             cx.stop_propagation();
                             notch
                                 .clipboard
@@ -1271,8 +1429,8 @@ impl Notch {
                                 .retain(|entry| entry.id != id);
                             notch.clipboard.save_history(cx);
                             cx.notify();
-                        },
-                    ))),
+                        }),
+                    )),
             )
     }
 }
@@ -1320,26 +1478,39 @@ fn file_title(paths: &[PathBuf]) -> String {
     }
 }
 
-fn button(theme: crate::ui::palette::Palette, label: &'static str, active: bool) -> Stateful<Div> {
+fn button(
+    theme: crate::ui::palette::Palette,
+    icon: &'static str,
+    label: &'static str,
+    small: bool,
+    active: bool,
+) -> Stateful<Div> {
+    let color = if icon == "trash.svg" && active {
+        theme.warning()
+    } else if active {
+        theme.ink()
+    } else {
+        theme.muted()
+    };
     div()
         .id(label)
+        .tooltip(crate::ui::settings::tip(label))
         .flex_none()
-        .px(px(6.))
-        .h(px(23.))
+        .size(px(if small { 21. } else { 30. }))
         .flex()
         .items_center()
+        .justify_center()
         .cursor_pointer()
-        .rounded_md()
-        .text_size(px(11.))
-        .bg(rgb(if active {
-            theme.selected
-        } else {
-            theme.control
-        }))
-        .when(active, |b| b.font_weight(FontWeight::SEMIBOLD))
-        .text_color(rgb(theme.ink()))
-        .hover(|button| button.bg(rgb(theme.hover)))
-        .child(label)
+        .rounded(px(if small { 7. } else { 10. }))
+        .when(!small, |d| d.bg(rgb(theme.card)))
+        .when(active, |d| d.bg(rgb(theme.selected)))
+        .hover(|d| d.bg(rgb(theme.hover)))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(if small { 13. } else { 15. }))
+                .text_color(rgb(color)),
+        )
 }
 
 #[cfg(test)]
@@ -1420,6 +1591,35 @@ mod tests {
         assert!(sentence.matches(Category::Text, "visit"));
         assert!(files.matches(Category::Files, "report"));
         assert_eq!(text_category("https://"), Category::Text);
+    }
+
+    #[test]
+    fn ascii_text_uses_the_payload_and_finds_matches_across_windows() {
+        let clip = Prepared::new(Payload::Text(format!("{}FoObAr", "a".repeat(8190)))).unwrap();
+        assert_eq!(clip.search.capacity(), 0);
+        assert!(clip.matches(Category::All, "foobar"));
+        assert!(clip.matches(Category::Text, &"a".repeat(5000)));
+        assert!(!clip.matches(Category::Text, "barf"));
+        assert!(!clip.matches(Category::Text, "ß"));
+        let unicode = Prepared::new(Payload::Text("ÉCOLE".into())).unwrap();
+        assert!(unicode.matches(Category::Text, "école"));
+    }
+
+    #[test]
+    fn filters_reuse_matches_until_history_changes() {
+        let mut history = History::default();
+        let text = |value: &str| Prepared::new(Payload::Text(value.into())).unwrap();
+        history.insert(text("first"), 3, super::MAX_BYTES);
+        history.insert(text("second"), 3, super::MAX_BYTES);
+        let rows = history.filtered(Category::All, "FIRST");
+        assert_eq!(&*rows, &[1]);
+        assert!(std::sync::Arc::ptr_eq(
+            &rows,
+            &history.filtered(Category::All, " FIRST ")
+        ));
+        history.insert(text("first"), 3, super::MAX_BYTES);
+        assert_eq!(&*history.filtered(Category::All, "FIRST"), &[0]);
+        assert!(history.filtered(Category::Links, "FIRST").is_empty());
     }
 
     #[test]
