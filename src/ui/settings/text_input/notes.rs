@@ -1,3 +1,4 @@
+mod convert;
 use super::{TextChanged, TextInput};
 
 use gpui::{Context, FontStyle, FontWeight, StrikethroughStyle, TextRun, px};
@@ -47,6 +48,8 @@ impl Face {
 #[serde(default)]
 pub(in crate::ui) struct Styles {
     pub rich: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alternate: Option<Box<convert::Alternate>>,
     faces: BTreeMap<usize, Face>,
     paragraphs: BTreeMap<usize, Paragraph>,
 }
@@ -54,13 +57,28 @@ pub(in crate::ui) struct Styles {
 struct Paragraph {
     size: u8,
     heading: bool,
+    #[serde(default)]
+    level: u8,
 }
 impl Styles {
+    // The alternate source is only used on a mode switch. Avoid copying it
+    // into the canvas on every redraw.
+    pub(super) fn for_render(&self) -> Self {
+        Self {
+            rich: self.rich,
+            faces: self.faces.clone(),
+            paragraphs: self.paragraphs.clone(),
+            alternate: None,
+        }
+    }
     pub(super) fn heading(&self, line: usize) -> bool {
         self.paragraphs.get(&line).is_some_and(|p| p.heading)
     }
     pub(in crate::ui) fn empty(&self) -> bool {
-        !self.rich && self.faces.is_empty() && self.paragraphs.is_empty()
+        !self.rich
+            && self.alternate.is_none()
+            && self.faces.is_empty()
+            && self.paragraphs.is_empty()
     }
     fn face(&self, pos: usize) -> Face {
         self.faces
@@ -84,6 +102,7 @@ impl Styles {
         });
     }
     fn replace(&mut self, original: &str, range: Range<usize>, text: &str, typing: Option<Face>) {
+        self.alternate = None;
         if !self.faces.is_empty() || typing.is_some() {
             let before = typing
                 .or_else(|| range.start.checked_sub(1).map(|pos| self.face(pos)))
@@ -184,7 +203,9 @@ struct Snapshot {
 }
 impl Snapshot {
     fn bytes(&self) -> usize {
-        self.text.len() + 64 * (self.styles.paragraphs.len() + self.styles.faces.len() + 1)
+        self.text.len()
+            + self.styles.alternate.as_ref().map_or(0, |a| a.bytes())
+            + 64 * (self.styles.paragraphs.len() + self.styles.faces.len() + 1)
     }
 }
 
@@ -345,7 +366,11 @@ impl TextInput {
     pub(in crate::ui) fn switch_mode(&mut self, cx: &mut Context<Self>) {
         self.checkpoint(None);
         let e = self.editor.as_mut().unwrap();
-        e.styles.rich = !e.styles.rich;
+        e.styles
+            .convert(&mut self.value, &mut self.anchor, &mut self.cursor);
+        self.marked = None;
+        self.drag_start = None;
+        self.wrapped_layout = None;
         e.typing = None;
         self.edited(cx);
     }
@@ -360,6 +385,7 @@ impl TextInput {
                 .matches('\n')
                 .count();
         self.checkpoint(None);
+        self.editor.as_mut().unwrap().styles.alternate = None;
         match tool {
             Heading | Smaller | Larger => {
                 let styles = &mut self.editor.as_mut().unwrap().styles;
@@ -384,7 +410,18 @@ impl TextInput {
                     if size == 13 && !heading {
                         styles.paragraphs.remove(&i);
                     } else {
-                        styles.paragraphs.insert(i, Paragraph { size, heading });
+                        styles.paragraphs.insert(
+                            i,
+                            Paragraph {
+                                size,
+                                heading,
+                                level: if heading {
+                                    styles.paragraphs.get(&i).map_or(1, |p| p.level.max(1))
+                                } else {
+                                    0
+                                },
+                            },
+                        );
                     }
                 }
             }
@@ -512,6 +549,7 @@ impl TextInput {
             "☐"
         };
         self.checkpoint(None);
+        self.editor.as_mut().unwrap().styles.alternate = None;
         self.value.replace_range(pos..pos + len - 1, symbol);
         self.edited(cx);
         true
@@ -583,6 +621,7 @@ mod tests {
             Paragraph {
                 size: 21,
                 heading: true,
+                level: 1,
             },
         );
         style.replace("β", 0..0, "🚀\n", None);

@@ -791,7 +791,7 @@ impl Render for TextInput {
                 strikethrough: None,
             };
             // Caret blinks and scrolling reuse the parsed runs.
-            let rich = self.rich().then(|| self.styles().clone());
+            let rich = self.rich().then(|| self.styles().for_render());
             let runs = if rich.is_none()
                 && self.editor.is_some()
                 && !placeholder

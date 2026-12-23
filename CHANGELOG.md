@@ -2,6 +2,41 @@
 
 User-visible changes to HexNotch and its earlier releases as WiNotch.
 
+## v1.8.1
+
+### Fixed
+
+- Convert note content when switching between Markdown and rich text, rather than only changing the editing mode.
+- Preserve supported formatting during conversion, including headings, bold, italic, strikethrough, lists, and checklists.
+- Preserve original source and formatting when switching back without further edits.
+- Keep cursor and selection positions aligned with converted text.
+- Reset stale composition, drag, and text-layout state after switching modes.
+
+### Improved
+
+- Preserve heading levels during Markdown conversion.
+- Avoid copying saved alternate note content on every rich text redraw.
+- Include retained alternate content in undo-history memory accounting.
+
+## v1.8.0
+
+### Added
+
+- Added a Notes page with multiple notes, editable titles, automatic local saving, and deletion confirmation.
+- Added Markdown editing and preview, including syntax highlighting for code.
+- Added a rich text editor with headings, bold, italic, strikethrough, lists, checklists, paragraph sizes, and font weights.
+- Added undo and redo support for note editing.
+- Added Classic and Soft Spring notch motion options with an animated preview in Settings.
+
+### Improved
+
+- Refined page transitions, including changing direction during an ongoing transition.
+- Added animated filter selections and smoother scrolling in Search and Clipboard.
+- Reorganized the Settings sidebar into groups with animated selection feedback.
+- Refined Settings colors, icons, labels, and page controls.
+- Reduced the search index's memory cache and compacted tracking of outdated entries.
+- Removed the wallpaper watcher from application startup.
+
 ## v1.7.21
 
 ### Fixed
