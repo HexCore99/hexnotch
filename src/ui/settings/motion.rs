@@ -209,7 +209,7 @@ pub(super) fn switch_track(on: bool) -> impl IntoElement {
         },
         |bounds, t, w, _| {
             let color = |a: f32, b: f32| (a + (b - a) * t).round() as u32;
-            let track = (color(71., 48.) << 16) | (color(71., 199.) << 8) | color(74., 89.);
+            let track = (color(76., 110.) << 16) | (color(83., 179.) << 8) | color(100., 255.);
             w.paint_quad(fill(bounds, rgb(track)).corner_radii(px(10.)));
             let stretch = 4. * t * (1. - t) * 3.;
             let origin = bounds.origin
@@ -220,7 +220,7 @@ pub(super) fn switch_track(on: bool) -> impl IntoElement {
             w.paint_quad(
                 fill(
                     Bounds::new(origin, size(px(14. + stretch), px(14.))),
-                    rgb(0xffffff),
+                    rgb((color(248., 17.) << 16) | (color(250., 37.) << 8) | color(255., 59.)),
                 )
                 .corner_radii(px(7.)),
             );

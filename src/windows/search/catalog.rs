@@ -13,7 +13,38 @@ use std::{
 
 const BLOCK: usize = 512 * 1024;
 
-const CACHE_BYTES: usize = 16 * 1024 * 1024;
+// Search stays indexed while the notch is closed. Keep a few blocks for small
+// catalogs and probe selection, then use the existing anonymous backing file.
+const CACHE_BYTES: usize = 4 * BLOCK;
+
+// Changes can touch the last row of every block during a long session. Track
+// obsolete rows with one bit each, allocating nothing for untouched blocks.
+#[derive(Default)]
+struct Obsolete(Vec<u64>);
+
+impl Obsolete {
+    fn mark(&mut self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        let words = end.div_ceil(64);
+        if self.0.len() < words {
+            self.0.resize(words, 0);
+        }
+        for (word, bits) in self.0.iter_mut().enumerate().take(words).skip(start / 64) {
+            let first = start.saturating_sub(word * 64);
+            let last = (end - word * 64).min(64);
+            *bits |= (u64::MAX << first) & (u64::MAX >> (64 - last));
+        }
+    }
+
+    fn contains(&self, row: usize) -> bool {
+        self.0
+            .get(row / 64)
+            .is_some_and(|word| word & (1u64 << (row % 64)) != 0)
+    }
+}
+
 const FOLDER: u32 = 1 << 31;
 // UTF-8 search offset, parent offset, optional original spelling + folder bit.
 // A zero spelling reuses the search text. Parent paths always precede names.
@@ -69,7 +100,7 @@ struct Stored {
     names: usize,
     rows: usize,
     wide: usize,
-    dead: Vec<bool>,
+    dead: Obsolete,
 }
 #[derive(Clone, Copy)]
 struct Location {
@@ -93,7 +124,7 @@ pub(super) struct Catalog {
     resident: usize,
     blocks: Vec<Stored>,
     pending: Block,
-    dead: Vec<bool>,
+    dead: Obsolete,
     // Freeze the initial lookup into a dense array. Only subsequent changes
     // need hash table spare capacity. start == end marks an invalidated slot.
     base: Box<[(u64, Location)]>,
@@ -179,7 +210,7 @@ impl Catalog {
             names: block.names.len(),
             rows: block.rows.len(),
             wide: block.wide.len(),
-            dead: Vec::new(),
+            dead: Obsolete::default(),
         };
         if self.resident + block.bytes() <= budget {
             block.names.shrink_to_fit();
@@ -275,10 +306,7 @@ impl Catalog {
             Some(block) => &mut block.dead,
             None => &mut self.dead,
         };
-        if dead.len() < loc.end as usize {
-            dead.resize(loc.end as usize, false);
-        }
-        dead[loc.start as usize..loc.end as usize].fill(true);
+        dead.mark(loc.start as usize, loc.end as usize);
         self.stale += (loc.end - loc.start) as usize;
     }
 
@@ -288,7 +316,7 @@ impl Catalog {
         i: usize,
         scratch: &'a mut Block,
         probe: Option<&memchr::memmem::Finder<'_>>,
-    ) -> io::Result<Option<(&'a Block, &'a [bool], usize)>> {
+    ) -> io::Result<Option<(&'a Block, &'a Obsolete, usize)>> {
         let (block, dead) = match self.blocks.get(i) {
             None => (&self.pending, &self.dead),
             Some(info) => {
@@ -312,7 +340,7 @@ impl Catalog {
         };
         Ok(probe
             .map_or(Some(0), |f| f.find(block.names.as_bytes()))
-            .map(|pos| (block, dead.as_slice(), pos)))
+            .map(|pos| (block, dead, pos)))
     }
 
     fn directory(&self, path: &Path, mut visit: impl FnMut(Name<'_>, Kind)) -> io::Result<()> {
@@ -382,7 +410,7 @@ impl Catalog {
             let (block, dead, _) = self.load(i, &mut scratch, None)?.unwrap();
             let mut start = 0;
             for rows in block.rows.chunk_by(|a, b| a[1] == b[1]) {
-                if !dead.get(start).copied().unwrap_or(false) {
+                if !dead.contains(start) {
                     let path = PathBuf::from(OsString::from_wide(block.get(rows[0][1])));
                     let mut dir = Directory::default();
                     for (j, [_, _, flags]) in rows.iter().enumerate() {
@@ -455,7 +483,7 @@ impl Catalog {
                         return Ok(false);
                     }
                 }
-                if dead.get(start) == Some(&true) {
+                if dead.contains(start) {
                     continue;
                 }
                 let path = block.get(parent);
@@ -536,7 +564,7 @@ impl Catalog {
                     .rows
                     .get(cursor + 1)
                     .map_or(block.names.len(), |row| row[0] as usize);
-                if !dead.get(cursor).copied().unwrap_or(false) {
+                if !dead.contains(cursor) {
                     if last_parent != Some(parent) {
                         last_parent = Some(parent);
                         let dir = block.get(parent);
@@ -573,6 +601,30 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalidation_preserves_adjacent_rows_across_words() {
+        let mut dead = Obsolete::default();
+        for (a, b) in [
+            (0, 1),
+            (63, 65),
+            (127, 256),
+            (257, 258),
+            (5, 9),
+            (7, 11),
+            (266, 266),
+        ] {
+            dead.mark(a, b);
+        }
+        for i in 0..300 {
+            assert_eq!(
+                dead.contains(i),
+                matches!(i,0|5..=10|63..=64|127..=255|257),
+                "row {i}"
+            );
+        }
+        assert_eq!(dead.0.len(), 5);
+    }
 
     #[test]
     fn sparse_matches_cancel_and_spelling_survives_both_tiers() -> io::Result<()> {

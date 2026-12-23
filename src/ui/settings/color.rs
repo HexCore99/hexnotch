@@ -382,7 +382,7 @@ pub(super) trait ColorPage: Sized + 'static {
             }));
         div()
             .rounded_xl()
-            .bg(rgb(0x28282a))
+            .bg(rgb(super::SURFACE))
             .child(Self::track_color(cx))
             .child(setting_row(
                 label,

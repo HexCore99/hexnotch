@@ -192,7 +192,7 @@ impl Render for FeedbackForm {
             .gap(px(10.))
             .p(px(12.))
             .rounded_xl()
-            .bg(rgb(0x28282a))
+            .bg(rgb(super::SURFACE))
             .child(
                 div()
                     .flex()

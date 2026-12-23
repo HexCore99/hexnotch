@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
-const PAGE_SWITCH_DURATION: Duration = Duration::from_millis(480);
+use crate::appearance::NotchPage as Page;
+pub(super) const PAGE_SWITCH_DURATION: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy)]
 pub(super) enum PageDirection {
@@ -8,25 +9,85 @@ pub(super) enum PageDirection {
     Right,
 }
 
-pub(super) struct PageTransitionFrame {
-    pub incoming: bool,
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Layer {
+    pub page: Page,
     pub opacity: f32,
+    pub x: f32,
 }
 
-pub(super) fn page_transition_frame(elapsed: Duration) -> Option<PageTransitionFrame> {
-    if elapsed >= PAGE_SWITCH_DURATION {
-        return None;
-    }
+pub(super) struct PageSwitch {
+    start: Instant,
+    layers: Vec<Layer>,
+    direction: f32,
+    pub target: Page,
+}
 
-    let progress = elapsed.as_secs_f32() / PAGE_SWITCH_DURATION.as_secs_f32();
-    let incoming = progress >= 0.5;
-    let phase = if incoming {
-        2.0 * progress - 1.0
-    } else {
-        1.0 - 2.0 * progress
-    };
-    let opacity = smoothstep(phase);
-    Some(PageTransitionFrame { incoming, opacity })
+impl PageSwitch {
+    pub fn redirect(
+        old: Option<Self>,
+        previous: Page,
+        target: Page,
+        direction: PageDirection,
+        now: Instant,
+    ) -> Self {
+        let direction = match direction {
+            PageDirection::Right => 1.,
+            PageDirection::Left => -1.,
+        };
+        // Preserve the exact blend on interruption, including when reversing.
+        let mut layers = old
+            .filter(|s| s.target == previous)
+            .and_then(|s| s.sample(now))
+            .unwrap_or_else(|| {
+                vec![Layer {
+                    page: previous,
+                    opacity: 1.,
+                    x: 0.,
+                }]
+            });
+        layers.retain(|l| l.opacity > 0.001 || l.page == target);
+        if !layers.iter().any(|l| l.page == target) {
+            layers.push(Layer {
+                page: target,
+                opacity: 0.,
+                x: direction * 12.,
+            });
+        }
+        Self {
+            start: now,
+            layers,
+            direction,
+            target,
+        }
+    }
+    pub fn valid(&self, visible: impl Fn(Page) -> bool) -> bool {
+        self.layers.iter().all(|l| visible(l.page))
+    }
+    pub fn sample(&self, now: Instant) -> Option<Vec<Layer>> {
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= PAGE_SWITCH_DURATION {
+            return None;
+        }
+        let t = smoothstep(elapsed.as_secs_f32() / PAGE_SWITCH_DURATION.as_secs_f32());
+        Some(
+            self.layers
+                .iter()
+                .map(|l| {
+                    let (opacity, x) = if l.page == self.target {
+                        (1., 0.)
+                    } else {
+                        (0., -12. * self.direction)
+                    };
+                    Layer {
+                        page: l.page,
+                        opacity: l.opacity + (opacity - l.opacity) * t,
+                        x: l.x + (x - l.x) * t,
+                    }
+                })
+                .collect(),
+        )
+    }
 }
 
 pub(super) struct SizeAnimation {
@@ -35,6 +96,7 @@ pub(super) struct SizeAnimation {
     start_time: Instant,
     duration: Duration,
     bounce: bool,
+    spring: bool,
 }
 
 impl SizeAnimation {
@@ -50,6 +112,7 @@ impl SizeAnimation {
             start_time,
             duration,
             bounce: true,
+            spring: false,
         }
     }
 
@@ -61,6 +124,18 @@ impl SizeAnimation {
     ) -> Self {
         Self {
             bounce: false,
+            ..Self::new(from, to, start_time, duration)
+        }
+    }
+
+    pub(super) fn spring(
+        from: (f32, f32),
+        to: (f32, f32),
+        start_time: Instant,
+        duration: Duration,
+    ) -> Self {
+        Self {
+            spring: true,
             ..Self::new(from, to, start_time, duration)
         }
     }
@@ -84,6 +159,16 @@ impl SizeAnimation {
             / self.duration.as_secs_f32();
         let axis = |from: f32, to: f32, limit: f32| {
             let delta = to - from;
+            if self.spring && bounce {
+                // A single small overshoot on opening. Close monotonically into the strip.
+                let u = 1. - phase;
+                let value = if self.to.0 > self.from.0 {
+                    1. + u * u * (0.65 - 1.65 * u)
+                } else {
+                    1. - u * u * u * (1. + 3. * phase)
+                };
+                return from + delta * value;
+            }
             if !bounce {
                 return from + delta * progress;
             }
@@ -170,18 +255,57 @@ mod tests {
     }
 
     #[test]
-    fn page_switch_changes_content_only_when_invisible() {
-        for (ms, incoming, opacity) in [
-            (0, false, 1.0),
-            (120, false, 0.5),
-            (240, true, 0.0),
-            (360, true, 0.5),
-            (479, true, 1.0),
-        ] {
-            let frame = page_transition_frame(Duration::from_millis(ms)).unwrap();
-            assert_eq!(frame.incoming, incoming);
-            assert!((frame.opacity - opacity).abs() < 0.001);
+    fn interrupted_switch_keeps_the_blend_and_redirects() {
+        let start = Instant::now();
+        let mid = start + Duration::from_millis(100);
+        let first = PageSwitch::redirect(
+            None,
+            Page::Music,
+            Page::Clipboard,
+            PageDirection::Right,
+            start,
+        );
+        let layers = first.sample(mid).unwrap();
+        assert_eq!(layers[0].opacity, 0.5);
+        assert_eq!(layers[1].x, 6.);
+        let next = PageSwitch::redirect(
+            Some(first),
+            Page::Clipboard,
+            Page::Tasks,
+            PageDirection::Right,
+            mid,
+        );
+        let back = PageSwitch::redirect(
+            Some(next),
+            Page::Tasks,
+            Page::Clipboard,
+            PageDirection::Left,
+            mid,
+        );
+        let frame = back.sample(mid).unwrap();
+        assert_eq!(frame.len(), 2);
+        assert_eq!(frame[0].x, layers[0].x);
+        assert_eq!(frame[1].opacity, layers[1].opacity);
+        assert!(back.sample(mid + PAGE_SWITCH_DURATION).is_none());
+    }
+
+    #[test]
+    fn soft_spring_has_one_small_overshoot_and_closes_without_bounce() {
+        let start = Instant::now();
+        let a = (160., 30.);
+        let b = (505., 264.);
+        let open = SizeAnimation::spring(a, b, start, Duration::from_millis(350));
+        let close = SizeAnimation::spring(b, a, start, Duration::from_millis(260));
+        let mut peak = 0f32;
+        let mut last = b.0;
+        for ms in 0..=350 {
+            let now = start + Duration::from_millis(ms);
+            peak = peak.max(open.sample(now).0);
+            let w = close.sample(now).0;
+            assert!(w <= last && w >= a.0);
+            last = w;
         }
-        assert!(page_transition_frame(PAGE_SWITCH_DURATION).is_none());
+        assert!(peak > b.0 && peak < b.0 + 7.);
+        assert_eq!(last, a.0);
     }
 }

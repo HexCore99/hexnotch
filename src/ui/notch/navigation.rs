@@ -61,15 +61,35 @@ impl Notch {
         let current = self.active_destination();
         let next = neighbor(self.appearance.read(cx), current, direction);
         if let (Some(Destination::Page(previous)), Destination::Page(page)) = (current, next) {
-            if self.page_switch.is_some() {
-                return;
-            }
-            self.selection.select_page(page);
-            self.page_switch = Some((std::time::Instant::now(), previous));
-            self.set_mode(Mode::Expanded(Some(page)), cx);
+            self.transition_to(previous, page, direction, cx);
         } else {
             self.select_destination(next, cx);
         }
+    }
+
+    fn transition_to(
+        &mut self,
+        previous: Page,
+        page: Page,
+        direction: PageDirection,
+        cx: &mut Context<Self>,
+    ) {
+        if previous == page {
+            return;
+        }
+        self.page_switch = if cx.reduce_motion() {
+            None
+        } else {
+            Some(super::PageSwitch::redirect(
+                self.page_switch.take(),
+                previous,
+                page,
+                direction,
+                std::time::Instant::now(),
+            ))
+        };
+        self.selection.select_page(page);
+        self.set_mode(Mode::Expanded(Some(page)), cx);
     }
 
     pub(super) fn navigation(&self, cx: &Context<Self>) -> Div {
@@ -128,7 +148,28 @@ impl Notch {
             }))
     }
 
+    pub(super) fn select_notch_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.select_destination(Destination::Page(page), cx);
+    }
+
     fn select_destination(&mut self, dest: Destination, cx: &mut Context<Self>) {
+        if let (Some(Destination::Page(previous)), Destination::Page(page)) =
+            (self.active_destination(), dest)
+        {
+            let settings = self.appearance.read(cx);
+            let index = |p| {
+                settings
+                    .visible_pages()
+                    .position(|candidate| candidate == p)
+            };
+            let direction = if index(page) < index(previous) {
+                PageDirection::Left
+            } else {
+                PageDirection::Right
+            };
+            self.transition_to(previous, page, direction, cx);
+            return;
+        }
         self.page_switch = None;
         match dest {
             Destination::Page(page) => {
@@ -182,6 +223,7 @@ mod tests {
             Page::Controls,
             Page::Tasks,
             Page::Timer,
+            Page::Notes,
         ];
         check_cycle(&settings, &settings.page_order);
     }
@@ -197,7 +239,10 @@ mod tests {
         settings.toggle_page_visibility(Page::Controls);
         settings.toggle_page_visibility(Page::Tasks);
         settings.toggle_page_visibility(Page::Pomodoro);
-        check_cycle(&settings, &[Page::Music, Page::Pomodoro, Page::Timer]);
+        check_cycle(
+            &settings,
+            &[Page::Music, Page::Pomodoro, Page::Timer, Page::Notes],
+        );
     }
 
     #[test]

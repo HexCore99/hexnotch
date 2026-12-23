@@ -357,7 +357,7 @@ impl Render for PrayerPage {
                             .overflow_y_scroll()
                             .track_scroll(&self.results_scroll)
                             .rounded_xl()
-                            .bg(rgb(0x28282a))
+                            .bg(rgb(super::SURFACE))
                             .when(results.is_empty(), |list| {
                                 list.child(
                                     div()
