@@ -37,7 +37,7 @@ use ::windows::core::{BOOL, Error};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::display::Monitor;
-use crate::notch_geometry::notch_origin_for_height;
+use crate::notch_geometry::{Anchor, notch_origin_for_height};
 
 unsafe extern "system" fn notch_window_proc(
     hwnd: HWND,
@@ -414,7 +414,7 @@ pub fn place_notch(
     cx: &gpui::App,
     surface: gpui::Size<gpui::Pixels>,
     visible: gpui::Bounds<gpui::Pixels>,
-    top_gap: u32,
+    anchor: Anchor,
     shoulder: f32,
     monitor: &Monitor,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -462,7 +462,8 @@ pub fn place_notch(
         monitor.bounds,
         surface.width,
         visible.origin.y + visible.size.height,
-        top_gap,
+        anchor.top_gap,
+        anchor.center,
     );
     // SetWindowPos moves the outer window. Offset it to place the visible client area.
     let inset_x = ((client_origin.x - outer.left) as f32 * scale_ratio).round() as i32;
@@ -471,26 +472,42 @@ pub fn place_notch(
     let y = device_pixels(origin.y).round() as i32 - inset_y;
 
     // Limit mouse input to the panel while GPUI draws into a steady client area.
-    let region = RECT {
-        left: device_pixels(visible.origin.x).floor() as i32 + inset_x,
-        top: device_pixels(visible.origin.y).floor() as i32 + inset_y,
-        right: device_pixels(visible.origin.x + visible.size.width).ceil() as i32 + inset_x,
-        bottom: device_pixels(visible.origin.y + visible.size.height).ceil() as i32 + inset_y,
+    let client_rect = |bounds: gpui::Bounds<gpui::Pixels>| RECT {
+        left: device_pixels(bounds.origin.x).floor() as i32 + inset_x,
+        top: device_pixels(bounds.origin.y).floor() as i32 + inset_y,
+        right: device_pixels(bounds.origin.x + bounds.size.width).ceil() as i32 + inset_x,
+        bottom: device_pixels(bounds.origin.y + bounds.size.height).ceil() as i32 + inset_y,
     };
+    let region = client_rect(visible);
+    let guide = anchor.guide.map(client_rect);
     let mut current_region = RECT::default();
     let radius = device_pixels(gpui::px(shoulder)).ceil() as i32;
-    let full = RECT {
+    let mut full = RECT {
         left: region.left - radius,
         right: region.right + radius,
         ..region
     };
+    if let Some(guide) = guide {
+        full = RECT {
+            left: full.left.min(guide.left),
+            top: full.top.min(guide.top),
+            right: full.right.max(guide.right),
+            bottom: full.bottom.max(guide.bottom),
+        };
+    }
     let kind = if radius > 0 {
         COMPLEXREGION
     } else {
         SIMPLEREGION
     };
-    let update_region =
-        unsafe { GetWindowRgnBox(hwnd, &mut current_region) } != kind || current_region != full;
+    let current_kind = unsafe { GetWindowRgnBox(hwnd, &mut current_region) };
+    // A guide may overlap the notch exactly, so either kind matches while it shows.
+    let kind_matches = if guide.is_some() {
+        current_kind == SIMPLEREGION || current_kind == COMPLEXREGION
+    } else {
+        current_kind == kind
+    };
+    let update_region = !kind_matches || current_region != full;
 
     // Windows can move or hide the HWND even when the saved position hasn't changed.
     let moved = outer.left != x || outer.top != y;
@@ -563,6 +580,17 @@ pub fn place_notch(
                                 let _ = CombineRgn(Some(clip), Some(clip), Some(row), RGN_OR);
                                 let _ = DeleteObject(row.into());
                             }
+                        }
+                    }
+                }
+                if !clip.is_invalid()
+                    && let Some(guide) = guide
+                {
+                    let outline = unsafe { CreateRectRgnIndirect(&guide) };
+                    if !outline.is_invalid() {
+                        unsafe {
+                            let _ = CombineRgn(Some(clip), Some(clip), Some(outline), RGN_OR);
+                            let _ = DeleteObject(outline.into());
                         }
                     }
                 }
