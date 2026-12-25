@@ -44,7 +44,19 @@ impl Flight {
         phase < 1. && from != to
     }
 
-    pub(super) fn bounds(&self, surface: Pixels) -> Bounds<Pixels> {
+    /// The flight's center relative to the surface, which is centered on the
+    /// screen. Search leaves from the notch, as far as the surface reaches it,
+    /// and always opens in the middle of the screen.
+    fn center_shift(&self, surface: Pixels, notch: f32) -> f32 {
+        let room = ((f32::from(surface) - self.source.0 - 24.) / 2.).max(0.);
+        mix(
+            notch.clamp(-room, room),
+            0.,
+            ease(self.progress, 0., TURN_END),
+        )
+    }
+
+    pub(super) fn bounds(&self, surface: Pixels, shift: f32) -> Bounds<Pixels> {
         let (width, height, top) = self.panel;
         // Keep the native clip stable during the turn, then release the empty space above Search.
         let (w, y) = if self.progress == 1. && self.opening {
@@ -54,7 +66,10 @@ impl Flight {
         };
         let w = px(w).min(surface);
         Bounds::new(
-            point((surface - w) / 2., px(y)),
+            point(
+                anchored_left(surface, w, self.center_shift(surface, shift)),
+                px(y),
+            ),
             size(w, px(top + height - y)),
         )
     }
@@ -112,7 +127,8 @@ impl Notch {
         let limit = (available - top - 24.).clamp(1., MAX_HEIGHT);
         let target = self.search.flyout_height().map(|h| h.min(limit));
         let initial = target.unwrap_or(360_f32.min(limit));
-        let previous = self.flyout.map(|f| f.bounds(surface.width));
+        let shift = self.shift(surface.width);
+        let previous = self.flyout.map(|f| f.bounds(surface.width, shift));
         let mut flight = self.flyout.unwrap_or(Flight {
             progress: 0.,
             opening: true,
@@ -169,7 +185,7 @@ impl Notch {
             };
         }
         self.flyout = Some(flight);
-        if previous != Some(flight.bounds(surface.width)) {
+        if previous != Some(flight.bounds(surface.width, shift)) {
             self.sync_placement(window, cx);
         }
         if !open || t < 1. || resizing {
@@ -180,10 +196,12 @@ impl Notch {
         self.sync_search(cx);
         self.list_images.begin_frame(Some(Page::Search), window);
         let theme = self.palette;
+        let center = flight.center_shift(surface.width, shift);
         let mut root = div().relative().size_full();
         let mut clip = width;
         if t < 1. {
-            let ribbon = Ribbon::new(flight, layout);
+            let mut ribbon = Ribbon::new(flight, layout);
+            ribbon.center = center;
             // Reveal a fixed-size layout inside the narrowest part of the expanding ribbon.
             // Keep the input mounted so typing works from the first frame.
             clip = if t <= 0.85 {
@@ -211,6 +229,7 @@ impl Notch {
             root = root.child(
                 div()
                     .absolute()
+                    .left(px(center))
                     .w_full()
                     .h(px(flight.source.1))
                     .flex()
@@ -226,7 +245,7 @@ impl Notch {
         let panel = div()
             .absolute()
             .top(px(top))
-            .left((surface.width - px(clip)) / 2.)
+            .left(anchored_left(surface.width, px(clip), center))
             .w(px(clip))
             .h(px(height))
             .flex()
@@ -259,6 +278,8 @@ impl Notch {
 // A horizontal section of the ribbon turns around its vertical axis. The leading
 // edge starts first. Both ends advance through TAU, even after their first crossing.
 struct Ribbon {
+    /// Horizontal offset from the surface center.
+    center: f32,
     top: f32,
     height: f32,
     half: f32,
@@ -286,6 +307,7 @@ impl Ribbon {
         let closed = (layout.closed_corners as f32).min(f.source.1 / 2.);
         let radius = layout.open_corners as f32;
         Self {
+            center: 0.,
             top,
             height: bottom - top,
             half: mix(strip, width, spread) * 0.5,
@@ -320,7 +342,7 @@ impl Ribbon {
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, color: u32, window: &mut Window) {
-        let center = bounds.origin + point(bounds.size.width / 2., px(0.));
+        let center = bounds.origin + point(bounds.size.width / 2. + px(self.center), px(0.));
         let mut path = PathBuilder::fill();
         let [a, b] = self.radii;
         path.move_to(center + self.edge(0., -1., a));
@@ -420,12 +442,12 @@ mod tests {
         assert_eq!(f.progress, 0.25);
         f.advance(f.last, true, 800, true);
         assert_eq!(f.progress, 1.);
-        assert_eq!(f.bounds(px(892.)).origin.y, px(259.));
+        assert_eq!(f.bounds(px(892.), 0.).origin.y, px(259.));
         f.advance(start + Duration::from_secs(30), false, 800, false);
         assert_eq!(f.progress, 1.);
         f.advance(f.last + Duration::from_millis(200), false, 800, false);
         assert_eq!(f.progress, 0.75);
-        assert_eq!(f.bounds(px(892.)).origin.y, px(0.));
+        assert_eq!(f.bounds(px(892.), 0.).origin.y, px(0.));
         f.advance(f.last, false, 800, true);
         assert_eq!(f.progress, 0.);
     }

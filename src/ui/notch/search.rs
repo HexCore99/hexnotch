@@ -1134,9 +1134,10 @@ impl Notch {
                                         {
                                             return;
                                         }
+                                        let panel = n.visible_bounds(window.viewport_size().width);
                                         let x = f32::from(event.position.x)
-                                            - (f32::from(window.viewport_size().width) - body)
-                                                * 0.5;
+                                            - f32::from(panel.center().x)
+                                            + body * 0.5;
                                         let left = if x + 211. <= body { x } else { x - 211. };
                                         n.search.menu = Some((
                                             context.clone(),

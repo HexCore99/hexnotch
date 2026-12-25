@@ -9,6 +9,7 @@ mod notes;
 mod panorama;
 mod playback_wave;
 mod pomodoro;
+mod reposition;
 mod screen_time;
 mod search;
 mod shelf;
@@ -40,7 +41,7 @@ use super::volume::{VOLUME_HUD_SIZE, VolumeFeedback, volume_bar};
 use crate::appearance::{AlertSound, AmbientStyle, AppearanceSettings, NotchPage as Page};
 use crate::notch_geometry::{
     CHROME_HEIGHT, COLLAPSED_SIZE, EXPANDED_SIZE, FOOTER_HEIGHT, HEADER_HEIGHT, MAX_OPEN_HEIGHT,
-    MAX_OPEN_WIDTH, resting_hover_bounds,
+    MAX_OPEN_WIDTH, Placement, anchored_left, notch_center, resting_hover_bounds,
 };
 use crate::prayer::{PrayerCalculation, PrayerReminder, PrayerReminders, Schedule, city};
 use crate::ui::clock::Clock;
@@ -198,6 +199,9 @@ pub struct Notch {
     hover_timer: Option<(Instant, Task<()>)>,
     status: Option<(Status, Instant)>,
     volume_stretch: f32,
+    /// Where the notch and its window were last placed.
+    placement: std::cell::Cell<Option<Placement>>,
+    reposition: Option<reposition::Reposition>,
     displays: Vec<Monitor>,
     cursor_display: Option<DisplayId>,
     _placement_watch: Task<()>,
@@ -881,6 +885,8 @@ impl Notch {
             hover_timer: None,
             status: None,
             volume_stretch: 0.0,
+            placement: Default::default(),
+            reposition: None,
             displays,
             cursor_display,
             _placement_watch: placement_watch,
@@ -2024,12 +2030,39 @@ impl Notch {
             monitor.bounds.size,
             settings.flyout_search || self.flyout.is_some(),
         );
+        let screen = monitor.bounds;
+        let notch = notch_center(
+            screen,
+            settings.resting_span(),
+            self.notch_position(settings),
+        );
+        // Search always opens in the middle of the screen, wherever the notch rests.
+        let window_center = if self.flyout.is_some() {
+            screen.origin.x + screen.size.width / 2.0
+        } else {
+            notch
+        };
+        self.placement.set(Some(Placement {
+            screen,
+            window_center,
+            notch_center: notch,
+        }));
+        // While the notch moves, the surface spans the display so the center guide always shows.
+        let surface = if self.repositioning() {
+            size(screen.size.width, surface.height)
+        } else {
+            surface
+        };
         if let Err(error) = crate::windows::window::place_notch(
             window,
             cx,
             surface,
             self.visible_bounds(surface.width),
-            settings.gap(),
+            crate::notch_geometry::Anchor {
+                top_gap: settings.gap(),
+                center: window_center,
+                guide: self.center_guide(surface.width),
+            },
             self.shoulder(settings),
             monitor,
         ) {
@@ -2057,14 +2090,24 @@ impl Notch {
         }
     }
 
+    /// The notch's horizontal offset from the center of a surface this wide.
+    fn shift(&self, surface_width: Pixels) -> f32 {
+        self.placement
+            .get()
+            .map_or(0.0, |placement| placement.shift(surface_width))
+    }
+
     fn visible_bounds(&self, surface_width: Pixels) -> Bounds<Pixels> {
         if let Some(flight) = &self.flyout {
-            return flight.bounds(surface_width);
+            return flight.bounds(surface_width, self.shift(surface_width));
         }
         let width = self.width + self.volume_stretch.abs();
         let width = px(width).min(surface_width);
-        let left = ((surface_width - width + px(self.volume_stretch)) / 2.0)
-            .clamp(px(0.0), surface_width - width);
+        let left = anchored_left(
+            surface_width,
+            width,
+            self.shift(surface_width) + self.volume_stretch / 2.0,
+        );
         Bounds::new(point(left, px(0.0)), size(width, px(self.height)))
     }
 
@@ -2191,10 +2234,12 @@ impl Render for Notch {
         let body = self.render_notch(window, cx);
         let settings = self.appearance.read(cx);
         let radius = self.shoulder(settings);
-        let bounds = self.visible_bounds(window.viewport_size().width);
+        let surface_width = window.viewport_size().width;
+        let bounds = self.visible_bounds(surface_width);
         div()
             .relative()
             .size_full()
+            .children(self.center_outline(surface_width, settings))
             .child(body)
             .when(radius > 0., |root| {
                 root.child(
@@ -2356,13 +2401,16 @@ impl Notch {
     }
 
     fn render_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.update_reposition(window, cx);
         let now = Instant::now();
         let settings = self.appearance.read(cx);
         let screen = self
             .placement_monitor(settings)
             .map(|monitor| monitor.bounds.size)
             .unwrap_or_else(|| window.viewport_size());
-        let surface = Self::surface_size(self.compact_size.1, screen, settings.flyout_search);
+        // Lay out against the window as it is. It spans the display while the notch moves,
+        // and the resize lands a frame after the request.
+        let surface_width = window.viewport_size().width;
         let page_width = f32::from(screen.width).min(settings.layout.open_width as f32);
         let dock_at_top = settings.page_dock_at_top;
         let update_banner = self.update_banner(now, cx);
@@ -2404,7 +2452,7 @@ impl Notch {
         {
             crate::windows::window::cursor_in_client_bounds(
                 window,
-                self.visible_bounds(surface.width),
+                self.visible_bounds(surface_width),
             )
         } else if floating {
             native_hit
@@ -2434,13 +2482,16 @@ impl Notch {
                 || resting_size.is_none_or(|(width, height)| {
                     // Include the visible shoulders, while keeping the resting target during resize.
                     let bounds = resting_hover_bounds(
-                        surface.width,
+                        surface_width,
                         (width, height),
                         (self.width, self.height),
                         floating,
+                        self.shift(surface_width),
                     );
                     crate::windows::window::cursor_in_client_bounds(window, bounds)
                 }));
+        // Moving the notch shows its resting size, so the panel can't open under the pointer.
+        let hovered = hovered && !self.repositioning();
         if hovered {
             self.keyboard_open = false;
         }
@@ -2706,7 +2757,7 @@ impl Notch {
             self.volume_stretch = volume_stretch;
             self.sync_placement(window, cx);
         }
-        let bounds = self.visible_bounds(surface.width);
+        let bounds = self.visible_bounds(surface_width);
         let width = f32::from(bounds.size.width);
         // Keep the last preview layout while the shell shrinks around it.
         let closing_preview = matches!(self.mode, Mode::Compact | Mode::Collapsed)
@@ -2862,6 +2913,10 @@ impl Notch {
                     || self.clipboard.gesture.is_some(),
                 |notch| notch.child(Self::drag_pointer_tracking(cx)),
             )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_to_reposition))
+            .when(self.repositioning(), |notch| {
+                notch.child(Self::reposition_release(cx))
+            })
             .bg(rgba(
                 self.surface_palette(minimal_color, minimal_opacity).fill(),
             ))
