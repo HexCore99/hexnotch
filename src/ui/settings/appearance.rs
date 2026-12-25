@@ -2,7 +2,7 @@ use super::color::{ColorPage, Picker};
 use super::motion::PressFeedback;
 use super::slider::{Drag, SliderPage};
 use super::{save_error, update_settings};
-use crate::appearance::{AmbientStyle, AppearanceSettings, Background, Layout};
+use crate::appearance::{AmbientStyle, AppearanceSettings, Background, CENTERED_NOTCH, Layout};
 use gpui::{prelude::*, *};
 use std::time::Instant;
 
@@ -561,6 +561,29 @@ impl AppearancePage {
             )
     }
 
+    fn notch_position(position: u32, cx: &Context<Self>) -> Div {
+        let moved = position != CENTERED_NOTCH;
+        super::setting_row(
+            div().flex().flex_col().child("Notch position").child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child("Drag the notch along the top of the screen to move it."),
+            ),
+            super::action("Center", moved)
+                .tooltip(super::tip(
+                    "Move the notch back to the middle of the screen.",
+                ))
+                .on_press_if(
+                    moved,
+                    cx.listener(|this, _, _, cx| {
+                        this.apply(|s| s.notch_position = CENTERED_NOTCH, cx)
+                    }),
+                ),
+        )
+        .h(px(54.))
+    }
+
     fn control(i: usize, value: u32, cx: &Context<Self>) -> Div {
         div()
             .flex()
@@ -707,12 +730,14 @@ impl Render for AppearancePage {
                     .child(Self::column("Closed notch", CLOSED, &v, cx))
                     .child(Self::column("Open notch", OPEN, &v, cx)),
             )
-            .when(layout.floating, |d| {
-                d.child(super::setting_group(
-                    "Position",
-                    [div().p(px(12.)).child(Self::control(6, gap, cx))],
-                ))
-            })
+            .child(super::setting_group(
+                "Position",
+                std::iter::once(Self::notch_position(s.notch_position, cx)).chain(
+                    layout
+                        .floating
+                        .then(|| div().p(px(12.)).child(Self::control(6, gap, cx))),
+                ),
+            ))
             .when(self.save_failed, |d| d.child(save_error()))
     }
 }
