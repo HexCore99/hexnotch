@@ -19,6 +19,43 @@ impl Destination {
             Self::Settings => "settings.svg",
         }
     }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Page(page) => page.label(),
+            Self::Calendar => "Calendar",
+            Self::Notifications => "Notifications",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Wait before the first label appears, so passing over the row stays quiet.
+const HINT_DELAY: std::time::Duration = std::time::Duration::from_millis(450);
+
+/// The name label under a hovered navigation icon. Once one has shown,
+/// moving along the row shows the next label at once, as native tooltips do.
+#[derive(Default)]
+pub(super) struct Hint {
+    target: Option<Destination>,
+    shown: bool,
+    _reveal: Option<Task<()>>,
+}
+
+fn hint_label(theme: crate::ui::palette::Palette, label: &'static str) -> Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.card))
+        .shadow_md()
+        .text_size(px(11.5))
+        .text_color(rgb(theme.ink()))
+        .child(label)
 }
 
 fn destinations(settings: &AppearanceSettings) -> impl Iterator<Item = Destination> + '_ {
@@ -92,13 +129,26 @@ impl Notch {
         self.set_mode(Mode::Expanded(Some(page)), cx);
     }
 
-    pub(super) fn navigation(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn navigation(&self, cx: &Context<Self>) -> Stateful<Div> {
         let theme = self.palette;
         let active = self.active_destination();
-        let destinations = destinations(self.appearance.read(cx)).chain([Destination::Settings]);
+        let hinted = self.nav_hint.target.filter(|_| self.nav_hint.shown);
+        let reduce_motion = cx.reduce_motion();
+        let settings = self.appearance.read(cx);
+        // With the dock at the bottom edge, a label below the icons would fall
+        // outside the notch, so it opens upwards instead.
+        let above = !settings.page_dock_at_top;
+        let destinations = destinations(settings).chain([Destination::Settings]);
         div()
+            .id("navigation")
             .flex()
             .items_center()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered {
+                    this.nav_hint = Hint::default();
+                    cx.notify();
+                }
+            }))
             .children(destinations.map(|dest| {
                 let selected = active == Some(dest);
                 div()
@@ -142,10 +192,78 @@ impl Notch {
                             )
                         },
                     )
+                    .when(hinted == Some(dest), |button| {
+                        let label = hint_label(theme, dest.label());
+                        let label = if reduce_motion {
+                            label.into_any_element()
+                        } else {
+                            label
+                                .with_animation(
+                                    "navigation-hint",
+                                    Animation::new(std::time::Duration::from_millis(120))
+                                        .with_easing(|t| 1. - (1. - t).powi(3)),
+                                    move |label, t| {
+                                        let rise = px(3. * (1. - t));
+                                        let label = label.opacity(t);
+                                        if above {
+                                            label.mb(rise)
+                                        } else {
+                                            label.mt(rise)
+                                        }
+                                    },
+                                )
+                                .into_any_element()
+                        };
+                        // A strip wider than any label, centred on the icon,
+                        // so the label stays centred whatever its width.
+                        let strip = div().absolute();
+                        let strip = if above {
+                            strip.bottom(px(33.)).items_end()
+                        } else {
+                            strip.top(px(33.))
+                        };
+                        button.child(
+                            strip
+                                .left(px(-56.))
+                                .w(px(140.))
+                                .flex()
+                                .justify_center()
+                                .child(deferred(label).with_priority(1)),
+                        )
+                    })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.hover_destination(dest, *hovered, cx);
+                    }))
                     .on_press(cx.listener(move |this, _, _, cx| {
+                        this.nav_hint = Hint::default();
                         this.select_destination(dest, cx);
                     }))
             }))
+    }
+
+    fn hover_destination(&mut self, dest: Destination, hovered: bool, cx: &mut Context<Self>) {
+        let hint = &mut self.nav_hint;
+        if !hovered {
+            if hint.target == Some(dest) {
+                hint.target = None;
+                cx.notify();
+            }
+            return;
+        }
+        hint.target = Some(dest);
+        if hint.shown {
+            cx.notify();
+            return;
+        }
+        hint._reveal = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HINT_DELAY).await;
+            let _ = this.update(cx, |notch, cx| {
+                if notch.nav_hint.target == Some(dest) {
+                    notch.nav_hint.shown = true;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub(super) fn select_notch_page(&mut self, page: Page, cx: &mut Context<Self>) {
