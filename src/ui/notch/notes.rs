@@ -1,3 +1,6 @@
+mod detached;
+mod export;
+mod files;
 mod markdown;
 use super::{Notch, PAGE_ARROW_WIDTH};
 use crate::ui::{
@@ -20,6 +23,8 @@ use std::{
 struct Note {
     title: String,
     body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<files::Source>,
     #[serde(default, skip_serializing_if = "Styles::empty")]
     styles: Styles,
 }
@@ -95,6 +100,11 @@ pub(super) struct Notes {
     dirty: bool,
     writer: Arc<Writer>,
     save_task: Option<Task<()>>,
+    detached: Option<WindowHandle<detached::EditorWindow>>,
+    choosing_format: bool,
+    exporting: bool,
+    export_status: Option<(bool, String)>,
+    export_directory: Option<PathBuf>,
 }
 
 impl Notes {
@@ -121,6 +131,7 @@ impl Notes {
                     } else {
                         field.read(cx).value().clone_into(&mut note.body);
                         note.styles = field.read(cx).styles().clone();
+                        notes.export_status = None;
                     }
                     notes.confirm = false;
                     notes.changed(cx);
@@ -145,11 +156,19 @@ impl Notes {
             dirty: false,
             writer: Default::default(),
             save_task: None,
+            detached: None,
+            choosing_format: false,
+            exporting: false,
+            export_status: None,
+            export_directory: None,
         }
     }
 
     pub(super) fn set_open(&mut self, open: bool, cx: &mut Context<Notch>) {
-        self.confirm = false;
+        if self.detached.is_none() {
+            self.confirm = false;
+            self.choosing_format = false;
+        }
         if !open || self.path.is_some() {
             return;
         }
@@ -177,7 +196,20 @@ impl Notes {
         self.histories.push_front((self.book.selected, title, body));
         self.histories.truncate(3);
     }
+    fn insert_note(&mut self, note: Note, cx: &mut Context<Notch>) {
+        self.remember(cx);
+        for (id, ..) in &mut self.histories {
+            *id += 1;
+        }
+        self.book.items.insert(0, note);
+        self.book.selected = 0;
+        self.preview = None;
+        self.load_fields(cx);
+    }
+
     fn load_fields(&mut self, cx: &mut Context<Notch>) {
+        self.export_status = None;
+        self.choosing_format = false;
         let note = &self.book.items[self.book.selected];
         self.title.update(cx, |t, cx| t.load_note(&note.title, cx));
         self.body.update(cx, |t, cx| {
@@ -278,6 +310,61 @@ fn action(theme: Palette, label: &'static str) -> Stateful<Div> {
 }
 
 impl Notch {
+    fn save_note_as(&mut self, format: export::Format, cx: &mut Context<Self>) {
+        if self.notes.exporting {
+            return;
+        }
+        let body = self.notes.body.read(cx);
+        let source = body.value().to_owned();
+        let styles = body.styles().clone();
+        self.notes.choosing_format = false;
+        let filename = export::filename(self.notes.title.read(cx).value(), format);
+        let directory = self
+            .notes
+            .export_directory
+            .clone()
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .map(PathBuf::from)
+                    .map(|p| p.join("Documents"))
+                    .filter(|p| p.is_dir())
+            })
+            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picker = cx.prompt_for_new_path(&directory, Some(&filename));
+        self.notes.exporting = true;
+        self.notes.export_status = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(path))) => {
+                    let directory = path.parent().map(Path::to_path_buf);
+                    let saved = cx.background_executor().spawn(async move {
+                        export::save_copy(path,format,&source,&styles)
+                    }).await;
+                    Some((directory, saved.map(|p| format!("Saved copy: {}",p.display()))
+                        .map_err(|error|match error.kind(){
+                            io::ErrorKind::AlreadyExists=>"That file already exists. Choose a new name or select the existing file.",
+                            _=>"Couldn’t save the file. Check the folder permissions and try again."
+                        })))
+                }
+                Ok(Ok(None)) => None,
+                _ => Some((None, Err("Couldn’t open the Save as dialog. Try again."))),
+            };
+            let _ = this.update(cx, |n, cx| {
+                n.notes.exporting = false;
+                if let Some((directory, result)) = result {
+                    n.notes.export_directory = directory.or(n.notes.export_directory.take());
+                    n.notes.export_status = Some(match result {
+                        Ok(message) => (true, message),
+                        Err(message) => (false, message.to_owned()),
+                    });
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn rich_toolbar(&self, theme: Palette, cx: &Context<Self>) -> Div {
         use Tool::*;
         let input = self.notes.body.read(cx);
@@ -435,9 +522,23 @@ impl Notch {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let body_width = width - 2. * PAGE_ARROW_WIDTH;
+        if let Some(handle) = self.notes.detached {
+            return self.detached_placeholder(handle, body_width, height, cx);
+        }
+        self.editor_panel(body_width, height, false, window, cx)
+    }
+
+    fn editor_panel(
+        &self,
+        body_width: f32,
+        height: f32,
+        detached: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = self.palette;
         let notes = &self.notes;
-        let body_width = width - 2. * PAGE_ARROW_WIDTH;
         let rail = (body_width * 0.30).clamp(128., 205.);
         let root = div()
             .w(px(body_width))
@@ -524,27 +625,84 @@ impl Notch {
             .flex_col()
             .gap(px(7.))
             .child(
-                action(theme, "+  New note")
-                    .bg(rgb(theme.selected))
-                    .on_press(cx.listener(|n, _, window, cx| {
-                        let notes = &mut n.notes;
-                        let rich = notes.body.read(cx).rich();
-                        notes.remember(cx);
-                        for (id, ..) in &mut notes.histories {
-                            *id += 1;
-                        }
-                        let mut note = Note::default();
-                        note.styles.rich = rich;
-                        notes.book.items.insert(0, note);
-                        notes.book.selected = 0;
-                        notes.preview = None;
-                        notes.load_fields(cx);
-                        notes.reveal.start();
-                        notes
-                            .title
-                            .update(cx, |field, cx| field.focus_field(window, cx));
-                        notes.changed(cx);
-                    })),
+                div()
+                    .flex()
+                    .gap(px(5.))
+                    .child(
+                        action(theme, "+  New note")
+                            .flex_1()
+                            .px(px(4.))
+                            .bg(rgb(theme.selected))
+                            .on_press(cx.listener(|n, _, window, cx| {
+                                let notes = &mut n.notes;
+                                let rich = notes.body.read(cx).rich();
+                                let mut note = Note::default();
+                                note.styles.rich = rich;
+                                notes.insert_note(note, cx);
+                                notes.reveal.start();
+                                notes
+                                    .title
+                                    .update(cx, |field, cx| field.focus_field(window, cx));
+                                notes.changed(cx);
+                            })),
+                    )
+                    .when(!detached, |d| {
+                        d.child(
+                            div()
+                                .id("detach-notes")
+                                .size(px(30.))
+                                .flex_none()
+                                .rounded(px(9.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(theme.control))
+                                .hover(|d| d.bg(rgb(theme.hover)))
+                                .cursor_pointer()
+                                .tooltip(crate::ui::settings::tip(
+                                    "Detach notes into a resizable window",
+                                ))
+                                .child(
+                                    svg()
+                                        .path("open-external.svg")
+                                        .size(px(15.))
+                                        .text_color(rgb(theme.ink())),
+                                )
+                                .on_press(
+                                    cx.listener(|n, _, window, cx| n.detach_notes(window, cx)),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(5.))
+                    .child(
+                        action(theme, "Open")
+                            .px(px(3.))
+                            .flex_1()
+                            .gap(px(5.))
+                            .tooltip(crate::ui::settings::tip("Open a text file · Ctrl+O"))
+                            .child(
+                                svg()
+                                    .path("search-folder.svg")
+                                    .size(px(14.))
+                                    .text_color(rgb(theme.muted())),
+                            )
+                            .on_press(cx.listener(|n, _, w, cx| n.open_note_file(w, cx))),
+                    )
+                    .when(notes.book.items[notes.book.selected].file.is_some(), |d| {
+                        d.child(
+                            action(theme, "Save")
+                                .px(px(8.))
+                                .tooltip(crate::ui::settings::tip(
+                                    "Save to the original file · Ctrl+S",
+                                ))
+                                .on_press(cx.listener(|n, _, _, cx| n.save_original(cx))),
+                        )
+                    }),
             )
             .child(with_scroll_handle(
                 theme,
@@ -610,6 +768,28 @@ impl Notch {
             .gap(px(6.))
             .flex_none()
             .child(div().min_w_0().flex_1().child(notes.title.clone()))
+            .child(
+                action(
+                    theme,
+                    if notes.exporting {
+                        "Working…"
+                    } else {
+                        "Save as…"
+                    },
+                )
+                .tooltip(crate::ui::settings::tip(
+                    "Save a Markdown (.md) or plain text (.txt) copy.",
+                ))
+                .when(notes.exporting, |d| d.opacity(0.5))
+                .when(!notes.exporting, |d| {
+                    d.on_press(cx.listener(|n, _, _, cx| {
+                        n.notes.choosing_format = !n.notes.choosing_format;
+                        n.notes.confirm = false;
+                        n.notes.export_status = None;
+                        cx.notify();
+                    }))
+                }),
+            )
             .when(!rich, |d| {
                 d.child(
                     action(theme, if preview { "Edit" } else { "Preview" })
@@ -637,6 +817,7 @@ impl Notch {
                             .text_color(rgb(theme.muted())),
                     )
                     .on_press(cx.listener(|n, _, _, cx| {
+                        n.notes.choosing_format = false;
                         n.notes.confirm = !n.notes.confirm;
                         cx.notify();
                     })),
@@ -673,7 +854,45 @@ impl Notch {
             .flex_col()
             .gap(px(7.))
             .child(head)
-            .when(!preview, |d| {
+            .when_some(notes.export_status.as_ref(), |d, (saved, message)| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .truncate()
+                        .text_color(rgb(if *saved {
+                            theme.muted()
+                        } else {
+                            theme.warning()
+                        }))
+                        .child(message.clone()),
+                )
+            })
+            .when(notes.choosing_format, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(5.))
+                        .children(
+                            [
+                                ("Markdown .md", export::Format::Markdown),
+                                ("Text .txt", export::Format::Text),
+                            ]
+                            .map(|(label, format)| {
+                                action(theme, label).flex_1().px(px(4.)).on_press(
+                                    cx.listener(move |n, _, _, cx| n.save_note_as(format, cx)),
+                                )
+                            }),
+                        )
+                        .child(action(theme, "Cancel").on_press(cx.listener(|n, _, _, cx| {
+                            n.notes.choosing_format = false;
+                            cx.notify();
+                        }))),
+                )
+            })
+            .when(!preview && !notes.choosing_format, |d| {
                 d.child(if rich {
                     self.rich_toolbar(theme, cx)
                 } else {
@@ -725,6 +944,23 @@ impl Notch {
         root.child(side)
             .child(main)
             .on_key_down(cx.listener(|n, e: &KeyDownEvent, window, cx| {
+                let key = &e.keystroke;
+                if key.modifiers.control
+                    && !key.modifiers.alt
+                    && matches!(key.key.as_str(), "o" | "s")
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if key.key == "o" {
+                        n.open_note_file(window, cx);
+                    } else if key.modifiers.shift {
+                        n.notes.choosing_format = true;
+                        cx.notify();
+                    } else {
+                        n.save_original(cx);
+                    }
+                    return;
+                }
                 if (e.keystroke.key == "enter"
                     || (e.keystroke.key == "tab"
                         && !e.keystroke.modifiers.control

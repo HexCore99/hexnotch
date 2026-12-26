@@ -1,4 +1,5 @@
 mod desktop;
+mod legacy;
 mod preview;
 pub use desktop::run_desktop_worker;
 
@@ -43,7 +44,7 @@ use ::windows::{
     core::{BOOL, HRESULT, Interface, PCWSTR, Ref, Result, implement},
 };
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TransferMode {
     #[default]
     Copy,
@@ -63,11 +64,24 @@ pub struct DropState(Rc<DropStateInner>);
 struct DropStateInner {
     enabled: Cell<bool>,
     outgoing: Cell<bool>,
+    legacy_window: Cell<Option<::windows::Win32::Foundation::HWND>>,
 }
 
 impl DropState {
     pub fn set_enabled(&self, enabled: bool) {
         self.0.enabled.set(enabled);
+        self.sync_legacy();
+    }
+
+    fn set_outgoing(&self, outgoing: bool) {
+        self.0.outgoing.set(outgoing);
+        self.sync_legacy();
+    }
+
+    fn sync_legacy(&self) {
+        if let Some(hwnd) = self.0.legacy_window.get() {
+            unsafe { ::windows::Win32::UI::Shell::DragAcceptFiles(hwnd, self.accepts_files()) };
+        }
     }
 
     fn accepts_files(&self) -> bool {
@@ -81,6 +95,13 @@ pub fn register(
 ) -> std::result::Result<async_channel::Receiver<DropEvent>, Box<dyn std::error::Error>> {
     let hwnd = super::window::window_hwnd(window)?;
     let (events, receiver) = async_channel::unbounded();
+    // Explorer cannot call an elevated OLE target. Use the Shell's file-message
+    // protocol for this window while keeping normal OLE drops for standard mode.
+    if super::startup::is_administrator() {
+        unsafe { RevokeDragDrop(hwnd)? };
+        legacy::register(hwnd, state, events)?;
+        return Ok(receiver);
+    }
     let target: IDropTarget = Target {
         state,
         events,
@@ -190,24 +211,32 @@ fn read_paths(data: &IDataObject) -> Vec<PathBuf> {
     let Ok(mut medium) = (unsafe { data.GetData(&format(CF_HDROP.0)) }) else {
         return Vec::new();
     };
+    let paths = unsafe {
+        if medium.tymed == TYMED_HGLOBAL.0 as u32 && !medium.u.hGlobal.is_invalid() {
+            drop_paths(HDROP(medium.u.hGlobal.0))
+        } else {
+            Vec::new()
+        }
+    };
+    unsafe { ReleaseStgMedium(&mut medium) };
+    paths
+}
+
+fn drop_paths(drop: HDROP) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     unsafe {
-        if medium.tymed == TYMED_HGLOBAL.0 as u32 && !medium.u.hGlobal.is_invalid() {
-            let drop = HDROP(medium.u.hGlobal.0);
-            for index in 0..DragQueryFileW(drop, u32::MAX, None) {
-                let len = DragQueryFileW(drop, index, None);
-                if len > 0 {
-                    let mut name = vec![0; len as usize + 1];
-                    if DragQueryFileW(drop, index, Some(&mut name)) == len {
-                        let path = PathBuf::from(OsString::from_wide(&name[..len as usize]));
-                        if path.is_absolute() {
-                            paths.push(path);
-                        }
+        for index in 0..DragQueryFileW(drop, u32::MAX, None) {
+            let len = DragQueryFileW(drop, index, None);
+            if len > 0 {
+                let mut name = vec![0; len as usize + 1];
+                if DragQueryFileW(drop, index, Some(&mut name)) == len {
+                    let path = PathBuf::from(OsString::from_wide(&name[..len as usize]));
+                    if path.is_absolute() {
+                        paths.push(path);
                     }
                 }
             }
         }
-        ReleaseStgMedium(&mut medium);
     }
     paths
 }
@@ -331,7 +360,20 @@ fn shell_reported_move(data: &IDataObject, effect: DROPEFFECT) -> bool {
             .is_some_and(|performed| performed == DROPEFFECT_NONE || performed == DROPEFFECT_MOVE)
 }
 
-pub fn drag(paths: &[PathBuf], mode: TransferMode, state: &DropState) -> Result<bool> {
+pub async fn drag(
+    paths: &[PathBuf],
+    mode: TransferMode,
+    state: &DropState,
+    executor: &gpui::BackgroundExecutor,
+) -> Result<bool> {
+    if super::startup::is_administrator() {
+        let label = format!(
+            "{} file{}",
+            paths.len(),
+            if paths.len() == 1 { "" } else { "s" }
+        );
+        return desktop::drag(paths, &label, false, mode, state, executor).await;
+    }
     run_drag(data_object(paths, mode)?, mode, state)
 }
 
@@ -433,7 +475,15 @@ impl ClipboardOffer {
         if let Some(paths) = &self.files
             && super::startup::is_administrator()
         {
-            let copied = desktop::drag(paths, label, self.is_png(), state, executor).await?;
+            let copied = desktop::drag(
+                paths,
+                label,
+                self.is_png(),
+                TransferMode::Copy,
+                state,
+                executor,
+            )
+            .await?;
             return Ok(self.attachment.filter(|_| copied));
         }
         let (data, attachment) = self.into_object()?;
@@ -463,11 +513,11 @@ fn start_ole(data: IDataObject, mode: TransferMode, state: &DropState) -> Result
         TransferMode::Move => DROPEFFECT_MOVE,
     };
     let mut effect = DROPEFFECT_NONE;
-    state.0.outgoing.set(true);
+    state.set_outgoing(true);
     // GPUI captures the pointer on mouse-down. Hand that capture off to OLE.
     let _ = unsafe { ReleaseCapture() };
     let result = unsafe { DoDragDrop(&data, &source, allowed, &mut effect) };
-    state.0.outgoing.set(false);
+    state.set_outgoing(false);
     result.ok()?;
     Ok(result == DRAGDROP_S_DROP
         && match mode {
@@ -637,7 +687,7 @@ mod tests {
             matches!(receiver.try_recv(), Ok(DropEvent::Dropped(received)) if received == paths)
         );
 
-        state.0.outgoing.set(true);
+        state.set_outgoing(true);
         effect = DROPEFFECT_COPY;
         unsafe {
             target
