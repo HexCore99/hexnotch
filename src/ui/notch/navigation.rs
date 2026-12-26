@@ -134,7 +134,11 @@ impl Notch {
         let active = self.active_destination();
         let hinted = self.nav_hint.target.filter(|_| self.nav_hint.shown);
         let reduce_motion = cx.reduce_motion();
-        let destinations = destinations(self.appearance.read(cx)).chain([Destination::Settings]);
+        let settings = self.appearance.read(cx);
+        // With the dock at the bottom edge, a label below the icons would fall
+        // outside the notch, so it opens upwards instead.
+        let above = !settings.page_dock_at_top;
+        let destinations = destinations(settings).chain([Destination::Settings]);
         div()
             .id("navigation")
             .flex()
@@ -198,16 +202,28 @@ impl Notch {
                                     "navigation-hint",
                                     Animation::new(std::time::Duration::from_millis(120))
                                         .with_easing(|t| 1. - (1. - t).powi(3)),
-                                    |label, t| label.opacity(t).mt(px(3. * (1. - t))),
+                                    move |label, t| {
+                                        let rise = px(3. * (1. - t));
+                                        let label = label.opacity(t);
+                                        if above {
+                                            label.mb(rise)
+                                        } else {
+                                            label.mt(rise)
+                                        }
+                                    },
                                 )
                                 .into_any_element()
                         };
                         // A strip wider than any label, centred on the icon,
                         // so the label stays centred whatever its width.
+                        let strip = div().absolute();
+                        let strip = if above {
+                            strip.bottom(px(33.)).items_end()
+                        } else {
+                            strip.top(px(33.))
+                        };
                         button.child(
-                            div()
-                                .absolute()
-                                .top(px(33.))
+                            strip
                                 .left(px(-56.))
                                 .w(px(140.))
                                 .flex()
