@@ -139,6 +139,33 @@ impl Document {
     }
 }
 
+pub(in crate::ui) fn paint_note_box(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    checked: bool,
+    theme: Palette,
+) {
+    let side = bounds.size.width;
+    let radius = side * 0.27;
+    if !checked {
+        window.paint_quad(
+            outline(bounds, rgb(theme.muted()), BorderStyle::default())
+                .corner_radii(radius)
+                .border_widths(px(1.25)),
+        );
+        return;
+    }
+    window.paint_quad(fill(bounds, rgb(theme.accent())).corner_radii(radius));
+    let at = |x: f32, y: f32| bounds.origin + point(side * x, side * y);
+    let mut tick = PathBuilder::stroke(side * 0.135);
+    tick.move_to(at(0.22, 0.51));
+    tick.line_to(at(0.43, 0.72));
+    tick.line_to(at(0.79, 0.30));
+    if let Ok(path) = tick.build() {
+        window.paint_path(path, rgb(theme.on_accent()));
+    }
+}
+
 fn input_text(text: &str, multiline: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -170,7 +197,12 @@ impl TextInput {
     pub(in crate::ui) fn load_note(&mut self, value: &str, cx: &mut Context<Self>) {
         self.highlights = None;
         self.editor = Some(Default::default());
-        self.value = input_text(value, self.wrap);
+        // Imported files can contain literal tabs that must survive Ctrl+S.
+        self.value = if self.wrap {
+            value.to_owned()
+        } else {
+            input_text(value, false)
+        };
         self.marked = None;
         self.drag_start = None;
         self.layout = None;
@@ -285,6 +317,17 @@ impl TextInput {
         self.cursor = index;
         if !select {
             self.anchor = index;
+        }
+    }
+
+    fn select_from_pointer(&mut self, index: usize, select: bool, cx: &mut Context<Self>) {
+        let changed = self.cursor != index || (!select && self.anchor != index);
+        if changed && let Some(editor) = &mut self.editor {
+            editor.stop_typing();
+        }
+        self.move_to(index, select);
+        if self.editor.is_some() {
+            cx.emit(NoteCursor);
         }
     }
 
@@ -665,6 +708,7 @@ impl Render for TextInput {
         let show_caret = focused && selection.is_empty() && self.caret_visible;
         let cursor = self.cursor;
         let placeholder = self.value.is_empty();
+        let checkboxes = self.checkbox_ranges();
         let display: SharedString = if placeholder {
             if self.rich() {
                 "Start writing…".into()
@@ -674,7 +718,13 @@ impl Render for TextInput {
         } else if self.password {
             "*".repeat(self.value.len()).into()
         } else {
-            self.value.clone().into()
+            let mut display = self.value.clone();
+            // The em space reserves a square and has the same UTF-8 length
+            // as either box, preserving every selection and IME offset.
+            for (range, _) in &checkboxes {
+                display.replace_range(range.clone(), "\u{2003}");
+            }
+            display.into()
         };
         let field = div()
             .id(self.id)
@@ -744,15 +794,11 @@ impl Render for TextInput {
                     this.focus.focus(window, cx);
                     let x = event.position.x;
                     let index = this.index_at(event.position);
-                    if let Some(editor) = &mut this.editor {
-                        editor.stop_typing();
-                        cx.emit(NoteCursor);
-                        if this.toggle_box(index, cx) {
-                            cx.stop_propagation();
-                            return;
-                        }
+                    if this.editor.is_some() && this.toggle_box(index, cx) {
+                        cx.stop_propagation();
+                        return;
                     }
-                    this.move_to(index, event.modifiers.shift);
+                    this.select_from_pointer(index, event.modifiers.shift, cx);
                     this.drag_start = Some((event.position, this.anchor));
                     if this.select_words
                         && !event.modifiers.shift
@@ -776,7 +822,7 @@ impl Render for TextInput {
                         || (event.position.y - start.y).abs() >= px(3.))
                 {
                     this.anchor = anchor;
-                    this.move_to(this.index_at(event.position), true);
+                    this.select_from_pointer(this.index_at(event.position), true, cx);
                     cx.notify();
                 }
             }));
@@ -792,6 +838,7 @@ impl Render for TextInput {
             };
             // Caret blinks and scrolling reuse the parsed runs.
             let rich = self.rich().then(|| self.styles().for_render());
+
             let runs = if rich.is_none()
                 && self.editor.is_some()
                 && !placeholder
@@ -834,7 +881,7 @@ impl Render for TextInput {
                                 let mut shaped = Vec::new();
                                 for (i, text) in display.split('\n').enumerate() {
                                     let size = style.size(i);
-                                    let mut spans = style.runs(&runs[0], start, text.len());
+                                    let mut spans = style.runs(&runs[0], start, text);
                                     if style.heading(i) {
                                         for span in &mut spans {
                                             if span.font.weight == FontWeight::NORMAL {
@@ -874,7 +921,38 @@ impl Render for TextInput {
                                 scroll
                             }
                             .clamp(px(0.), max_scroll);
-                            Some((line, caret, offset))
+                            let boxes = checkboxes
+                                .iter()
+                                .filter_map(|(range, checked)| {
+                                    let start = line.position_for_index(range.start)?;
+                                    let end = line.position_for_index(range.end)?;
+                                    let top = (bounds.top() + start.y - offset).max(bounds.top());
+                                    let bottom = (bounds.top() + start.y - offset
+                                        + line.row_for(range.start))
+                                    .min(bounds.bottom());
+                                    let left = (bounds.left() + start.x).max(bounds.left());
+                                    let right = (bounds.left() + end.x).min(bounds.right());
+                                    (bottom > top && right > left).then(|| {
+                                        let row = line.row_for(range.start);
+                                        let side = (row - px(5.)).min(end.x - start.x);
+                                        let pos = bounds.origin
+                                            + start
+                                            + point(
+                                                (end.x - start.x - side) * 0.5,
+                                                (row - side) * 0.5 - offset,
+                                            );
+                                        let hit = window.insert_hitbox(
+                                            Bounds::new(
+                                                point(left, top),
+                                                size(right - left, bottom - top),
+                                            ),
+                                            HitboxBehavior::Normal,
+                                        );
+                                        (hit, Bounds::new(pos, size(side, side)), *checked)
+                                    })
+                                })
+                                .collect::<Vec<_>>();
+                            Some((line, caret, offset, boxes))
                         },
                         move |bounds, shaped, window, cx| {
                             window.handle_input(
@@ -882,9 +960,12 @@ impl Render for TextInput {
                                 ElementInputHandler::new(bounds, entity.clone()),
                                 cx,
                             );
-                            let Some((line, caret, offset)) = shaped else {
+                            let Some((line, caret, offset, boxes)) = shaped else {
                                 return;
                             };
+                            for (hitbox, _, _) in &boxes {
+                                window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                            }
                             let row = line.row_for(cursor);
                             let origin = bounds.origin - point(px(0.), offset);
                             window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -933,6 +1014,11 @@ impl Render for TextInput {
                                         window,
                                         cx,
                                     );
+                                }
+                                if let Some(theme) = palette {
+                                    for (_, square, checked) in &boxes {
+                                        paint_note_box(window, *square, *checked, theme);
+                                    }
                                 }
                                 if show_caret {
                                     window.paint_quad(fill(

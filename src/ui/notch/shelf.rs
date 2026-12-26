@@ -306,7 +306,7 @@ impl Notch {
             let result = if paths.is_empty() {
                 Ok(false)
             } else {
-                file_drag::drag(&paths, mode, &native)
+                file_drag::drag(&paths, mode, &native, &executor).await
             };
             if let Err(error) = &result {
                 crate::diagnostic_error!("File Shelf drag failed: {error}");

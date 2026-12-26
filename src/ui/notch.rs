@@ -150,7 +150,8 @@ impl Mode {
             | Shortcut::Previous
             | Shortcut::Meter
             | Shortcut::MeterInclude
-            | Shortcut::MeterExclude => false,
+            | Shortcut::MeterExclude
+            | Shortcut::Minimal => false,
             Shortcut::Calendar => calendar_open,
             Shortcut::Search | Shortcut::Music | Shortcut::Clipboard => {
                 !calendar_open && self == Self::Expanded(shortcut_page(key))
@@ -202,6 +203,7 @@ pub struct Notch {
     /// Where the notch and its window were last placed.
     placement: std::cell::Cell<Option<Placement>>,
     reposition: Option<reposition::Reposition>,
+    nav_hint: navigation::Hint,
     displays: Vec<Monitor>,
     cursor_display: Option<DisplayId>,
     _placement_watch: Task<()>,
@@ -370,6 +372,7 @@ impl Notch {
                 this.palette,
                 settings.layout.open_width as f32 - 2. * PAGE_ARROW_WIDTH,
                 settings.page_height(Page::Music) as f32 - CHROME_HEIGHT,
+                settings.music_layout,
             );
             this.music_player
                 .update(cx, |player, cx| player.set_style(style, cx));
@@ -699,6 +702,7 @@ impl Notch {
             settings.background.into(),
             settings.layout.open_width as f32 - 2. * PAGE_ARROW_WIDTH,
             settings.page_height(Page::Music) as f32 - CHROME_HEIGHT,
+            settings.music_layout,
         );
         let always_minimal = settings.always_minimal;
         let page = settings.visible_pages().next();
@@ -847,7 +851,13 @@ impl Notch {
             |this, _, art: &super::music_player::ArtworkChanged, cx| {
                 let visible =
                     this.mode == Mode::Expanded(Some(Page::Music)) && this.calendar.is_none();
-                this.panorama.replace(art.0.clone(), visible, cx);
+                this.panorama.replace(
+                    art.0.clone(),
+                    visible
+                        && this.appearance.read(cx).music_layout
+                            == crate::appearance::MusicLayout::Panorama,
+                    cx,
+                );
                 if visible {
                     cx.notify();
                 }
@@ -887,6 +897,7 @@ impl Notch {
             volume_stretch: 0.0,
             placement: Default::default(),
             reposition: None,
+            nav_hint: Default::default(),
             displays,
             cursor_display,
             _placement_watch: placement_watch,
@@ -1018,6 +1029,16 @@ impl Notch {
         }
         if self.shelf.incoming.is_some() || self.shelf.dragging || self.clipboard.dragging.is_some()
         {
+            return;
+        }
+        if key == Shortcut::Minimal {
+            if let Err(error) = super::settings::update_settings(
+                &self.appearance,
+                |settings| settings.always_minimal = !settings.always_minimal,
+                cx,
+            ) {
+                crate::diagnostic_error!("Failed to save minimal mode: {error}");
+            }
             return;
         }
         if self.mode.closes_with_shortcut(key, self.calendar.is_some()) {
@@ -1261,6 +1282,7 @@ impl Notch {
         if self.mode == mode {
             return;
         }
+        self.nav_hint = Default::default();
         if self
             .height_preview
             .is_some_and(|page| mode != Mode::Expanded(Some(page)))
@@ -2113,6 +2135,7 @@ impl Notch {
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         let page = match self.mode {
+            Mode::Expanded(Some(Page::Music)) => Some(SettingsPage::Music),
             Mode::Expanded(Some(Page::Search)) => Some(SettingsPage::Search),
             Mode::Expanded(Some(Page::Clipboard)) => Some(SettingsPage::Clipboard),
             Mode::Expanded(Some(Page::PrayerTimes)) => Some(SettingsPage::PrayerTimes),

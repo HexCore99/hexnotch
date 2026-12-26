@@ -27,12 +27,39 @@ struct Request {
     paths: Vec<Vec<u16>>,
     label: String,
     png: bool,
+    #[serde(default)]
+    mode: TransferMode,
+}
+
+impl Request {
+    fn data(&self) -> Result<IDataObject> {
+        let paths: Vec<_> = self
+            .paths
+            .iter()
+            .map(|p| PathBuf::from(OsString::from_wide(p)))
+            .collect();
+        if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
+            return Err(E_FAIL.into());
+        }
+        let data = if self.mode == TransferMode::Move {
+            data_object(&paths, self.mode)?
+        } else {
+            let mut offer = ClipboardOffer::files(&paths)?;
+            if self.png {
+                offer.add_png(&fs::read(&paths[0])?)?;
+            }
+            offer.into_object()?.0
+        };
+
+        Ok(data)
+    }
 }
 
 pub(super) async fn drag(
     paths: &[PathBuf],
     label: &str,
     png: bool,
+    mode: TransferMode,
     state: &DropState,
     executor: &gpui::BackgroundExecutor,
 ) -> Result<bool> {
@@ -43,6 +70,7 @@ pub(super) async fn drag(
             .collect(),
         label: label.to_owned(),
         png,
+        mode,
     };
     let dir = executor
         .spawn(async move {
@@ -58,13 +86,13 @@ pub(super) async fn drag(
     let exe = env::current_exe()?;
     let args = format!(r#"{ARG} "{}""#, dir.path().display());
     let _ = unsafe { ReleaseCapture() };
-    state.0.outgoing.set(true);
+    state.set_outgoing(true);
     let result = match startup::launch_from_desktop(&exe, &args) {
         // Explorer may read the fallback shortcut after the launch call returns.
         Ok(_shortcut) => wait_for_drop(dir.path(), executor).await,
         Err(error) => Err(error.into()),
     };
-    state.0.outgoing.set(false);
+    state.set_outgoing(false);
     result
 }
 
@@ -183,19 +211,7 @@ pub fn run_desktop_worker() -> bool {
 fn run(dir: &Path) -> Result<bool> {
     let bytes = fs::read(dir.join("request"))?;
     let request: Request = serde_json::from_slice(&bytes).map_err(|_| E_FAIL)?;
-    let paths: Vec<_> = request
-        .paths
-        .iter()
-        .map(|p| PathBuf::from(OsString::from_wide(p)))
-        .collect();
-    if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
-        return Err(E_FAIL.into());
-    }
-    let mut offer = ClipboardOffer::files(&paths)?;
-    if request.png {
-        offer.add_png(&fs::read(&paths[0])?)?;
-    }
-    let (data, _) = offer.into_object()?;
+    let data = request.data()?;
 
     use std::io::Write;
     let _ = preview::attach(&data, &request.label);
@@ -209,7 +225,37 @@ fn run(dir: &Path) -> Result<bool> {
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    start_ole(data, TransferMode::Copy, &DropState::default())
+    start_ole(data, request.mode, &DropState::default())
+}
+
+#[cfg(test)]
+#[test]
+fn shelf_helper_keeps_copy_and_move_effects_through_transport() {
+    unsafe { OleInitialize(None).unwrap() };
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("試験 📂.txt");
+    fs::write(&path, "original").unwrap();
+    for (mode, expected) in [
+        (TransferMode::Copy, DROPEFFECT_COPY),
+        (TransferMode::Move, DROPEFFECT_MOVE),
+    ] {
+        let request = Request {
+            paths: vec![path.as_os_str().encode_wide().collect()],
+            label: "1 file".into(),
+            png: false,
+            mode,
+        };
+        let received: Request =
+            serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        let data = received.data().unwrap();
+        assert_eq!(read_paths(&data), vec![path.clone()]);
+        assert_eq!(
+            reported_effect(&data, CFSTR_PREFERREDDROPEFFECT),
+            Some(expected)
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+    }
+    unsafe { OleUninitialize() };
 }
 
 #[cfg(test)]
@@ -226,6 +272,7 @@ fn image_helper_reaches_drag_ready() {
         paths: vec![png.as_os_str().encode_wide().collect()],
         label: "Image".to_owned(),
         png: true,
+        mode: TransferMode::Copy,
     };
     fs::write(
         dir.path().join("request"),
