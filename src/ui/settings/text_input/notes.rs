@@ -61,6 +61,24 @@ struct Paragraph {
     level: u8,
 }
 impl Styles {
+    pub(in crate::ui) fn markdown_text(&self, source: &str) -> String {
+        self.export_text(source, false)
+    }
+
+    pub(in crate::ui) fn plain_text(&self, source: &str) -> String {
+        self.export_text(source, true)
+    }
+
+    fn export_text(&self, source: &str, plain: bool) -> String {
+        let mut text = source.to_owned();
+        if self.rich != plain {
+            let mut styles = self.clone();
+            let (mut anchor, mut cursor) = (0, text.len());
+            styles.convert(&mut text, &mut anchor, &mut cursor);
+        }
+        text
+    }
+
     // The alternate source is only used on a mode switch. Avoid copying it
     // into the canvas on every redraw.
     pub(super) fn for_render(&self) -> Self {
@@ -86,6 +104,15 @@ impl Styles {
             .next_back()
             .map(|(_, f)| *f)
             .unwrap_or_default()
+    }
+    fn selection_face(&self, range: Range<usize>) -> Face {
+        let mut face = self.face(range.start);
+        for (_, next) in self.faces.range(range) {
+            face.weight = face.weight.min(next.weight);
+            face.italic &= next.italic;
+            face.strike &= next.strike;
+        }
+        face
     }
     pub(super) fn size(&self, line: usize) -> u8 {
         self.paragraphs
@@ -146,13 +173,28 @@ impl Styles {
         }
     }
 
-    pub(super) fn runs(&self, base: &TextRun, start: usize, len: usize) -> Vec<TextRun> {
-        let end = start + len;
+    pub(super) fn runs(&self, base: &TextRun, start: usize, text: &str) -> Vec<TextRun> {
+        let end = start + text.len();
         let mut cursor = start;
         let mut out = Vec::new();
         for next in self.faces.range(start..end).map(|(&i, _)| i).chain([end]) {
             if next > cursor {
-                out.push(self.face(cursor).run(base, next - cursor));
+                let mut face = self.face(cursor);
+                let len = next - cursor;
+                // Old notes and pasted selections may already contain struck
+                // padding. Exclude that padding without changing the document.
+                if face.strike && (next == end || !self.face(next).strike) {
+                    let marked = text[cursor - start..next - start].trim_end().len();
+                    if marked > 0 {
+                        out.push(face.run(base, marked));
+                    }
+                    if marked < len {
+                        face.strike = false;
+                        out.push(face.run(base, len - marked));
+                    }
+                } else {
+                    out.push(face.run(base, len));
+                }
             }
             cursor = next;
         }
@@ -240,6 +282,27 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    fn change_text(&mut self, original: &str, range: Range<usize>, text: &str) {
+        let mut face = self.typing.or_else(|| {
+            (!range.is_empty() && !text.is_empty()).then(|| self.styles.face(range.start))
+        });
+        // A space at the end of crossed-out text starts normal text. Keep
+        // internal spaces struck and leave independent emphasis intact.
+        if self.styles.rich
+            && range.is_empty()
+            && text.starts_with(char::is_whitespace)
+            && !self.styles.face(range.start).strike
+        {
+            let mut inherited =
+                face.unwrap_or_else(|| self.styles.face(range.start.saturating_sub(1)));
+            if inherited.strike {
+                inherited.strike = false;
+                face = Some(inherited);
+                self.typing = self.typing.map(|_| inherited);
+            }
+        }
+        self.styles.replace(original, range, text, face);
+    }
     pub(super) fn stop_typing(&mut self) {
         self.typing = None;
         self.group = None;
@@ -264,6 +327,9 @@ impl TextInput {
     }
     pub(in crate::ui) fn face(&self) -> Face {
         let editor = self.editor.as_ref().unwrap();
+        if self.cursor != self.anchor {
+            return editor.styles.selection_face(self.selection());
+        }
         editor.typing.unwrap_or_else(|| {
             editor.styles.face(if self.cursor == self.anchor {
                 self.cursor.saturating_sub(1)
@@ -320,10 +386,7 @@ impl TextInput {
             && text != "\n";
         self.checkpoint(typing.then_some((range.start, range.start + text.len())));
         let editor = self.editor.as_mut().unwrap();
-        let face = editor.typing.or_else(|| {
-            (!range.is_empty() && !text.is_empty()).then(|| editor.styles.face(range.start))
-        });
-        editor.styles.replace(&self.value, range, text, face);
+        editor.change_text(&self.value, range, text);
     }
 
     pub(super) fn restore(&mut self, redo: bool, cx: &mut Context<Self>) {
@@ -555,6 +618,25 @@ impl TextInput {
         true
     }
 
+    pub(super) fn checkbox_ranges(&self) -> Vec<(Range<usize>, bool)> {
+        if !self.rich() {
+            return Vec::new();
+        }
+        let mut start = 0;
+        self.value
+            .split('\n')
+            .filter_map(|line| {
+                let body = line.trim_start_matches(' ');
+                let pos = start + line.len() - body.len();
+                start += line.len() + 1;
+                let (len, Tool::Check) = prefix(body)? else {
+                    return None;
+                };
+                Some((pos..pos + len - 1, body.starts_with('☑')))
+            })
+            .collect()
+    }
+
     pub(super) fn rich_enter(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.rich() || self.anchor != self.cursor {
             return false;
@@ -604,6 +686,95 @@ fn prefix(line: &str) -> Option<(usize, Tool)> {
 #[cfg(test)]
 mod tests {
     use super::{Face, Paragraph, Snapshot, Stack, Styles, Tool, prefix};
+
+    #[test]
+    fn spaces_exit_strike_only_at_the_end_of_a_run() {
+        let face = Face {
+            strike: true,
+            italic: true,
+            weight: 700,
+        };
+        for explicit in [false, true] {
+            let mut editor = super::Editor::default();
+            editor.styles.rich = true;
+            editor.styles.replace("", 0..0, "ab", Some(face));
+            editor.typing = explicit.then_some(face);
+            editor.change_text("ab", 1..1, " ");
+            assert_eq!(editor.styles.face(1), face);
+            editor.change_text("a b", 3..3, " ");
+            editor.change_text("a b ", 4..4, " more");
+            assert_eq!(editor.styles.face(2), face);
+            for pos in 3..9 {
+                assert_eq!(
+                    editor.styles.face(pos),
+                    Face {
+                        strike: false,
+                        ..face
+                    }
+                );
+            }
+        }
+    }
+    #[test]
+    fn bold_and_italic_combine_and_turn_off_independently() {
+        let mut face = Face::default();
+        Tool::Bold.change(&mut face);
+        Tool::Italic.change(&mut face);
+        let mut styles = Styles {
+            rich: true,
+            ..Default::default()
+        };
+        styles.replace("", 0..0, "Café", Some(face));
+        assert_eq!(styles.face(0).weight, 700);
+        assert!(styles.face(0).italic);
+        Tool::Bold.change(&mut face);
+        styles.replace("Café", 5..5, " italic", Some(face));
+        assert_eq!(styles.face(5).weight, 400);
+        assert!(styles.face(5).italic);
+        Tool::Italic.change(&mut face);
+        styles.replace("Café italic", 12..12, " plain", Some(face));
+        assert_eq!(styles.face(12), Face::default());
+        assert_eq!(styles.face(0).weight, 700);
+        assert!(styles.face(0).italic);
+    }
+
+    #[test]
+    fn mixed_selections_do_not_inherit_only_the_first_characters_formatting() {
+        let mut styles = Styles::default();
+        styles.faces.insert(
+            0,
+            Face {
+                weight: 700,
+                italic: true,
+                strike: true,
+            },
+        );
+        styles.faces.insert(5, Face::default());
+        let face = styles.selection_face(0..10);
+        assert_eq!(face, Face::default());
+        let mut bold = face;
+        Tool::Bold.change(&mut bold);
+        assert_eq!(bold.weight, 700);
+        assert_eq!(styles.selection_face(0..5).weight, 700);
+        assert!(styles.selection_face(0..5).italic);
+    }
+
+    #[test]
+    fn markdown_export_preserves_editor_content_and_styles() {
+        let original = "## Café\n\n**Bold** 🚀\n- [ ] Task";
+        let mut text = original.to_owned();
+        let mut style = Styles::default();
+        assert_eq!(style.plain_text(&text), "Café\n\nBold 🚀\n☐ Task");
+        assert_eq!(style.markdown_text(&text), original);
+        let (mut anchor, mut cursor) = (0, text.len());
+        style.convert(&mut text, &mut anchor, &mut cursor);
+        let before = style.clone();
+        let body = text.clone();
+        assert_eq!(style.plain_text(&text), body);
+        assert_eq!(style.markdown_text(&text), original);
+        assert_eq!(text, body);
+        assert_eq!(style, before);
+    }
 
     #[test]
     fn rich_text_survives_unicode_edits_and_json() {

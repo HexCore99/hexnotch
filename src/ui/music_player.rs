@@ -1,5 +1,6 @@
 use super::palette::Palette;
 use super::volume::{FillAnimation, fill_for, volume_icon};
+use crate::appearance::MusicLayout;
 use crate::ui::button::PressFeedback;
 use crate::windows::audio::{OutputChange, Volume, change_output};
 use std::time::{Duration, Instant};
@@ -118,6 +119,8 @@ pub struct MusicPlayer {
     track: Option<NowPlaying>,
     recovery: TimelineRecovery,
     refresh_task: Option<Task<()>>,
+    layout: MusicLayout,
+    artwork: Option<Arc<RenderImage>>,
     artwork_task: Option<Task<()>>,
 }
 
@@ -125,22 +128,30 @@ pub(super) struct ArtworkChanged(pub Option<Arc<RenderImage>>);
 impl EventEmitter<ArtworkChanged> for MusicPlayer {}
 
 impl MusicPlayer {
-    pub fn new((theme, width, height): (Palette, f32, f32)) -> Self {
+    pub fn new((theme, width, height, layout): (Palette, f32, f32, MusicLayout)) -> Self {
         Self {
             theme,
             width,
             height,
+            layout,
             ..Self::default()
         }
     }
     pub fn set_style(
         &mut self,
-        (theme, width, height): (Palette, f32, f32),
+        (theme, width, height, layout): (Palette, f32, f32, MusicLayout),
         cx: &mut Context<Self>,
     ) {
         self.theme = theme;
         self.width = width;
         self.height = height;
+        if self.layout != layout {
+            self.layout = layout;
+            if layout == MusicLayout::Classic {
+                cx.emit(ArtworkChanged(None));
+            }
+            self.load_artwork(cx);
+        }
         cx.notify();
     }
 
@@ -314,47 +325,68 @@ impl MusicPlayer {
             if matches!(self.drag, Some((Slider::Seek, _))) {
                 self.drag = None;
             }
-            // Cancel the old load before a different track can replace the cover.
-            self.artwork_task = None;
-            if let Some(track) = self.track.clone() {
-                let svg_renderer = cx.svg_renderer();
-                self.artwork_task = Some(cx.spawn(async move |this, cx| {
-                    let artwork = if let Some((content_type, bytes)) = track.read_artwork().await {
-                        cx.background_executor()
-                            .spawn(async move {
-                                let format = artwork_format(&content_type, &bytes)?;
-                                let cover =
-                                    if matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
-                                        image::load_from_memory(&bytes).ok()?
-                                    } else {
-                                        let frame = Image::from_bytes(format, bytes)
-                                            .to_image_data(svg_renderer)
-                                            .ok()?;
-                                        let size = frame.size(0);
-                                        let mut pixels = image::RgbaImage::from_raw(
-                                            size.width.0 as u32,
-                                            size.height.0 as u32,
-                                            frame.as_bytes(0)?.to_vec(),
-                                        )?;
-                                        for pixel in pixels.pixels_mut() {
-                                            pixel.0.swap(0, 2);
-                                        }
-                                        image::DynamicImage::ImageRgba8(pixels)
-                                    };
-                                Some(panorama(cover))
-                            })
-                            .await
-                    } else {
-                        None
-                    };
-                    let _ = this.update(cx, |_, cx| cx.emit(ArtworkChanged(artwork)));
-                }));
-            } else {
-                cx.emit(ArtworkChanged(None));
-            }
+            self.load_artwork(cx);
         }
 
         cx.notify();
+    }
+
+    fn load_artwork(&mut self, cx: &mut Context<Self>) {
+        // Cancel the old load before a different track can replace the cover.
+        self.artwork_task = None;
+        if let Some(old) = self.artwork.take() {
+            cx.drop_image(old, None);
+        }
+        let layout = self.layout;
+        if let Some(track) = self.track.clone() {
+            let svg_renderer = cx.svg_renderer();
+            self.artwork_task = Some(cx.spawn(async move |this, cx| {
+                let artwork = if let Some((content_type, bytes)) = track.read_artwork().await {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let format = artwork_format(&content_type, &bytes)?;
+                            let cover = if matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
+                                image::load_from_memory(&bytes).ok()?
+                            } else {
+                                let frame = Image::from_bytes(format, bytes)
+                                    .to_image_data(svg_renderer)
+                                    .ok()?;
+                                let size = frame.size(0);
+                                let mut pixels = image::RgbaImage::from_raw(
+                                    size.width.0 as u32,
+                                    size.height.0 as u32,
+                                    frame.as_bytes(0)?.to_vec(),
+                                )?;
+                                for pixel in pixels.pixels_mut() {
+                                    pixel.0.swap(0, 2);
+                                }
+                                image::DynamicImage::ImageRgba8(pixels)
+                            };
+                            Some(match layout {
+                                MusicLayout::Classic => cover_thumbnail(cover),
+                                MusicLayout::Panorama => panorama(cover),
+                            })
+                        })
+                        .await
+                } else {
+                    None
+                };
+                let _ = this.update(cx, |player, cx| {
+                    if player.layout != layout {
+                        return;
+                    }
+                    match layout {
+                        MusicLayout::Classic => {
+                            player.artwork = artwork;
+                            cx.notify();
+                        }
+                        MusicLayout::Panorama => cx.emit(ArtworkChanged(artwork)),
+                    }
+                });
+            }));
+        } else if layout == MusicLayout::Panorama {
+            cx.emit(ArtworkChanged(None));
+        }
     }
 
     pub fn set_volume(&mut self, volume: Option<Volume>, cx: &mut Context<Self>) {
@@ -535,16 +567,23 @@ impl MusicPlayer {
             "next" => 6.,
             _ => 0.,
         };
-        let primary = id == "play-pause" && enabled;
-        let size = if id == "play-pause" { 22. } else { 18. };
+        let classic = self.layout == MusicLayout::Classic;
+        let primary = !classic && id == "play-pause" && enabled;
+        let size = match (classic, id == "play-pause") {
+            (true, true) => 28.,
+            (true, false) => 21.,
+            (false, true) => 22.,
+            (false, false) => 18.,
+        };
         div()
             .id(id)
             .w(px(42.0))
-            .h(px(42.0))
+            .h(px(if classic { 29. } else { 42. }))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .when(classic, |b| b.rounded_md())
+            .when(!classic, |b| b.rounded_full())
             .when(primary, |b| b.bg(rgb(self.theme.ink())))
             .child(
                 svg()
@@ -656,40 +695,13 @@ impl Render for MusicPlayer {
             )
         };
 
+        let classic = self.layout == MusicLayout::Classic;
         let compact = self.height < 165.;
-        let subtitle = match (artist, track) {
-            ("", Some(t)) => t.source_name().to_owned(),
-            (_, Some(t)) => format!("{} {} {}", artist, '\u{b7}', t.source_name()),
-            _ => String::new(),
-        };
-        let details = div()
-            .flex_none()
-            .w(px(self.width * 0.63))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(if compact { 22. } else { 28. }))
-                    .line_height(px(if compact { 26. } else { 34. }))
-                    .font_weight(FontWeight::BOLD)
-                    .child(title.to_owned()),
-            )
-            .when(!subtitle.is_empty(), |d| {
-                d.child(
-                    div()
-                        .truncate()
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .text_color(rgb(self.theme.muted()))
-                        .child(subtitle),
-                )
-            });
         let controls = div()
             .flex_none()
             .flex()
-            .items_center()
-            .justify_between()
+            .when(classic, |d| d.flex_col().gap(px(9.)))
+            .when(!classic, |d| d.items_center().justify_between())
             .child(
                 div()
                     .flex()
@@ -737,13 +749,142 @@ impl Render for MusicPlayer {
                     )
                     .child(self.slider(Slider::Volume, level, self.volume.is_some(), cx)),
             );
-        div()
+        let column = div()
             .w(px(self.width))
             .h(px(self.height))
             .flex()
             .flex_col()
-            .justify_center()
-            .child(details.mb(px(if compact { 2. } else { 12. })))
+            .justify_center();
+        let (column, footer) = if classic {
+            let accent = if self.theme.color() == 0 {
+                0x8980ff
+            } else {
+                self.theme.accent()
+            };
+            let cover = div()
+                .relative()
+                .size(px(82.))
+                .flex_none()
+                .rounded_xl()
+                .bg(rgb(self.theme.card))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(self.artwork.clone(), |tile, art| {
+                    tile.child(
+                        img(art)
+                            .size_full()
+                            .rounded_xl()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                })
+                .when(self.artwork.is_none(), |tile| {
+                    tile.child(
+                        svg()
+                            .path("music.svg")
+                            .size(px(34.))
+                            .text_color(rgb(accent)),
+                    )
+                })
+                .when(self.artwork.is_some(), |tile| {
+                    tile.child(
+                        div()
+                            .absolute()
+                            .bottom(px(-3.))
+                            .right(px(-3.))
+                            .size(px(26.))
+                            .rounded_lg()
+                            .border_2()
+                            .border_color(rgb(self.theme.color()))
+                            .bg(rgb(accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path("music.svg")
+                                    .size(px(14.))
+                                    .text_color(rgb(self.theme.on_accent())),
+                            ),
+                    )
+                });
+            let details = div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title.to_owned()),
+                )
+                .when(!artist.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .text_color(rgb(accent))
+                            .child(artist.to_owned()),
+                    )
+                })
+                .when_some(track, |d, t| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(rgb(self.theme.muted()))
+                            .child(t.source_name().to_owned()),
+                    )
+                });
+
+            let extra = (self.height - crate::notch_geometry::PANEL_HEIGHT).max(0.);
+            let row = div()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .mb(px(8. + (extra * 0.5).min(60.)))
+                .child(cover)
+                .child(details)
+                .child(controls);
+            (column.child(row), None)
+        } else {
+            let subtitle = match (artist, track) {
+                ("", Some(t)) => t.source_name().to_owned(),
+                (_, Some(t)) => format!("{} {} {}", artist, '\u{b7}', t.source_name()),
+                _ => String::new(),
+            };
+            let details = div()
+                .flex_none()
+                .w(px(self.width * 0.63))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(if compact { 22. } else { 28. }))
+                        .line_height(px(if compact { 26. } else { 34. }))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title.to_owned()),
+                )
+                .when(!subtitle.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .text_color(rgb(self.theme.muted()))
+                            .child(subtitle),
+                    )
+                });
+
+            (
+                column.child(details.mb(px(if compact { 2. } else { 12. }))),
+                Some(controls.mt(px(if compact { 2. } else { 10. }))),
+            )
+        };
+        column
             .child(self.slider(
                 Slider::Seek,
                 progress,
@@ -767,8 +908,26 @@ impl Render for MusicPlayer {
                         format!("-{}", format_time(duration.saturating_sub(elapsed)))
                     }),
             )
-            .child(controls.mt(px(if compact { 2. } else { 10. })))
+            .children(footer)
     }
+}
+
+// Keep a three-times DPI cover for the 82px tile instead of retaining the
+// original album image. Crop to match the tile's ObjectFit::Cover.
+fn cover_thumbnail(cover: image::DynamicImage) -> Arc<RenderImage> {
+    let side = cover.width().min(cover.height());
+    let square = cover.crop_imm(
+        (cover.width() - side) / 2,
+        (cover.height() - side) / 2,
+        side,
+        side,
+    );
+    let pixels = if side > 246 {
+        square.thumbnail(246, 246)
+    } else {
+        square
+    };
+    super::notifications::render_image(pixels.into_rgba8())
 }
 
 // Build the detail mask once on the background executor. Alpha lets the
@@ -888,6 +1047,12 @@ mod tests {
         let end = mid + Duration::from_millis(240);
         assert_eq!(fill.sample(end), 0.1);
         assert!(!fill.active(end));
+    }
+
+    #[test]
+    fn classic_cover_is_square_and_bounded() {
+        let tile = super::cover_thumbnail(image::DynamicImage::new_rgba8(640, 480));
+        assert_eq!(tile.as_bytes(0).unwrap().len(), 246 * 246 * 4);
     }
 
     #[test]

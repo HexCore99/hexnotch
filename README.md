@@ -191,6 +191,8 @@ Switching a page off stops its background work and releases its caches. Screen T
 
 ### Global shortcuts
 
+Assign **Toggle minimal mode** to switch the **Always minimal** preference on or off without opening Settings. This shortcut is unassigned by default.
+
 Open **Settings → Shortcuts**, select an action, and press a combination. The default shortcuts are **Alt+Left** and **Alt+Right** for previous and next page, **Alt+Space** for Search, **Ctrl+Shift+V** for Clipboard, and **Ctrl+Shift+M** for Music.
 
 Press the same shortcut again to toggle the notch. Next and Previous switch pages on every press, including when you keep the modifier held and tap the shortcut key.

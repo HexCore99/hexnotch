@@ -2,6 +2,32 @@
 
 User-visible changes to HexNotch and its earlier releases as WiNotch.
 
+## v1.8.2
+
+### Added
+
+- Added page name labels when hovering over navigation icons. Labels appear above the icons when the dock is at the bottom.
+- Added a Classic music player layout alongside Panorama, with previews in Settings.
+- Added a configurable shortcut to switch between minimal and normal notch modes.
+- Added options to open note files and save notes to a chosen folder as Markdown or plain text.
+- Added a separate, resizable Notes window with pin and dock controls.
+
+### Improved
+
+- Improved file dragging when HexNotch runs as administrator and preserved the selected copy or move mode.
+- Added protection against overwriting note files changed outside HexNotch.
+- Refined rich text editing and formatting behavior when editing selections.
+
+### Requested Feature
+
+- Classic music player.
+- Shortcut for minimal and normal notch modes.
+- Save notes in a folder.
+
+### Thanks to contributors
+
+- [@IstiauqAhmedSiam](https://github.com/IstiauqAhmedSiam) for adding navigation hover labels and positioning them for the bottom dock in [PR #15](https://github.com/HexCore99/hexnotch/pull/15).
+
 ## v1.8.1
 
 ### Fixed

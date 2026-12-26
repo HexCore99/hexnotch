@@ -34,6 +34,7 @@ pub enum Action {
     Meter,
     MeterInclude,
     MeterExclude,
+    Minimal,
 }
 
 pub enum Event {
@@ -88,7 +89,7 @@ unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) ->
     // away from the focused application or installing a global Escape hotkey.
     unsafe { CallNextHookEx(None, code, message, data) }
 }
-pub const ACTIONS: [Action; 11] = [
+pub const ACTIONS: [Action; 12] = [
     Action::Expand,
     Action::Shrink,
     Action::Next,
@@ -100,6 +101,7 @@ pub const ACTIONS: [Action; 11] = [
     Action::Meter,
     Action::MeterInclude,
     Action::MeterExclude,
+    Action::Minimal,
 ];
 pub type Bindings = [Option<Chord>; ACTIONS.len()];
 // Older settings contain fewer entries. New actions keep their defaults.
@@ -144,7 +146,8 @@ pub fn default_bindings() -> Bindings {
         | Action::Calendar
         | Action::Meter
         | Action::MeterInclude
-        | Action::MeterExclude => None,
+        | Action::MeterExclude
+        | Action::Minimal => None,
     })
 }
 
@@ -385,9 +388,15 @@ mod tests {
     fn legacy_shortcuts_keep_existing_bindings() {
         let mut legacy = default_bindings();
         legacy[Action::Search as usize] = None;
-        let json = serde_json::to_string(&legacy[..Action::Meter as usize]).unwrap();
-        let mut deserializer = serde_json::Deserializer::from_str(&json);
-        assert_eq!(read_bindings(&mut deserializer).unwrap(), legacy);
+        legacy[Action::MeterExclude as usize] =
+            Chord::parse(&gpui::Keystroke::parse("ctrl-alt-g").unwrap());
+        for count in [Action::Meter as usize, Action::Minimal as usize] {
+            let json = serde_json::to_string(&legacy[..count]).unwrap();
+            let mut deserializer = serde_json::Deserializer::from_str(&json);
+            let loaded = read_bindings(&mut deserializer).unwrap();
+            assert_eq!(&loaded[..count], &legacy[..count]);
+            assert_eq!(loaded[Action::Minimal as usize], None);
+        }
     }
 
     #[test]
@@ -398,6 +407,8 @@ mod tests {
         assert_eq!(chord.label().as_deref(), Some("Ctrl + Shift + Right"));
         let mut bindings: Bindings = Default::default();
         bindings[Action::Next as usize] = Some(chord);
+        bindings[Action::Minimal as usize] =
+            Chord::parse(&gpui::Keystroke::parse("ctrl-alt-m").unwrap());
         let json = serde_json::to_string(&bindings).unwrap();
         assert_eq!(serde_json::from_str::<Bindings>(&json).unwrap(), bindings);
     }
