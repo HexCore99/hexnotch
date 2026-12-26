@@ -198,6 +198,7 @@ pub struct Notch {
     hover_timer: Option<(Instant, Task<()>)>,
     status: Option<(Status, Instant)>,
     volume_stretch: f32,
+    nav_hint: navigation::Hint,
     displays: Vec<Monitor>,
     cursor_display: Option<DisplayId>,
     _placement_watch: Task<()>,
@@ -881,6 +882,7 @@ impl Notch {
             hover_timer: None,
             status: None,
             volume_stretch: 0.0,
+            nav_hint: Default::default(),
             displays,
             cursor_display,
             _placement_watch: placement_watch,
@@ -1255,6 +1257,7 @@ impl Notch {
         if self.mode == mode {
             return;
         }
+        self.nav_hint = Default::default();
         if self
             .height_preview
             .is_some_and(|page| mode != Mode::Expanded(Some(page)))
