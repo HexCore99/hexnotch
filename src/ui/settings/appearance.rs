@@ -564,11 +564,24 @@ impl AppearancePage {
     fn notch_position(position: u32, cx: &Context<Self>) -> Div {
         let moved = position != CENTERED_NOTCH;
         super::setting_row(
-            div().flex().flex_col().child("Notch position").child(
-                div().text_size(px(11.)).text_color(rgb(MUTED)).child(
-                    "Hold Alt and drag the notch along the top of the screen. Press Esc to cancel.",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child("Notch position")
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(12.))
+                        .text_color(rgb(0xd2d6df))
+                        .child(keycap("Alt"))
+                        .child("+ drag to move")
+                        .child(div().px(px(3.)).text_color(rgb(MUTED)).child("·"))
+                        .child(keycap("Esc"))
+                        .child("to cancel"),
                 ),
-            ),
             super::action("Center", moved)
                 .tooltip(super::tip(
                     "Move the notch back to the middle of the screen.",
@@ -658,6 +671,25 @@ impl AppearancePage {
             )
             .children(rows.map(|i| Self::control(i, v[i], cx)))
     }
+}
+
+/// A key drawn as a small keycap, so a gesture's modifier reads at a glance.
+fn keycap(key: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_b_2()
+        .border_color(rgb(0x4d5466))
+        .bg(rgb(super::CONTROL_BACKGROUND))
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(0xffffff))
+        .child(key)
 }
 
 impl Render for AppearancePage {
