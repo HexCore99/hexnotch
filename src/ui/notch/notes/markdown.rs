@@ -23,6 +23,7 @@ pub(super) struct Block {
     quoted: bool,
     code: bool,
     rule: bool,
+    task: Option<bool>,
 }
 
 impl Block {
@@ -107,7 +108,24 @@ impl Block {
                     .p(px(8.))
                     .bg(rgb(theme.control))
             })
+            .relative()
             .child(text)
+            .when_some(self.task, |d, checked| {
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            crate::ui::settings::text_input::paint_note_box(
+                                window, bounds, checked, theme,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(3.))
+                    .size(px(13.)),
+                )
+            })
     }
 }
 
@@ -140,7 +158,8 @@ pub(super) fn parse(source: &str) -> Vec<Block> {
                 });
             }
             Event::TaskListMarker(checked) => {
-                marker = Some(if checked { "☑  " } else { "☐  " }.to_owned())
+                block.task = Some(checked);
+                marker = Some("\u{2003}  ".to_owned())
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 block.finish(&mut out);
@@ -212,7 +231,8 @@ mod tests {
             "# Plan\n\n- [x] **Ship**\n- _Review_\n\n> Hello `世界`\n\n```rs\nlet x = 1;\n```",
         );
         assert_eq!(b[0].heading, 1);
-        assert_eq!(b[1].text, "☑  Ship");
+        assert_eq!(b[1].text.trim_start(), "Ship");
+        assert_eq!(b[1].task, Some(true));
         assert_eq!(b[1].spans.last().unwrap().1.strong, 1);
         assert_eq!(b[2].spans.last().unwrap().1.emphasis, 1);
         assert!(b[3].quoted && b[3].spans.last().unwrap().1.code);

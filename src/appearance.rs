@@ -433,6 +433,15 @@ impl Default for Popups {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicLayout {
+    Classic,
+    #[default]
+    #[serde(other)]
+    Panorama,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
@@ -449,6 +458,7 @@ pub struct AppearanceSettings {
     pub corners: Corners,
     #[serde(default = "legacy_animation")]
     pub animation: AnimationSettings,
+    pub music_layout: MusicLayout,
     pub clipboard: ClipboardSettings,
     pub notification_sounds: NotificationSounds,
     pub top_gap: u32,
@@ -502,6 +512,7 @@ impl Default for AppearanceSettings {
             layout: Layout::default(),
             corners: Corners::Rounded,
             animation: AnimationSettings::default(),
+            music_layout: MusicLayout::Panorama,
             clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
             top_gap: 1,
@@ -785,6 +796,22 @@ mod tests {
     }
 
     #[test]
+    fn music_layout_defaults_to_panorama_and_saves_classic() {
+        for json in [r#"{}"#, r#"{"music_layout":"unknown"}"#] {
+            let mut settings: AppearanceSettings = serde_json::from_str(json).unwrap();
+            assert_eq!(settings.music_layout, MusicLayout::Panorama);
+            settings.music_layout = MusicLayout::Classic;
+            let saved = serde_json::to_string(&settings).unwrap();
+            assert_eq!(
+                serde_json::from_str::<AppearanceSettings>(&saved)
+                    .unwrap()
+                    .music_layout,
+                MusicLayout::Classic
+            );
+        }
+    }
+
+    #[test]
     fn old_timing_preferences_gain_popup_and_hover_defaults() {
         let old: AppearanceSettings =
             serde_json::from_str(r#"{"animation":{"expand_ms":425,"shrink_ms":500}}"#).unwrap();
@@ -867,6 +894,7 @@ mod tests {
             layout: Layout::default(),
             corners: Corners::Rounded,
             animation: AnimationSettings::default(),
+            music_layout: MusicLayout::Panorama,
             clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
             top_gap: 1,
@@ -1204,6 +1232,7 @@ mod tests {
                 shrink_ms: 850,
                 ..Default::default()
             },
+            music_layout: MusicLayout::Classic,
             clipboard: ClipboardSettings {
                 persistent: true,
                 history_limit: 17,

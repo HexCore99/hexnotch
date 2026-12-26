@@ -73,6 +73,27 @@ pub(super) fn window_hwnd(window: &gpui::Window) -> Result<HWND, Box<dyn std::er
     Ok(HWND(handle.hwnd.get() as *mut std::ffi::c_void))
 }
 
+pub fn pin_notes_window(
+    window: &gpui::Window,
+    pinned: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ::windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST;
+    let hwnd = window_hwnd(window)?;
+    // Borrow the live editor HWND. Only change its z-order.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(if pinned { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )?;
+    }
+    Ok(())
+}
+
 /// Windows' hit test respects the actual window region and windows above it.
 /// Unlike the backend's cached hover state, this also works when placement
 /// changes underneath a stationary cursor.
