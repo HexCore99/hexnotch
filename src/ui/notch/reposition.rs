@@ -1,4 +1,5 @@
-//! Moving the notch sideways along the top edge of its display.
+//! Moving the notch sideways along the top edge of its display with
+//! Alt + drag. Esc cancels and returns it to where it was.
 use super::*;
 use crate::appearance::MAX_NOTCH_POSITION;
 use crate::notch_geometry::notch_position;
@@ -15,8 +16,12 @@ pub(super) struct Reposition {
     start: f32,
     /// The pointer's distance from the resting notch's center at the press.
     grab: f32,
+    /// The saved position at the press, restored if the move is cancelled.
+    origin: f32,
     position: f32,
     moving: bool,
+    /// Esc ended the move; the press lasts until release so it clicks nothing.
+    cancelled: bool,
 }
 
 /// Matches the precision of the saved setting, so the notch doesn't shift on release.
@@ -27,6 +32,12 @@ fn quantize(position: f32) -> f32 {
 impl Notch {
     pub(super) fn repositioning(&self) -> bool {
         self.reposition.is_some_and(|press| press.moving)
+    }
+
+    /// A move is under way or was just cancelled, so its release is swallowed.
+    pub(super) fn holding_reposition(&self) -> bool {
+        self.reposition
+            .is_some_and(|press| press.moving || press.cancelled)
     }
 
     /// The live position while the notch is moving, otherwise the saved one.
@@ -43,15 +54,17 @@ impl Notch {
         Some((monitor.bounds, cursor.x as f32 / monitor.scale))
     }
 
-    /// The resting notch moves from anywhere on it. An open panel moves only
-    /// from its top strip, so sliders and lists keep their own drags.
+    /// Alt + press starts a move, so ordinary clicks and drags never shift
+    /// the notch. The resting notch moves from anywhere on it; an open panel
+    /// moves only from its top strip.
     pub(super) fn press_to_reposition(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.flyout.is_some()
+        if !event.modifiers.alt
+            || self.flyout.is_some()
             || self.shelf.gesture.is_some()
             || self.shelf.dragging
             || self.clipboard.gesture.is_some()
@@ -74,8 +87,10 @@ impl Notch {
         self.reposition = Some(Reposition {
             start: x,
             grab: x - f32::from(center),
+            origin: position,
             position,
             moving: false,
+            cancelled: false,
         });
         cx.notify();
     }
@@ -91,6 +106,13 @@ impl Notch {
             return;
         }
         window.request_animation_frame();
+        if press.cancelled {
+            return;
+        }
+        if press.moving && file_drag::escape_pressed() {
+            self.cancel_reposition(window, cx);
+            return;
+        }
         let settings = self.appearance.read(cx);
         let span = settings.resting_span();
         let Some((screen, x)) = self.pointer_x(settings) else {
@@ -121,7 +143,7 @@ impl Notch {
         press.position = position;
         self.reposition = Some(press);
         if changed {
-            // The first move also widens the surface for the center guide.
+            // The first move also widens the surface for the start guide.
             self.sync_placement(window, cx);
         }
     }
@@ -130,6 +152,11 @@ impl Notch {
         let Some(press) = self.reposition else {
             return;
         };
+        if press.cancelled {
+            self.reposition = None;
+            cx.notify();
+            return;
+        }
         if press.moving {
             let value = (press.position * MAX_NOTCH_POSITION as f32).round() as u32;
             if let Err(error) = crate::ui::settings::update_settings(
@@ -150,30 +177,47 @@ impl Notch {
         cx.notify();
     }
 
-    /// Where the resting notch would sit at the screen's center, in the
-    /// coordinates of a surface this wide. Shown only while the notch moves.
-    pub(super) fn center_guide(&self, surface_width: Pixels) -> Option<Bounds<Pixels>> {
-        if !self.repositioning() {
-            return None;
-        }
+    /// Puts the notch back where the move began without saving. The button
+    /// is still down, so the press stays until release to swallow it.
+    fn cancel_reposition(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(press) = self.reposition.as_mut() else {
+            return;
+        };
+        press.position = press.origin;
+        press.moving = false;
+        press.cancelled = true;
+        self.suppress_hover = true;
+        self.sync_placement(window, cx);
+        cx.notify();
+    }
+
+    /// Where the resting notch sat before the move began, in the coordinates
+    /// of a surface this wide. Shown only while the notch moves.
+    pub(super) fn start_guide(
+        &self,
+        surface_width: Pixels,
+        settings: &AppearanceSettings,
+    ) -> Option<Bounds<Pixels>> {
+        let press = self.reposition.filter(|press| press.moving)?;
         let placement = self.placement.get()?;
         let (width, height) = if self.always_minimal {
             COLLAPSED_SIZE
         } else {
             self.compact_size
         };
-        let left = placement.screen_center(surface_width) - px(width / 2.0);
+        let center = notch_center(placement.screen, settings.resting_span(), press.origin);
+        let left = center - placement.surface_left(surface_width) - px(width / 2.0);
         (left >= px(0.0) && left + px(width) <= surface_width)
             .then(|| Bounds::new(point(left, px(0.0)), size(px(width), px(height))))
     }
 
-    /// A faint outline of the notch at the screen's center, beneath the moving notch.
-    pub(super) fn center_outline(
+    /// A faint outline of the notch where the move began, beneath the moving notch.
+    pub(super) fn start_outline(
         &self,
         surface_width: Pixels,
         settings: &AppearanceSettings,
     ) -> Option<Div> {
-        let bounds = self.center_guide(surface_width)?;
+        let bounds = self.start_guide(surface_width, settings)?;
         let layout = settings.layout;
         let radius = px((layout.closed_corners as f32).min(f32::from(bounds.size.height) / 2.0));
         let fill = self.palette.fill() & 0xffff_ff00;
@@ -196,7 +240,7 @@ impl Notch {
     /// lies under the pointer.
     pub(super) fn reposition_release(cx: &Context<Self>) -> impl IntoElement {
         let release = cx.listener(|notch, event: &MouseUpEvent, window, cx| {
-            if event.button == MouseButton::Left && notch.repositioning() {
+            if event.button == MouseButton::Left && notch.holding_reposition() {
                 notch.finish_reposition(window, cx);
                 cx.stop_propagation();
             }

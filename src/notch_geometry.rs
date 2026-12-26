@@ -36,8 +36,8 @@ pub fn max_top_gap(screen_height: Pixels) -> u32 {
 }
 
 /// Where the notch window sits on its display: its distance from the top edge,
-/// the horizontal center it is placed around, and an optional center guide
-/// (in surface coordinates) that stays visible while the notch is moved.
+/// the horizontal center it is placed around, and an optional guide (in
+/// surface coordinates) marking where a move began, kept visible while it lasts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Anchor {
     pub top_gap: u32,
@@ -63,11 +63,6 @@ impl Placement {
     /// How far the notch's center sits from the center of its surface.
     pub fn shift(&self, surface_width: Pixels) -> f32 {
         f32::from(self.notch_center - self.surface_left(surface_width) - surface_width / 2.0)
-    }
-
-    /// The screen's horizontal center in surface coordinates.
-    pub fn screen_center(&self, surface_width: Pixels) -> Pixels {
-        self.screen.origin.x + self.screen.size.width / 2.0 - self.surface_left(surface_width)
     }
 }
 
@@ -263,11 +258,10 @@ mod tests {
         };
         assert_eq!(search.surface_left(px(892.0)), px(322.0));
         assert_eq!(search.shift(px(892.0)), f32::from(notch) - 768.0);
-        assert_eq!(search.screen_center(px(892.0)), px(446.0));
     }
 
     #[test]
-    fn a_full_width_surface_shows_the_screen_center_anywhere() {
+    fn a_full_width_surface_spans_the_display_anywhere() {
         let screen = Bounds::new(point(px(-1536.0), px(0.0)), size(px(1536.0), px(864.0)));
         for position in [0.0, 0.5, 1.0] {
             let center = notch_center(screen, 184.0, position);
@@ -277,7 +271,6 @@ mod tests {
                 notch_center: center,
             };
             assert_eq!(moving.surface_left(screen.size.width), screen.origin.x);
-            assert_eq!(moving.screen_center(screen.size.width), px(768.0));
             assert_eq!(
                 moving.shift(screen.size.width),
                 f32::from(center - screen.origin.x) - 768.0

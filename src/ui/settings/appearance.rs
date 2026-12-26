@@ -565,10 +565,9 @@ impl AppearancePage {
         let moved = position != CENTERED_NOTCH;
         super::setting_row(
             div().flex().flex_col().child("Notch position").child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child("Drag the notch along the top of the screen to move it."),
+                div().text_size(px(11.)).text_color(rgb(MUTED)).child(
+                    "Hold Alt and drag the notch along the top of the screen. Press Esc to cancel.",
+                ),
             ),
             super::action("Center", moved)
                 .tooltip(super::tip(
