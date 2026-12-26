@@ -2047,7 +2047,7 @@ impl Notch {
             window_center,
             notch_center: notch,
         }));
-        // While the notch moves, the surface spans the display so the center guide always shows.
+        // While the notch moves, the surface spans the display so the start guide always shows.
         let surface = if self.repositioning() {
             size(screen.size.width, surface.height)
         } else {
@@ -2061,7 +2061,7 @@ impl Notch {
             crate::notch_geometry::Anchor {
                 top_gap: settings.gap(),
                 center: window_center,
-                guide: self.center_guide(surface.width),
+                guide: self.start_guide(surface.width, settings),
             },
             self.shoulder(settings),
             monitor,
@@ -2239,7 +2239,7 @@ impl Render for Notch {
         div()
             .relative()
             .size_full()
-            .children(self.center_outline(surface_width, settings))
+            .children(self.start_outline(surface_width, settings))
             .child(body)
             .when(radius > 0., |root| {
                 root.child(
@@ -2914,7 +2914,7 @@ impl Notch {
                 |notch| notch.child(Self::drag_pointer_tracking(cx)),
             )
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_to_reposition))
-            .when(self.repositioning(), |notch| {
+            .when(self.holding_reposition(), |notch| {
                 notch.child(Self::reposition_release(cx))
             })
             .bg(rgba(

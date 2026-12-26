@@ -32,7 +32,7 @@ use ::windows::{
             SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         },
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_ESCAPE, VK_LBUTTON},
             Shell::{
                 CFSTR_INETURLW, CFSTR_LOGICALPERFORMEDDROPEFFECT, CFSTR_PERFORMEDDROPEFFECT,
                 CFSTR_PREFERREDDROPEFFECT, DragQueryFileW, HDROP, IDataObjectAsyncCapability,
@@ -233,6 +233,11 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 
 pub fn left_button_pressed() -> bool {
     unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0 }
+}
+
+/// Esc, read globally because the notch rarely holds keyboard focus mid-drag.
+pub fn escape_pressed() -> bool {
+    unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) < 0 }
 }
 
 #[implement(IDropSource)]
