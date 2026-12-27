@@ -1,4 +1,5 @@
 mod notes;
+mod scroll;
 pub(in crate::ui) use notes::{History, Styles, Tool};
 pub(in crate::ui) struct NoteCursor;
 impl EventEmitter<NoteCursor> for TextInput {}
@@ -36,6 +37,8 @@ pub(in crate::ui) struct TextInput {
     highlights: Option<(Palette, Rc<Vec<TextRun>>)>,
     wrapped_layout: Option<(Document, Bounds<Pixels>)>,
     scroll_y: Pixels,
+    scrollbar: Option<scroll::Bar>,
+    scroll_drag: Option<f32>,
     follow_caret: bool,
 }
 
@@ -208,6 +211,8 @@ impl TextInput {
         self.layout = None;
         self.wrapped_layout = None;
         self.scroll_y = px(0.);
+        self.scrollbar = None;
+        self.scroll_drag = None;
         self.move_to(0, false);
         cx.notify();
     }
@@ -250,6 +255,8 @@ impl TextInput {
             highlights: None,
             wrapped_layout: None,
             scroll_y: px(0.),
+            scrollbar: None,
+            scroll_drag: None,
             follow_caret: true,
         }
     }
@@ -791,6 +798,17 @@ impl Render for TextInput {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if let Some(bar) = this.scrollbar
+                        && let Some(grab) = bar.grab(event.position)
+                    {
+                        this.scroll_drag = Some(grab);
+                        this.drag_start = None;
+                        this.scroll_y = bar.seek(event.position.y, grab);
+                        this.follow_caret = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     this.focus.focus(window, cx);
                     let x = event.position.x;
                     let index = this.index_at(event.position);
@@ -875,7 +893,12 @@ impl Render for TextInput {
                 .child(
                     canvas(
                         move |bounds, window, _| {
-                            let width = Some((bounds.size.width - px(3.)).max(px(1.)));
+                            let gutter = if full_height {
+                                crate::ui::scrollbar::GUTTER
+                            } else {
+                                0.
+                            };
+                            let width = Some((bounds.size.width - px(3. + gutter)).max(px(1.)));
                             let line = if let Some(style) = rich {
                                 let mut start = 0;
                                 let mut shaped = Vec::new();
@@ -952,7 +975,12 @@ impl Render for TextInput {
                                     })
                                 })
                                 .collect::<Vec<_>>();
-                            Some((line, caret, offset, boxes))
+                            let bar = full_height
+                                .then(|| scroll::Bar::new(bounds, line.height, offset))
+                                .flatten();
+                            let bar_hitbox = bar
+                                .map(|bar| window.insert_hitbox(bar.track, HitboxBehavior::Normal));
+                            Some((line, caret, offset, boxes, bar, bar_hitbox))
                         },
                         move |bounds, shaped, window, cx| {
                             window.handle_input(
@@ -960,7 +988,7 @@ impl Render for TextInput {
                                 ElementInputHandler::new(bounds, entity.clone()),
                                 cx,
                             );
-                            let Some((line, caret, offset, boxes)) = shaped else {
+                            let Some((line, caret, offset, boxes, bar, bar_hitbox)) = shaped else {
                                 return;
                             };
                             for (hitbox, _, _) in &boxes {
@@ -1030,8 +1058,18 @@ impl Render for TextInput {
                                     ));
                                 }
                             });
+                            if let Some(bar) = bar {
+                                bar.paint(entity.clone(), palette, window, cx);
+                                if let Some(hitbox) = &bar_hitbox {
+                                    window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+                                }
+                            }
                             entity.update(cx, |input, _| {
                                 input.scroll_y = offset;
+                                input.scrollbar = bar;
+                                if bar.is_none() {
+                                    input.scroll_drag = None;
+                                }
                                 input.wrapped_layout =
                                     Some((line, Bounds::new(origin, bounds.size)));
                             });

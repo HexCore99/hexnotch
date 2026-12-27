@@ -176,6 +176,19 @@ impl Notch {
                         .as_ref()
                         .is_some_and(|f| Some(&f.path) == note.file.as_ref().map(|f| &f.path))
                 });
+                // Opening an unchanged closed file restores its local draft,
+                // rather than replacing unsaved edits with the disk contents.
+                let note = if previous.is_none() {
+                    notes
+                        .book
+                        .closed
+                        .iter()
+                        .rposition(|item| item.file == note.file)
+                        .map(|i| notes.book.closed.remove(i))
+                        .unwrap_or(note)
+                } else {
+                    note
+                };
                 if let Some(i) = previous
                     && notes.book.items[i].file == note.file
                 {
@@ -209,7 +222,10 @@ impl Notch {
         if notes.exporting {
             return;
         }
-        let Some(file) = notes.book.items[notes.book.selected].file.clone() else {
+        let Some(note) = notes.book.items.get(notes.book.selected) else {
+            return;
+        };
+        let Some(file) = note.file.clone() else {
             notes.choosing_format = true;
             notes.confirm = false;
             cx.notify();
