@@ -46,6 +46,7 @@ Hover to return to the last page you were using, including an open calendar or n
 | [Music](#music) | Control the active player. Drag the waveform to seek on supported tracks, or use the volume slider to change Windows output volume. |
 | [Search](#search) | Start with recent apps and favorites. Type a name to search, then use **Tab** or **Shift+Tab** to cycle through filters without clearing the query. |
 | [Clipboard](#clipboard) | Click a card to paste into the previous app, or drag it to copy without changing the Windows clipboard. Pinned items survive **Clear**. |
+| [GIFs](#gifs) | Search KLIPY, star favorites and paste animated GIFs into a chat. Requires a KLIPY key. |
 | [File Shelf](#file-shelf) | Stage files and folders, then drag them out to copy or move them. Clearing the shelf leaves the originals in place. |
 | [Screen Time](#screen-time) | Review seven days of app usage. Only foreground time counts toward the total. Hiding the page pauses tracking. |
 | [Task Manager](#task-manager) | Monitor resource usage while the page is open. Leaving pauses sampling and preserves the graphs for your return. |
@@ -95,6 +96,14 @@ Enable **Settings → Search → Clear input when closed** to empty the query wh
 If a result is missing, open **Settings → Search** and choose **Re-scan**. The scanner skips links and junctions to avoid loops, so add the target folder directly if a game library points to another drive.
 
 Enable **Always run as administrator** to search folders that require administrator access. This applies to the whole app on its next launch. Choose **Restart now** to apply the change immediately. Windows may ask for approval, and some folders may still deny access.
+
+### GIFs
+
+Get an app key from [KLIPY](https://docs.klipy.com/getting-started). Open **Settings → GIFs**, paste the key and click **Save key**. HexNotch stores it in `%LOCALAPPDATA%\wi-notch\klipy.key` on this PC. You can also set `KLIPY_API_KEY` before launching HexNotch. The environment variable takes priority.
+
+Focus your chat input and press **Ctrl+Shift+G**. Search or browse **Trending**, **Favorites** and **Recent**. Click the star on a tile to save or remove a favorite. HexNotch stores favorite and recent identifiers locally. Search queries and media requests go directly to KLIPY.
+
+Left-click to copy the animated GIF as a Windows file attachment and request one paste. HexNotch keeps the selected attachment in a temporary file until the clipboard changes or HexNotch closes. HexNotch leaves the draft unsent. If you change windows during the download, paste manually. Some apps ignore file pastes. Right-click the GIF to copy its link instead.
 
 ### Clipboard
 
@@ -193,13 +202,13 @@ Switching a page off stops its background work and releases its caches. Screen T
 
 Assign **Toggle minimal mode** to switch the **Always minimal** preference on or off without opening Settings. This shortcut is unassigned by default.
 
-Open **Settings → Shortcuts**, select an action, and press a combination. The default shortcuts are **Alt+Left** and **Alt+Right** for previous and next page, **Alt+Space** for Search, **Ctrl+Shift+V** for Clipboard, and **Ctrl+Shift+M** for Music.
+Open **Settings → Shortcuts**, select an action, and press a combination. The default shortcuts are **Alt+Left** and **Alt+Right** for previous and next page, **Alt+Space** for Search, **Ctrl+Shift+V** for Clipboard, **Ctrl+Shift+G** for GIFs, and **Ctrl+Shift+M** for Music.
 
 Press the same shortcut again to toggle the notch. Next and Previous switch pages on every press, including when you keep the modifier held and tap the shortcut key.
 
 | Navigation | Open directly |
 | --- | --- |
-| Expand notch, shrink notch, next page, previous page | File search, Clipboard, Calendar, Music |
+| Expand notch, shrink notch, next page, previous page | File search, Clipboard, Calendar, Music, GIFs |
 
 Use **Ctrl**, **Alt**, or **Win** with a letter, number, arrow key, **Space**, or **Enter**. **Shift** is optional. You can also use **F1–F11**. Press **Esc** to cancel recording or **×** to clear a binding. Shortcuts skip hidden pages.
 

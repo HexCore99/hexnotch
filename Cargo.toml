@@ -16,7 +16,7 @@ chrono-tz = "0.10.4"
 futures-lite = "2"
 gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false }
-image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "png", "gif"] }
 raw-window-handle = { version = "0.6", features = ["std"] }
 roxmltree = "0.20"
 rusqlite = { version = "0.43", features = ["bundled"] }

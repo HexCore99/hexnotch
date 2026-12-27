@@ -512,7 +512,7 @@ impl History {
 }
 
 pub(super) struct Clipboard {
-    watch: Option<Rc<Watch>>,
+    pub(super) watch: Option<Rc<Watch>>,
     capture_epoch: u64,
     paused: bool,
     history: History,

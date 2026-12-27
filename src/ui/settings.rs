@@ -6,6 +6,7 @@ mod color;
 mod display;
 mod feedback;
 mod general;
+mod gifs;
 mod meter;
 mod music;
 mod notifications;
@@ -56,6 +57,7 @@ pub(super) enum Page {
     Popups,
     Music,
     Clipboard,
+    Gifs,
     Search,
     Meter,
     Pomodoro,
@@ -76,6 +78,7 @@ impl Page {
             Self::Notifications => "Sounds",
             Self::Music => "Music",
             Self::Clipboard => "Clipboard",
+            Self::Gifs => "GIFs",
             Self::PrayerTimes => "Prayer Times",
             Self::Pomodoro => "Pomodoro",
             Self::Shortcuts => "Shortcuts",
@@ -96,6 +99,7 @@ impl Page {
             Self::Popups => "Choose which events briefly appear in the notch.",
             Self::Notifications => "Preview each alert or choose a custom WAV file.",
             Self::Music => "Choose how album art and playback controls appear in the notch.",
+            Self::Gifs => "Connect KLIPY to search for GIFs and browse trending reactions.",
             Self::Clipboard => "Choose how many items to keep and whether to save them on this PC.",
             Self::Meter => "Missing FPS or GPU readings? Try running HexNotch as administrator.",
             Self::Search => "Search includes subfolders. Installed apps are always searchable.",
@@ -125,6 +129,7 @@ pub struct SettingsView {
     display_page: Entity<DisplayPage>,
     notifications_page: Entity<NotificationsPage>,
     music_page: Entity<music::MusicPage>,
+    gifs_page: Entity<gifs::GifsPage>,
     clipboard_page: Entity<clipboard::ClipboardPage>,
     prayer_page: Entity<PrayerPage>,
     pomodoro_page: Entity<PomodoroPage>,
@@ -207,6 +212,7 @@ impl SettingsView {
                         display_page: cx.new(|_| DisplayPage::new(appearance.clone())),
                         notifications_page: cx.new(|_| NotificationsPage::new(appearance.clone())),
                         music_page: cx.new(|_| music::MusicPage::new(appearance.clone())),
+                        gifs_page: cx.new(|cx| gifs::GifsPage::new(notch.clone(), cx)),
                         clipboard_page: cx
                             .new(|_| clipboard::ClipboardPage::new(appearance.clone())),
                         prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
@@ -287,6 +293,7 @@ impl Render for SettingsView {
             Page::Display => self.display_page.clone().into_any_element(),
             Page::Notifications => self.notifications_page.clone().into_any_element(),
             Page::Music => self.music_page.clone().into_any_element(),
+            Page::Gifs => self.gifs_page.clone().into_any_element(),
             Page::Clipboard => self.clipboard_page.clone().into_any_element(),
             Page::PrayerTimes => self.prayer_page.clone().into_any_element(),
             Page::Pomodoro => self.pomodoro_page.clone().into_any_element(),

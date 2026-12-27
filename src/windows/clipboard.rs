@@ -26,7 +26,7 @@ use windows::Win32::{
         Shell::{DefSubclassProc, DragQueryFileW, HDROP, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
-            WM_ACTIVATE, WM_CLIPBOARDUPDATE, WM_NCDESTROY,
+            WM_ACTIVATE, WM_CLIPBOARDUPDATE, WM_DESTROYCLIPBOARD, WM_MOUSEACTIVATE, WM_NCDESTROY,
         },
     },
 };
@@ -67,9 +67,47 @@ impl ImageKind {
     }
 }
 
+// Chromium's file paste reads CF_HDROP, which requires a readable file path.
+// Only the selected attachment exists, for the lifetime of clipboard ownership.
+pub struct GifTransfer {
+    path: tempfile::TempPath,
+    media: ClipboardMemory,
+}
+
+impl GifTransfer {
+    fn file_drop(&self) -> Result<ClipboardMemory> {
+        ClipboardMemory::new(&dropfiles_bytes(&[self.path.to_path_buf()]))
+    }
+
+    pub fn prepare(bytes: &[u8]) -> std::io::Result<Self> {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TEMPORARY;
+        let mut file = tempfile::Builder::new()
+            .prefix("HexNotch-")
+            .suffix(".gif")
+            .make(|path| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .attributes(FILE_ATTRIBUTE_TEMPORARY.0)
+                    .open(path)
+            })?;
+        file.write_all(bytes)?;
+        let media = ClipboardMemory::new(bytes).map_err(std::io::Error::other)?;
+        Ok(Self {
+            path: file.into_temp_path(),
+            media,
+        })
+    }
+}
+
 pub struct Watch {
     hwnd: HWND,
     nearby_window: Cell<Option<PasteWindow>>,
+    previous_focus: Cell<Option<HWND>>,
+    gif: Cell<Option<tempfile::TempPath>>,
+    over_gif: Cell<bool>,
     enabled: Cell<bool>,
     pending: Cell<bool>,
     changed: async_channel::Sender<()>,
@@ -86,6 +124,9 @@ impl Watch {
         let watch = Rc::new(Self {
             hwnd,
             nearby_window: Cell::new(None),
+            previous_focus: Cell::new(None),
+            gif: Cell::new(None),
+            over_gif: Cell::new(false),
             enabled: Cell::new(enabled),
             pending: Cell::new(false),
             changed,
@@ -138,7 +179,10 @@ impl Watch {
     pub fn remember_foreground(&self) {
         let foreground = unsafe { GetForegroundWindow() };
         if foreground != self.hwnd {
-            self.nearby_window.set(external_window(foreground));
+            let window = external_window(foreground);
+            self.nearby_window.set(window);
+            self.previous_focus
+                .set(window.and_then(|w| focused_control(w.thread)));
         }
     }
 
@@ -176,14 +220,75 @@ impl Watch {
                 }
             }
         }
+        self.publish(formats, None).map(|_| ())
+    }
+
+    fn publish(&self, formats: Vec<(u32, ClipboardMemory)>, expected: Option<u32>) -> Result<bool> {
         let marker = ClipboardMemory::new(&[1])?;
         let _open = Open::new(self.hwnd)?;
+        if expected.is_some_and(|id| id != sequence()) {
+            return Ok(false);
+        }
         unsafe { EmptyClipboard()? };
         marker.publish(registered("WiNotchClipboardRestore"))?;
         for (format, memory) in formats {
             memory.publish(format)?;
         }
-        Ok(())
+        Ok(true)
+    }
+
+    pub fn set_over_gif(&self, over: bool) {
+        self.over_gif.set(over);
+    }
+
+    // Hand focus back while Windows still associates the user's click with
+    // this window. Do not try to take focus again after a network request.
+    pub fn begin_gif_paste(&self) -> std::result::Result<GifDestination, &'static str> {
+        let current = unsafe { GetForegroundWindow() };
+        let window = self
+            .nearby_window
+            .get()
+            .ok_or("GIF copied. No previous app.")?;
+        if external_window(window.hwnd) != Some(window) {
+            return Err("GIF copied. Previous app closed.");
+        }
+        let focus = if current == self.hwnd {
+            let focus = self.previous_focus.get();
+            // WM_ACTIVATE can run synchronously and clear the stored target.
+            unsafe {
+                let _ = SetForegroundWindow(window.hwnd);
+            }
+            focus
+        } else if current == window.hwnd {
+            focused_control(window.thread)
+        } else {
+            return Err("GIF copied. App changed.");
+        };
+        Ok(GifDestination { window, focus })
+    }
+
+    pub fn copy_gif(&self, transfer: GifTransfer, expected: u32) -> Result<u32> {
+        let formats = vec![
+            (CF_HDROP.0.into(), transfer.file_drop()?),
+            (
+                registered("Preferred DropEffect"),
+                ClipboardMemory::new(&1u32.to_le_bytes())?,
+            ),
+            (registered("image/gif"), transfer.media),
+        ];
+        if !self.publish(formats, Some(expected))? {
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_ABORT,
+            ));
+        }
+        self.gif.set(Some(transfer.path));
+        if unsafe { GetClipboardOwner().ok() } != Some(self.hwnd) || !available(CF_HDROP.0.into()) {
+            self.gif.take();
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_FAIL,
+            ));
+        }
+        Ok(sequence())
     }
 
     pub fn focus_paste_target(&self) -> Option<PasteTarget> {
@@ -206,7 +311,11 @@ impl Watch {
                 return None;
             }
         }
-        Some(PasteTarget { window, restored })
+        Some(PasteTarget {
+            window,
+            restored,
+            focus: PasteFocus::Window,
+        })
     }
 
     // Some applications receive their foreground-window change asynchronously.
@@ -224,10 +333,15 @@ impl Watch {
             if foreground != target.window.hwnd {
                 return Some(false);
             }
-            if [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
-                .iter()
-                .any(|key| GetAsyncKeyState(i32::from(key.0)) < 0)
-            {
+            if let PasteFocus::Editor(expected) = target.focus {
+                if !editor_ready(
+                    expected,
+                    focused_control(target.window.thread),
+                    modifiers_down(),
+                ) {
+                    return None;
+                }
+            } else if modifiers_down() {
                 return Some(false);
             }
             let key = |vk, up| INPUT {
@@ -260,7 +374,77 @@ impl Watch {
     }
 }
 
+// Windows may restore focus to a frame or a different child briefly
+// before the original editor receives focus. Never send keys in that gap.
+fn editor_ready(expected: Option<HWND>, actual: Option<HWND>, modifiers: bool) -> bool {
+    !modifiers && actual.is_some_and(|hwnd| expected.is_none_or(|editor| editor == hwnd))
+}
+
+fn modifiers_down() -> bool {
+    [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+        .iter()
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
+}
+
+fn focused_control(thread: u32) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(thread, &mut info) }.ok()?;
+    (!info.hwndFocus.is_invalid()).then_some(info.hwndFocus)
+}
+
+pub struct GifDestination {
+    window: PasteWindow,
+    focus: Option<HWND>,
+}
+
+impl GifDestination {
+    // Wait for the actual editor, not just its top-level window. Once it is
+    // ready, pin that exact control through the rest of the download.
+    pub fn ready(&mut self, watch: &Watch) -> std::result::Result<bool, &'static str> {
+        let current = unsafe { GetForegroundWindow() };
+        if current == watch.hwnd || current.is_invalid() {
+            return Ok(false);
+        }
+        if current != self.window.hwnd || external_window(current) != Some(self.window) {
+            return Err("GIF copied. App changed.");
+        }
+        let actual = focused_control(self.window.thread);
+        if !editor_ready(self.focus, actual, modifiers_down()) {
+            return Ok(false);
+        }
+        self.focus = actual;
+        Ok(true)
+    }
+
+    pub fn paste(self, watch: &Watch, restored: u32) -> std::result::Result<(), &'static str> {
+        let target = PasteTarget {
+            window: self.window,
+            focus: PasteFocus::Editor(self.focus),
+            restored,
+        };
+        match watch.paste(&target) {
+            Some(true) => Ok(()),
+            _ if sequence() != restored => Err("Clipboard changed. Paste skipped."),
+            _ if unsafe { GetForegroundWindow() } != self.window.hwnd => {
+                Err("GIF copied. App changed.")
+            }
+            None => Err("GIF copied. Input focus changed."),
+            _ => Err("GIF copied. Windows blocked paste."),
+        }
+    }
+}
+
+enum PasteFocus {
+    Window,
+    Editor(Option<HWND>),
+}
+
 pub struct PasteTarget {
+    focus: PasteFocus,
     window: PasteWindow,
     restored: u32,
 }
@@ -282,15 +466,39 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     let watch = unsafe { &*(state as *const Watch) };
     match message {
+        WM_DESTROYCLIPBOARD => {
+            watch.gif.take();
+        }
         WM_CLIPBOARDUPDATE if watch.enabled.get() => {
             watch.pending.set(true);
             let _ = watch.changed.try_send(());
         }
-        WM_ACTIVATE if wparam.0 & 0xffff != 0 => {
-            let previous = HWND(lparam.0 as *mut _);
-            watch.nearby_window.set(external_window(previous));
+        WM_MOUSEACTIVATE => {
+            watch.remember_foreground();
+            // A tile click needs no keyboard focus. Leave the chat active
+            // when the user browsed with the mouse instead of typing.
+            if watch.over_gif.get() && watch.nearby_window.get().is_some() {
+                return LRESULT(windows::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as isize);
+            }
+        }
+        WM_ACTIVATE => {
+            if wparam.0 & 0xffff != 0 {
+                let previous = HWND(lparam.0 as *mut _);
+                // Windows may omit the previous HWND on cross-thread activation.
+                // Keep the control sampled before the shortcut or mouse click.
+                if !previous.is_invalid() {
+                    let window = external_window(previous);
+                    if watch.nearby_window.replace(window) != window {
+                        watch.previous_focus.set(None);
+                    }
+                }
+            } else {
+                watch.nearby_window.set(None);
+                watch.previous_focus.set(None);
+            }
         }
         WM_NCDESTROY => unsafe {
+            watch.gif.take();
             watch.changed.close();
             let _ = RemoveClipboardFormatListener(hwnd);
             let _ = RemoveWindowSubclass(hwnd, Some(window_proc), id);
@@ -484,6 +692,55 @@ impl Drop for ClipboardMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn animated_fixture() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut enc = image::codecs::gif::GifEncoder::new(&mut bytes);
+        for value in [12, 100] {
+            let pixels = image::RgbaImage::from_pixel(4, 4, image::Rgba([value, 0, 0, 255]));
+            enc.encode_frame(image::Frame::new(pixels)).unwrap();
+        }
+        drop(enc);
+        bytes
+    }
+
+    #[test]
+    fn gif_paste_waits_for_the_original_editor_and_modifier_release() {
+        let mut controls = [0u8; 2];
+        let editor = Some(HWND(std::ptr::from_mut(&mut controls[0]).cast()));
+        let other = Some(HWND(std::ptr::from_mut(&mut controls[1]).cast()));
+        assert!(!editor_ready(editor, None, false));
+        assert!(!editor_ready(editor, other, false));
+        assert!(!editor_ready(editor, editor, true));
+        assert!(editor_ready(editor, editor, false));
+        assert!(!editor_ready(None, None, false));
+        assert!(editor_ready(None, editor, false));
+    }
+
+    #[test]
+    fn gif_transfer_exposes_original_animation_until_released() {
+        let bytes = animated_fixture();
+        let transfer = GifTransfer::prepare(&bytes).unwrap();
+        let path = transfer.path.to_path_buf();
+        assert_eq!(path.extension().unwrap(), "gif");
+        // Exercise a file-paste consumer without changing the system clipboard.
+        let memory = transfer.file_drop().unwrap();
+        let files = HDROP(memory.0.0);
+        let mut name = [0u16; 32768];
+        let len = unsafe {
+            assert_eq!(DragQueryFileW(files, u32::MAX, None), 1);
+            DragQueryFileW(files, 0, Some(&mut name))
+        };
+        let received = PathBuf::from(OsString::from_wide(&name[..len as usize]));
+        assert_eq!(received, path);
+        let data = std::fs::read(&received).unwrap();
+        assert_eq!(data, bytes);
+        use image::AnimationDecoder;
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(data)).unwrap();
+        assert_eq!(decoder.into_frames().collect_frames().unwrap().len(), 2);
+        drop(transfer);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn encodes_wide_file_lists_with_double_terminator() {
