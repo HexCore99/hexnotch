@@ -162,7 +162,7 @@ fn monitor_device_path(device: &[u16]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notch_geometry::notch_origin;
+    use crate::notch_geometry::{notch_center, notch_origin};
 
     #[test]
     fn named_monitor_wins_and_missing_monitor_falls_back_to_primary() {
@@ -241,7 +241,8 @@ mod tests {
         let primary = selected_monitor(&monitors, None).unwrap();
         assert_eq!(pinned, &monitors[1]);
         assert_eq!(primary, &monitors[0]);
-        assert_eq!(notch_origin(pinned.bounds, px(150.0), 0).x, px(-1035.0));
-        assert_eq!(notch_origin(primary.bounds, px(150.0), 0).x, px(885.0));
+        let origin = |bounds| notch_origin(bounds, px(150.0), 0, notch_center(bounds, 184.0, 0.5));
+        assert_eq!(origin(pinned.bounds).x, px(-1035.0));
+        assert_eq!(origin(primary.bounds).x, px(885.0));
     }
 }

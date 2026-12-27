@@ -462,6 +462,8 @@ pub struct AppearanceSettings {
     pub clipboard: ClipboardSettings,
     pub notification_sounds: NotificationSounds,
     pub top_gap: u32,
+    /// Where the notch's center sits along the top edge, in thousandths of the usable width.
+    pub notch_position: u32,
     #[serde(default)]
     pub brightness_display: Option<String>,
     pub monitor: Option<String>,
@@ -516,6 +518,7 @@ impl Default for AppearanceSettings {
             clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
             top_gap: 1,
+            notch_position: CENTERED_NOTCH,
             page_heights: Default::default(),
             brightness_display: None,
             monitor: Some(crate::windows::display::FOLLOW_MOUSE.to_owned()),
@@ -550,6 +553,10 @@ impl Default for AppearanceSettings {
     }
 }
 
+/// `notch_position` for a notch centered on its display.
+pub const CENTERED_NOTCH: u32 = 500;
+pub const MAX_NOTCH_POSITION: u32 = 1000;
+
 impl AppearanceSettings {
     pub fn follows_mouse(&self) -> bool {
         self.monitor.as_deref() == Some(crate::windows::display::FOLLOW_MOUSE)
@@ -561,6 +568,18 @@ impl AppearanceSettings {
         } else {
             0
         }
+    }
+
+    /// The notch's position along the top edge: 0 at the far left, 1 at the far right.
+    pub fn position(&self) -> f32 {
+        self.notch_position.min(MAX_NOTCH_POSITION) as f32 / MAX_NOTCH_POSITION as f32
+    }
+
+    /// The resting notch's width including attached shoulders, which sets how
+    /// far it can move along the top edge.
+    pub fn resting_span(&self) -> f32 {
+        let shoulders = if self.layout.floating { 0. } else { 24. };
+        self.layout.closed_width as f32 + shoulders
     }
 
     pub fn page_height(&self, page: NotchPage) -> u32 {
@@ -648,6 +667,7 @@ impl AppearanceSettings {
         }
         settings.minimal_color = settings.minimal_color.filter(|color| *color <= 0xffffff);
         settings.minimal_opacity = settings.minimal_opacity.min(100);
+        settings.notch_position = settings.notch_position.min(MAX_NOTCH_POSITION);
         settings.meter.label_opacity = settings.meter.label_opacity.min(100);
         let l = &mut settings.layout;
         if previous_default {
@@ -765,6 +785,28 @@ mod tests {
         let saved = AppearanceSettings::load_from(dir.path());
         assert_eq!(saved.gap(), 0);
         assert_eq!(saved.top_gap, 8);
+        Ok(())
+    }
+
+    #[test]
+    fn notch_position_defaults_to_center_clamps_and_survives_restart() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("settings.json"), r#"{"top_gap":0}"#)?;
+        let mut s = AppearanceSettings::load_from(dir.path());
+        assert_eq!(s.notch_position, CENTERED_NOTCH);
+        assert_eq!(s.position(), 0.5);
+        s.notch_position = 125;
+        s.save_to(dir.path())?;
+        assert_eq!(
+            AppearanceSettings::load_from(dir.path()).notch_position,
+            125
+        );
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"notch_position":4000}"#,
+        )?;
+        let s = AppearanceSettings::load_from(dir.path());
+        assert_eq!((s.notch_position, s.position()), (MAX_NOTCH_POSITION, 1.0));
         Ok(())
     }
 
@@ -898,6 +940,7 @@ mod tests {
             clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
             top_gap: 1,
+            notch_position: CENTERED_NOTCH,
             page_heights: Default::default(),
             brightness_display: None,
             monitor: Some(crate::windows::display::FOLLOW_MOUSE.to_owned()),
@@ -1249,6 +1292,7 @@ mod tests {
                 ..Default::default()
             },
             top_gap: 125,
+            notch_position: 240,
             page_heights: Default::default(),
             brightness_display: Some("DISPLAY1".into()),
             monitor: Some("DISPLAY2".into()),
