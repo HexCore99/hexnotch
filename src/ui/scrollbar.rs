@@ -109,7 +109,7 @@ impl Wheel {
     }
 }
 
-fn thumb(height: f32, max: f32, offset: f32) -> (f32, f32) {
+pub(super) fn thumb(height: f32, max: f32, offset: f32) -> (f32, f32) {
     let len = (height * height / (height + max)).max(18.).min(height);
     (len, (height - len) * (-offset / max).clamp(0., 1.))
 }

@@ -33,23 +33,37 @@ struct Note {
 struct Book {
     items: Vec<Note>,
     selected: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    closed: Vec<Note>,
 }
 
 impl Book {
     fn read(path: &Path) -> io::Result<Self> {
         let mut book: Self = match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self {
+                items: vec![Note::default()],
+                ..Self::default()
+            },
             Err(e) => return Err(e),
         };
         book.ensure_selection();
         Ok(book)
     }
     fn ensure_selection(&mut self) {
-        if self.items.is_empty() {
-            self.items.push(Note::default());
+        self.selected = self.selected.min(self.items.len().saturating_sub(1));
+    }
+
+    fn remove(&mut self, index: usize) -> Option<Note> {
+        if index >= self.items.len() {
+            return None;
         }
-        self.selected = self.selected.min(self.items.len() - 1);
+        let note = self.items.remove(index);
+        if index < self.selected {
+            self.selected -= 1;
+        }
+        self.ensure_selection();
+        Some(note)
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
@@ -187,6 +201,9 @@ impl Notes {
 
     // Keep a bounded set of recently edited notes. Histories never go to disk.
     fn remember(&mut self, cx: &mut Context<Notch>) {
+        if self.book.items.is_empty() {
+            return;
+        }
         let title = self
             .title
             .update(cx, |t, _| t.swap_history(History::default()));
@@ -207,10 +224,43 @@ impl Notes {
         self.load_fields(cx);
     }
 
+    fn remove_note(&mut self, index: usize, cx: &mut Context<Notch>) -> Option<Note> {
+        let selected = self.book.selected == index;
+        let note = self.book.remove(index)?;
+        // Drop the removed note's undo history so it cannot reappear in its neighbor.
+        self.histories.retain(|(id, ..)| *id != index);
+        for (id, ..) in &mut self.histories {
+            if *id > index {
+                *id -= 1;
+            }
+        }
+        self.confirm = false;
+        if selected {
+            self.preview = None;
+            self.load_fields(cx);
+        }
+        Some(note)
+    }
+
+    fn close_note(&mut self, index: usize, cx: &mut Context<Notch>) {
+        if let Some(note) = self.remove_note(index, cx) {
+            self.book.closed.push(note);
+            self.changed(cx);
+        }
+    }
+
+    fn reopen_note(&mut self, cx: &mut Context<Notch>) {
+        if let Some(note) = self.book.closed.pop() {
+            self.insert_note(note, cx);
+            self.changed(cx);
+        }
+    }
+
     fn load_fields(&mut self, cx: &mut Context<Notch>) {
         self.export_status = None;
         self.choosing_format = false;
-        let note = &self.book.items[self.book.selected];
+        let empty = Note::default();
+        let note = self.book.items.get(self.book.selected).unwrap_or(&empty);
         self.title.update(cx, |t, cx| t.load_note(&note.title, cx));
         self.body.update(cx, |t, cx| {
             t.load_note(&note.body, cx);
@@ -594,11 +644,42 @@ impl Notch {
                                 theme.muted()
                             })),
                     )
-                    .child(div().min_w_0().truncate().child(if title.is_empty() {
-                        "Untitled".to_owned()
-                    } else {
-                        title.to_owned()
-                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if title.is_empty() {
+                                "Untitled".to_owned()
+                            } else {
+                                title.to_owned()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(("close-note", i))
+                            .size(px(20.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .text_size(px(16.))
+                            .text_color(rgb(theme.muted()))
+                            .hover(|d| d.bg(rgb(theme.hover)).text_color(rgb(theme.ink())))
+                            .tooltip(crate::ui::settings::tip(
+                                "Close note · keep its contents and original file",
+                            ))
+                            .child("×")
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_press(cx.listener(move |n, _, _, cx| {
+                                cx.stop_propagation();
+                                n.notes.close_note(i, cx);
+                            })),
+                    )
                     .on_press(cx.listener(move |n, _, window, cx| {
                         let notes = &mut n.notes;
                         if i >= notes.book.items.len() || i == notes.book.selected {
@@ -693,16 +774,23 @@ impl Notch {
                             )
                             .on_press(cx.listener(|n, _, w, cx| n.open_note_file(w, cx))),
                     )
-                    .when(notes.book.items[notes.book.selected].file.is_some(), |d| {
-                        d.child(
-                            action(theme, "Save")
-                                .px(px(8.))
-                                .tooltip(crate::ui::settings::tip(
-                                    "Save to the original file · Ctrl+S",
-                                ))
-                                .on_press(cx.listener(|n, _, _, cx| n.save_original(cx))),
-                        )
-                    }),
+                    .when(
+                        notes
+                            .book
+                            .items
+                            .get(notes.book.selected)
+                            .is_some_and(|note| note.file.is_some()),
+                        |d| {
+                            d.child(
+                                action(theme, "Save")
+                                    .px(px(8.))
+                                    .tooltip(crate::ui::settings::tip(
+                                        "Save to the original file · Ctrl+S",
+                                    ))
+                                    .on_press(cx.listener(|n, _, _, cx| n.save_original(cx))),
+                            )
+                        },
+                    ),
             )
             .child(with_scroll_handle(
                 theme,
@@ -710,6 +798,15 @@ impl Notch {
                 list,
                 &notes.titles,
             ))
+            .when(!notes.book.closed.is_empty(), |d| {
+                d.child(
+                    action(theme, "Reopen closed")
+                        .tooltip(crate::ui::settings::tip(
+                            "Reopen the most recently closed note, including unsaved content",
+                        ))
+                        .on_press(cx.listener(|n, _, _, cx| n.notes.reopen_note(cx))),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -761,6 +858,25 @@ impl Notch {
                         }),
                     ),
             );
+        if notes.book.items.is_empty() {
+            return root.child(side).child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .text_color(rgb(theme.muted()))
+                    .child("No notes open")
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .child("Create a new note, open a file, or reopen a closed note."),
+                    ),
+            );
+        }
         let preview = notes.preview.is_some();
         let head = div()
             .flex()
@@ -807,7 +923,9 @@ impl Notch {
                     .size(px(30.))
                     .rounded(px(9.))
                     .cursor_pointer()
-                    .tooltip(crate::ui::settings::tip("Delete note"))
+                    .tooltip(crate::ui::settings::tip(
+                        "Permanently delete this note from HexNotch",
+                    ))
                     .bg(rgb(theme.card))
                     .hover(|d| d.bg(rgb(theme.hover)))
                     .child(
@@ -902,35 +1020,30 @@ impl Notch {
             .when(notes.confirm, |d| {
                 d.child(
                     div()
-                        .flex()
-                        .items_center()
+                        .flex().flex_col()
                         .gap(px(6.))
                         .flex_none()
-                        .child(div().flex_1().child("Delete this note?"))
+                        .p(px(10.)).rounded(px(9.)).bg(rgb(theme.card))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme.warning())).child("Permanently delete this note?"))
+                        .child(div().text_size(px(11.)).text_color(rgb(theme.muted()))
+                            .child("This removes the stored note from HexNotch and cannot be undone. Original files on disk are kept."))
+                        .child(div().flex().justify_end().gap(px(6.))
                         .child(action(theme, "Cancel").on_press(cx.listener(|n, _, _, cx| {
                             n.notes.confirm = false;
                             cx.notify();
                         })))
                         .child(
-                            action(theme, "Delete")
+                            action(theme, "Delete permanently")
                                 .text_color(rgb(theme.warning()))
                                 .on_press(cx.listener(|n, _, _, cx| {
                                     let notes = &mut n.notes;
                                     if !notes.confirm {
                                         return;
                                     }
-                                    notes.book.items.remove(notes.book.selected);
-                                    for (id, ..) in &mut notes.histories {
-                                        if *id > notes.book.selected {
-                                            *id -= 1;
-                                        }
-                                    }
-                                    notes.book.ensure_selection();
-                                    notes.preview = None;
-                                    notes.load_fields(cx);
+                                    notes.remove_note(notes.book.selected, cx);
                                     notes.changed(cx);
                                 })),
-                        ),
+                        )),
                 )
             })
             .child(notes.reveal.apply(content, window, cx))
@@ -979,7 +1092,64 @@ impl Notch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Book, Writer, fs};
+    use super::{Book, Note, Writer, fs};
+
+    #[test]
+    fn closing_preserves_content_across_restart_and_keeps_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.json");
+        let mut book = Book {
+            items: ["First", "Second", "Third"]
+                .map(|title| Note {
+                    title: title.into(),
+                    body: format!("**Unsaved {title}** 🚀"),
+                    ..Default::default()
+                })
+                .to_vec(),
+            selected: 2,
+            ..Default::default()
+        };
+        let closed = book.remove(0).unwrap();
+        book.closed.push(closed);
+        assert_eq!(book.items[book.selected].title, "Third");
+        book.save(&path).unwrap();
+        let mut loaded = Book::read(&path).unwrap();
+        assert_eq!(loaded, book);
+        let restored = loaded.closed.pop().unwrap();
+        assert_eq!(restored.title, "First");
+        assert_eq!(restored.body, "**Unsaved First** 🚀");
+    }
+
+    #[test]
+    fn deleting_or_closing_the_last_note_keeps_original_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.md");
+        let store = dir.path().join("notes.json");
+        fs::write(&original, "Original content").unwrap();
+        let note: Note = serde_json::from_value(serde_json::json!({
+            "title":"original.md", "body":"Local unsaved draft",
+            "file":{"path":original,"digest":vec![0u8;32]}
+        }))
+        .unwrap();
+        let mut book = Book {
+            items: vec![note.clone()],
+            ..Default::default()
+        };
+        let closed = book.remove(0).unwrap();
+        book.closed.push(closed);
+        assert!(book.items.is_empty());
+        book.save(&store).unwrap();
+        let loaded = Book::read(&store).unwrap();
+        assert!(loaded.items.is_empty());
+        assert_eq!(loaded.closed[0], note);
+        assert_eq!(fs::read_to_string(&original).unwrap(), "Original content");
+        book.items.push(book.closed.pop().unwrap());
+        book.remove(0).unwrap();
+        book.save(&store).unwrap();
+        assert!(Book::read(&store).unwrap().items.is_empty());
+        assert!(book.closed.is_empty());
+        assert_eq!(fs::read_to_string(&original).unwrap(), "Original content");
+    }
     #[test]
     fn legacy_notes_open_in_markdown() {
         let json = r#"{"items":[{"title":"First","body":"**saved**"}],"selected":0}"#;
