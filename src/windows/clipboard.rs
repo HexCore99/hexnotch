@@ -102,12 +102,27 @@ impl GifTransfer {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum GifArea {
+    Icon,
+    Panel,
+    Search,
+}
+
+type GifAreas = [Option<gpui::Bounds<gpui::ScaledPixels>>; 3];
+
+fn gif_browse_hit(areas: GifAreas, point: gpui::Point<gpui::ScaledPixels>) -> bool {
+    let hit = |area: GifArea| areas[area as usize].is_some_and(|bounds| bounds.contains(&point));
+    hit(GifArea::Icon) || (hit(GifArea::Panel) && !hit(GifArea::Search))
+}
+
 pub struct Watch {
     hwnd: HWND,
     nearby_window: Cell<Option<PasteWindow>>,
     previous_focus: Cell<Option<HWND>>,
+    gif_target: Cell<Option<GifDestination>>,
     gif: Cell<Option<tempfile::TempPath>>,
-    over_gif: Cell<bool>,
+    gif_areas: Cell<GifAreas>,
     enabled: Cell<bool>,
     pending: Cell<bool>,
     changed: async_channel::Sender<()>,
@@ -125,8 +140,9 @@ impl Watch {
             hwnd,
             nearby_window: Cell::new(None),
             previous_focus: Cell::new(None),
+            gif_target: Cell::new(None),
             gif: Cell::new(None),
-            over_gif: Cell::new(false),
+            gif_areas: Cell::default(),
             enabled: Cell::new(enabled),
             pending: Cell::new(false),
             changed,
@@ -178,11 +194,14 @@ impl Watch {
 
     pub fn remember_foreground(&self) {
         let foreground = unsafe { GetForegroundWindow() };
-        if foreground != self.hwnd {
+        if foreground != self.hwnd && !foreground.is_invalid() {
             let window = external_window(foreground);
             self.nearby_window.set(window);
             self.previous_focus
                 .set(window.and_then(|w| focused_control(w.thread)));
+            if self.gif_target.get().is_some() {
+                self.gif_target.set(self.saved_destination());
+            }
         }
     }
 
@@ -237,34 +256,83 @@ impl Watch {
         Ok(true)
     }
 
-    pub fn set_over_gif(&self, over: bool) {
-        self.over_gif.set(over);
+    pub fn clear_gif_areas(&self) {
+        self.gif_areas.set(Default::default());
+    }
+
+    pub fn set_gif_area(&self, area: GifArea, bounds: gpui::Bounds<gpui::ScaledPixels>) {
+        let mut areas = self.gif_areas.get();
+        areas[area as usize] = Some(bounds);
+        self.gif_areas.set(areas);
+    }
+
+    fn browsing_gifs(&self) -> bool {
+        use windows::Win32::Graphics::Gdi::ScreenToClient;
+        let Some(mut cursor) = super::window::cursor_screen_position() else {
+            return false;
+        };
+        if !unsafe { ScreenToClient(self.hwnd, &mut cursor) }.as_bool() {
+            return false;
+        }
+        gif_browse_hit(
+            self.gif_areas.get(),
+            gpui::point((cursor.x as f32).into(), (cursor.y as f32).into()),
+        )
+    }
+
+    pub fn set_gif_open(&self, open: bool) {
+        self.gif_target.set(None);
+        if open {
+            self.remember_foreground();
+            self.gif_target.set(self.saved_destination());
+        }
+    }
+
+    fn saved_destination(&self) -> Option<GifDestination> {
+        Some(GifDestination {
+            window: self.nearby_window.get()?,
+            focus: self.previous_focus.get(),
+        })
+    }
+
+    // Capture synchronously on click. Blurring the search field or yielding
+    // to GPUI can dispatch WA_INACTIVE and erase the general clipboard target.
+    pub fn gif_destination(&self) -> Option<GifDestination> {
+        let current = unsafe { GetForegroundWindow() };
+        GifDestination::resolve(
+            current,
+            self.hwnd,
+            self.saved_destination().or(self.gif_target.get()),
+            |hwnd| {
+                let window = external_window(hwnd)?;
+                Some(GifDestination {
+                    window,
+                    focus: focused_control(window.thread),
+                })
+            },
+        )
     }
 
     // Hand focus back while Windows still associates the user's click with
     // this window. Do not try to take focus again after a network request.
-    pub fn begin_gif_paste(&self) -> std::result::Result<GifDestination, &'static str> {
+    pub fn begin_gif_paste(
+        &self,
+        destination: Option<GifDestination>,
+    ) -> std::result::Result<GifDestination, &'static str> {
         let current = unsafe { GetForegroundWindow() };
-        let window = self
-            .nearby_window
-            .get()
-            .ok_or("GIF copied. No previous app.")?;
+        let destination = destination.ok_or("GIF copied. No previous app.")?;
+        let window = destination.window;
         if external_window(window.hwnd) != Some(window) {
             return Err("GIF copied. Previous app closed.");
         }
-        let focus = if current == self.hwnd {
-            let focus = self.previous_focus.get();
-            // WM_ACTIVATE can run synchronously and clear the stored target.
+        if current == self.hwnd {
             unsafe {
                 let _ = SetForegroundWindow(window.hwnd);
             }
-            focus
-        } else if current == window.hwnd {
-            focused_control(window.thread)
-        } else {
+        } else if !current.is_invalid() && current != window.hwnd {
             return Err("GIF copied. App changed.");
-        };
-        Ok(GifDestination { window, focus })
+        }
+        Ok(destination)
     }
 
     pub fn copy_gif(&self, transfer: GifTransfer, expected: u32) -> Result<u32> {
@@ -396,12 +464,26 @@ fn focused_control(thread: u32) -> Option<HWND> {
     (!info.hwndFocus.is_invalid()).then_some(info.hwndFocus)
 }
 
+#[derive(Clone, Copy)]
 pub struct GifDestination {
     window: PasteWindow,
     focus: Option<HWND>,
 }
 
 impl GifDestination {
+    fn resolve(
+        current: HWND,
+        notch: HWND,
+        saved: Option<Self>,
+        live: impl FnOnce(HWND) -> Option<Self>,
+    ) -> Option<Self> {
+        if current == notch || current.is_invalid() {
+            saved
+        } else {
+            live(current)
+        }
+    }
+
     // Wait for the actual editor, not just its top-level window. Once it is
     // ready, pin that exact control through the rest of the download.
     pub fn ready(&mut self, watch: &Watch) -> std::result::Result<bool, &'static str> {
@@ -475,9 +557,9 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEACTIVATE => {
             watch.remember_foreground();
-            // A tile click needs no keyboard focus. Leave the chat active
-            // when the user browsed with the mouse instead of typing.
-            if watch.over_gif.get() && watch.nearby_window.get().is_some() {
+            // Keep the browser active from the first navigation click through
+            // browsing and selection. Only the search field needs keyboard focus.
+            if watch.nearby_window.get().is_some() && watch.browsing_gifs() {
                 return LRESULT(windows::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as isize);
             }
         }
@@ -491,8 +573,20 @@ unsafe extern "system" fn window_proc(
                     if watch.nearby_window.replace(window) != window {
                         watch.previous_focus.set(None);
                     }
+                    if window.is_some() && watch.gif_target.get().is_some() {
+                        watch.gif_target.set(watch.saved_destination());
+                    }
                 }
             } else {
+                let next = HWND(lparam.0 as *mut _);
+                if !next.is_invalid()
+                    && watch
+                        .gif_target
+                        .get()
+                        .is_some_and(|d| d.window.hwnd != next)
+                {
+                    watch.gif_target.set(None);
+                }
                 watch.nearby_window.set(None);
                 watch.previous_focus.set(None);
             }
@@ -702,6 +796,54 @@ mod tests {
         }
         drop(enc);
         bytes
+    }
+
+    #[test]
+    fn gif_browsing_preserves_focus_except_for_search() {
+        use gpui::{Bounds, point, px, size};
+        let rect =
+            |x, y, w, h| Some(Bounds::new(point(px(x), px(y)), size(px(w), px(h))).scale(1.5));
+        let areas = [
+            rect(420., 0., 28., 31.),
+            rect(20., 32., 660., 300.),
+            rect(20., 37., 470., 32.),
+        ];
+        let hit = |x, y| gif_browse_hit(areas, point(px(x), px(y)).scale(1.5));
+        assert!(hit(435., 14.));
+        assert!(!hit(395., 14.));
+        assert!(!hit(340., 54.));
+        assert!(hit(550., 54.));
+        assert!(hit(340., 150.));
+        assert!(!hit(340., 350.));
+    }
+
+    #[test]
+    fn gif_click_recovers_live_editor_without_cached_window() {
+        let mut handles = [0u8; 3];
+        let [notch, app, editor] = handles
+            .each_mut()
+            .map(|p| HWND(std::ptr::from_mut(p).cast()));
+        let live = |hwnd| {
+            assert_eq!(hwnd, app);
+            Some(GifDestination {
+                window: PasteWindow {
+                    hwnd,
+                    thread: 1,
+                    process: 2,
+                },
+                focus: Some(editor),
+            })
+        };
+        let target = GifDestination::resolve(app, notch, None, live).unwrap();
+        assert_eq!(target.focus, Some(editor));
+        for current in [notch, HWND::default()] {
+            let saved =
+                GifDestination::resolve(current, notch, Some(target), |_| panic!()).unwrap();
+            assert_eq!(saved.window.hwnd, app);
+            assert_eq!(saved.focus, Some(editor));
+        }
+        // An ineligible foreground (e.g. the taskbar) must not fall back to a stale app.
+        assert!(GifDestination::resolve(app, notch, Some(target), |_| None).is_none());
     }
 
     #[test]

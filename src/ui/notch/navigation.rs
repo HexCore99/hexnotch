@@ -153,6 +153,9 @@ impl Notch {
                 let selected = active == Some(dest);
                 div()
                     .id(dest.icon())
+                    .when(dest == Destination::Page(Page::Gifs), |button| {
+                        button.child(self.gif_hit_area(crate::windows::clipboard::GifArea::Icon))
+                    })
                     .relative()
                     .w(px(28.))
                     .h(px(31.))
