@@ -250,6 +250,9 @@ impl Notch {
             }
             return;
         }
+        if self.reposition.is_some() {
+            return;
+        }
         hint.target = Some(dest);
         if hint.shown {
             cx.notify();

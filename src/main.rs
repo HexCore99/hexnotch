@@ -10,7 +10,7 @@ mod windows;
 
 use appearance::AppearanceSettings;
 use gpui::{prelude::*, *};
-use notch_geometry::notch_origin;
+use notch_geometry::{notch_center, notch_origin};
 use ui::notch::Notch;
 use windows::display::{cursor_monitor, monitors, placement_monitor};
 
@@ -82,7 +82,8 @@ fn main() {
             }
         }
         let surface = Notch::surface_size(height, monitor.bounds.size, settings.flyout_search);
-        let origin = notch_origin(monitor.bounds, surface.width, settings.gap());
+        let center = notch_center(monitor.bounds, settings.resting_span(), settings.position());
+        let origin = notch_origin(monitor.bounds, surface.width, settings.gap(), center);
         let bounds = Bounds::new(origin, surface);
         let appearance = cx.new(|_| settings);
         ui::observe_wallpaper(&appearance, cx);
