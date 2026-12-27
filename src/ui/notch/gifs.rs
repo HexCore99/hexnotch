@@ -139,6 +139,20 @@ impl Picker {
 }
 
 impl Notch {
+    pub(super) fn gif_hit_area(&self, area: clipboard::GifArea) -> impl IntoElement + use<> {
+        let watch = self.clipboard.watch.clone();
+        canvas(
+            move |bounds, window, _| {
+                if let Some(watch) = watch {
+                    watch.set_gif_area(area, bounds.scale(window.scale_factor()));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     pub(super) fn sync_gifs(&mut self, cx: &mut Context<Self>) {
         let open = self.mode == Mode::Expanded(Some(Page::Gifs)) && self.calendar.is_none();
         if open == self.gifs.open {
@@ -146,10 +160,10 @@ impl Notch {
         }
         self.gifs.open = open;
         self.gifs.session = self.gifs.session.wrapping_add(1);
+        if let Some(watch) = &self.clipboard.watch {
+            watch.set_gif_open(open);
+        }
         if open {
-            if let Some(watch) = &self.clipboard.watch {
-                watch.remember_foreground();
-            }
             self.load_gifs(cx);
         } else {
             self.reset_gif_results();
@@ -164,9 +178,6 @@ impl Notch {
 
     fn reset_gif_results(&mut self) {
         self.gifs.reset();
-        if let Some(watch) = &self.clipboard.watch {
-            watch.set_over_gif(false);
-        }
     }
 
     fn load_gifs(&mut self, cx: &mut Context<Self>) {
@@ -309,6 +320,7 @@ impl Notch {
             return;
         }
         let session = self.gifs.session;
+        let target = watch.gif_destination();
         self.keyboard_activation = None;
         window.blur(cx);
         let sequence = clipboard::sequence();
@@ -326,7 +338,7 @@ impl Notch {
                 if !this.read_with(cx, still_open).unwrap_or(false) {
                     return Err("GIF copied. Picker closed.");
                 }
-                let mut dest = watch.begin_gif_paste()?;
+                let mut dest = watch.begin_gif_paste(target)?;
                 for _ in 0..30 {
                     cx.background_executor()
                         .timer(Duration::from_millis(20))
@@ -429,9 +441,6 @@ impl Notch {
                     .id(("gif-select", i))
                     .on_hover(move |inside, _, cx| {
                         hover.update(cx, |n, cx| {
-                            if let Some(watch) = &n.clipboard.watch {
-                                watch.set_over_gif(*inside);
-                            }
                             let row = i / 3;
                             if *inside {
                                 n.gifs.hover_row = Some(row);
@@ -578,6 +587,8 @@ impl Notch {
         };
         div()
             .id("gif-panel")
+            .relative()
+            .child(self.gif_hit_area(clipboard::GifArea::Panel))
             .w(px(body))
             .h(px(height))
             .overflow_hidden()
@@ -591,7 +602,14 @@ impl Notch {
                     .flex_none()
                     .items_center()
                     .gap(px(6.))
-                    .child(div().flex_1().min_w_0().child(g.input.clone()))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.gif_hit_area(clipboard::GifArea::Search))
+                            .child(g.input.clone()),
+                    )
                     .child(tabs),
             )
             .child(

@@ -2261,6 +2261,9 @@ pub(super) fn shoulders(radius: f32, theme: super::palette::Palette) -> impl Int
 
 impl Render for Notch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(watch) = &self.clipboard.watch {
+            watch.clear_gif_areas();
+        }
         let target = self.appearance.read(cx).background.into();
         let (palette, animating) =
             self.theme_transition
