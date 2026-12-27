@@ -4,6 +4,7 @@ mod brightness;
 mod button;
 mod calendar;
 pub mod clock;
+mod klipy_key;
 mod music_player;
 pub mod notch;
 mod note_format;

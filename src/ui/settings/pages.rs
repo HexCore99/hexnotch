@@ -484,6 +484,7 @@ mod tests {
             Tasks,
             Timer,
             Notes,
+            Gifs,
         ];
         s.toggle_page_visibility(Pomodoro);
         insert(&mut s, FileShelf, 0);

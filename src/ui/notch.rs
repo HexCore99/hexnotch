@@ -4,6 +4,7 @@ mod controls;
 mod filters;
 mod flyout;
 mod focus_history;
+mod gifs;
 mod navigation;
 mod notes;
 mod panorama;
@@ -133,6 +134,7 @@ fn shortcut_page(key: Shortcut) -> Option<Page> {
     match key {
         Shortcut::Search => Some(Page::Search),
         Shortcut::Music => Some(Page::Music),
+        Shortcut::Gifs => Some(Page::Gifs),
         Shortcut::Clipboard => Some(Page::Clipboard),
         _ => None,
     }
@@ -153,7 +155,7 @@ impl Mode {
             | Shortcut::MeterExclude
             | Shortcut::Minimal => false,
             Shortcut::Calendar => calendar_open,
-            Shortcut::Search | Shortcut::Music | Shortcut::Clipboard => {
+            Shortcut::Search | Shortcut::Music | Shortcut::Clipboard | Shortcut::Gifs => {
                 !calendar_open && self == Self::Expanded(shortcut_page(key))
             }
         }
@@ -229,6 +231,7 @@ pub struct Notch {
     timer: timer::Countdown,
     shelf: Shelf,
     clipboard: Clipboard,
+    gifs: gifs::Picker,
     tasks: tasks::TaskPanel,
     notes: notes::Notes,
     screen_time: screen_time::ScreenTime,
@@ -923,6 +926,7 @@ impl Notch {
             timer: timer::Countdown::new(cx),
             shelf,
             clipboard,
+            gifs: gifs::Picker::new(cx),
             tasks: tasks::TaskPanel::new(cx),
             notes: notes::Notes::new(cx),
             screen_time: screen_time::ScreenTime::default(),
@@ -1061,7 +1065,7 @@ impl Notch {
         match key {
             Shortcut::Next => self.switch_page(PageDirection::Right, cx),
             Shortcut::Previous => self.switch_page(PageDirection::Left, cx),
-            Shortcut::Music | Shortcut::Search | Shortcut::Clipboard
+            Shortcut::Music | Shortcut::Search | Shortcut::Clipboard | Shortcut::Gifs
                 if self.calendar.is_none() && matches!(self.mode, Mode::Expanded(Some(_))) =>
             {
                 if let Some(page) = shortcut_page(key) {
@@ -1087,6 +1091,10 @@ impl Notch {
                 .search
                 .input
                 .update(cx, |input, cx| input.focus_field(window, cx)),
+            Shortcut::Gifs => self
+                .gifs
+                .input
+                .update(cx, |input, cx| input.focus_field(window, cx)),
             Shortcut::Clipboard => self
                 .clipboard
                 .search
@@ -1099,6 +1107,9 @@ impl Notch {
     fn request_keyboard_activation(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.keyboard_activation.is_some() {
             return;
+        }
+        if let Some(watch) = &self.clipboard.watch {
+            watch.remember_foreground();
         }
         self.hotkeys.remember_focus();
         let hotkeys = self.hotkeys.clone();
@@ -1282,6 +1293,14 @@ impl Notch {
         if self.mode == mode {
             return;
         }
+        // Capture the editor on hover expansion, before a click on any
+        // navigation icon can activate the notch.
+        if matches!(mode, Mode::Expanded(_) | Mode::Notifications)
+            && !matches!(self.mode, Mode::Expanded(_) | Mode::Notifications)
+            && let Some(watch) = &self.clipboard.watch
+        {
+            watch.remember_foreground();
+        }
         self.nav_hint = Default::default();
         if self
             .height_preview
@@ -1334,6 +1353,7 @@ impl Notch {
         }
         self.mode = mode;
         self.sync_search_input(cx);
+        self.sync_gifs(cx);
         if !self.level_hud_allowed() {
             self.dismiss_level_huds();
         }
@@ -1579,6 +1599,7 @@ impl Notch {
             self.tasks.open_calendar();
         }
         self.sync_search_input(cx);
+        self.sync_gifs(cx);
         cx.notify();
     }
 
@@ -2137,6 +2158,7 @@ impl Notch {
         let page = match self.mode {
             Mode::Expanded(Some(Page::Music)) => Some(SettingsPage::Music),
             Mode::Expanded(Some(Page::Search)) => Some(SettingsPage::Search),
+            Mode::Expanded(Some(Page::Gifs)) => Some(SettingsPage::Gifs),
             Mode::Expanded(Some(Page::Clipboard)) => Some(SettingsPage::Clipboard),
             Mode::Expanded(Some(Page::PrayerTimes)) => Some(SettingsPage::PrayerTimes),
             Mode::Expanded(Some(Page::Pomodoro)) => Some(SettingsPage::Pomodoro),
@@ -2366,7 +2388,12 @@ mod tests {
 
     #[test]
     fn direct_shortcuts_close_their_view_and_switch_from_other_views() {
-        for key in [Shortcut::Music, Shortcut::Search, Shortcut::Clipboard] {
+        for key in [
+            Shortcut::Music,
+            Shortcut::Search,
+            Shortcut::Clipboard,
+            Shortcut::Gifs,
+        ] {
             let target = Mode::Expanded(shortcut_page(key));
             assert!(!Mode::Compact.closes_with_shortcut(key, false));
             assert!(target.closes_with_shortcut(key, false));
@@ -2436,7 +2463,12 @@ impl Notch {
         let surface_width = window.viewport_size().width;
         let page_width = f32::from(screen.width).min(settings.layout.open_width as f32);
         let dock_at_top = settings.page_dock_at_top;
-        let update_banner = self.update_banner(now, cx);
+        let gif_banner = matches!(self.mode, Mode::Compact | Mode::Collapsed)
+            .then_some(self.gifs.notice)
+            .flatten();
+        let update_banner = gif_banner
+            .map(String::from)
+            .or_else(|| self.update_banner(now, cx));
         let timer_prompt = self.timer.awaiting_dismissal();
         let alert_prompt = !matches!(self.mode, Mode::Preview(_))
             && (self.pomodoro.awaiting_choice() || timer_prompt);
@@ -2524,6 +2556,7 @@ impl Notch {
         let was_hovered = self.hovered;
         self.track_hover(
             self.keyboard_open
+                || self.gifs.hold_open()
                 || self.height_preview.is_some()
                 || self.clipboard.dragging.is_some()
                 || (self.clipboard.gesture.is_some() && file_drag::left_button_pressed())
@@ -2611,6 +2644,7 @@ impl Notch {
         let search_height = page_height(Page::Search);
         let controls_height = page_height(Page::Controls);
         let task_height = page_height(Page::TaskManager);
+        let gif_height = page_height(Page::Gifs);
         let notes_height = page_height(Page::Notes);
         let tasks_height = page_height(Page::Tasks);
         let timer_height = page_height(Page::Timer);
@@ -2821,6 +2855,8 @@ impl Notch {
                 shelf_height
             } else if visible_page == Some(Page::Clipboard) {
                 clipboard_height
+            } else if visible_page == Some(Page::Gifs) {
+                gif_height
             } else if visible_page == Some(Page::Notes) {
                 notes_height
             } else if visible_page == Some(Page::Tasks) {
@@ -2962,6 +2998,11 @@ impl Notch {
                 .child(prayer_times::reminder_banner(theme, reminder).opacity(player_opacity));
         }
 
+        if let Some(message) = gif_banner {
+            return notch
+                .justify_center()
+                .child(div().text_size(px(13.)).child(message));
+        }
         if let Some(message) = update_banner {
             return notch.justify_center().child(
                 div()
@@ -3267,6 +3308,9 @@ impl Notch {
                             .into_any_element(),
                         Page::Clipboard => self
                             .clipboard_panel(page_width, clipboard_height, window, cx)
+                            .into_any_element(),
+                        Page::Gifs => self
+                            .gif_panel(page_width, gif_height, window, cx)
                             .into_any_element(),
                         Page::Notes => self
                             .notes_panel(page_width, notes_height, window, cx)

@@ -18,6 +18,7 @@ const GROUPS: [(&str, &[Page]); 3] = [
         &[
             Page::Music,
             Page::Clipboard,
+            Page::Gifs,
             Page::Search,
             Page::Meter,
             Page::Pomodoro,
@@ -39,6 +40,7 @@ impl Page {
             Self::Animation => "easing-curve.svg",
             Self::Popups => "bell.svg",
             Self::Music => "music.svg",
+            Self::Gifs => "gif.svg",
             Self::Clipboard => "clipboard.svg",
             Self::Search => "search.svg",
             Self::Meter => "focus-chart.svg",
@@ -130,7 +132,7 @@ impl Layout {
         let group = if height < 650. { 22. } else { 30. };
         let rows = GROUPS.iter().map(|(_, pages)| pages.len()).sum::<usize>() + 1;
         let step =
-            ((height - header - group * GROUPS.len() as f32 - 22.) / rows as f32).clamp(26., 38.);
+            ((height - header - group * GROUPS.len() as f32 - 22.) / rows as f32).clamp(24., 38.);
         Self {
             header,
             group,

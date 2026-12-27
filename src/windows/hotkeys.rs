@@ -35,6 +35,7 @@ pub enum Action {
     MeterInclude,
     MeterExclude,
     Minimal,
+    Gifs,
 }
 
 pub enum Event {
@@ -89,7 +90,7 @@ unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) ->
     // away from the focused application or installing a global Escape hotkey.
     unsafe { CallNextHookEx(None, code, message, data) }
 }
-pub const ACTIONS: [Action; 12] = [
+pub const ACTIONS: [Action; 13] = [
     Action::Expand,
     Action::Shrink,
     Action::Next,
@@ -102,14 +103,20 @@ pub const ACTIONS: [Action; 12] = [
     Action::MeterInclude,
     Action::MeterExclude,
     Action::Minimal,
+    Action::Gifs,
 ];
 pub type Bindings = [Option<Chord>; ACTIONS.len()];
 // Older settings contain fewer entries. New actions keep their defaults.
 pub fn read_bindings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bindings, D::Error> {
     let saved = Vec::<Option<Chord>>::deserialize(d)?;
+    let saved_len = saved.len();
     let mut bindings = default_bindings();
     for (slot, chord) in bindings.iter_mut().zip(saved) {
         *slot = chord;
+    }
+    let gif = Action::Gifs as usize;
+    if saved_len <= gif && bindings[..gif].contains(&bindings[gif]) {
+        bindings[gif] = None;
     }
     Ok(bindings)
 }
@@ -140,6 +147,7 @@ pub fn default_bindings() -> Bindings {
         Action::Previous => alt(37),
         Action::Search => alt(32),
         Action::Clipboard => ctrl_shift(b'V'),
+        Action::Gifs => ctrl_shift(b'G'),
         Action::Music => ctrl_shift(b'M'),
         Action::Expand
         | Action::Shrink
@@ -397,6 +405,19 @@ mod tests {
             assert_eq!(&loaded[..count], &legacy[..count]);
             assert_eq!(loaded[Action::Minimal as usize], None);
         }
+    }
+
+    #[test]
+    fn existing_shortcut_takes_priority_over_gif_default() {
+        let mut legacy = default_bindings();
+        legacy[Action::Clipboard as usize] = legacy[Action::Gifs as usize];
+        let json = serde_json::to_string(&legacy[..Action::Gifs as usize]).unwrap();
+        let loaded = read_bindings(&mut serde_json::Deserializer::from_str(&json)).unwrap();
+        assert_eq!(loaded[Action::Gifs as usize], None);
+        assert_eq!(
+            loaded[Action::Clipboard as usize],
+            legacy[Action::Clipboard as usize]
+        );
     }
 
     #[test]

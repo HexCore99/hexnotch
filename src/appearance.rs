@@ -265,20 +265,21 @@ pub enum NotchPage {
     Tasks,
     Timer,
     Notes,
+    Gifs,
 }
 
 impl NotchPage {
     pub const fn minimum_height(self) -> u32 {
         match self {
             Self::ScreenTime => 225,
-            Self::Tasks | Self::Notes => 340,
+            Self::Tasks | Self::Notes | Self::Gifs => 340,
             Self::Timer => 300,
             Self::Pomodoro => 261,
             _ => 211,
         }
     }
 
-    pub const DEFAULT_ORDER: [Self; 12] = [
+    pub const DEFAULT_ORDER: [Self; 13] = [
         Self::Music,
         Self::Search,
         Self::Clipboard,
@@ -291,6 +292,7 @@ impl NotchPage {
         Self::Tasks,
         Self::Timer,
         Self::Notes,
+        Self::Gifs,
     ];
 
     pub fn label(self) -> &'static str {
@@ -307,11 +309,12 @@ impl NotchPage {
             Self::Tasks => "Tasks",
             Self::Timer => "Timer",
             Self::Notes => "Notes",
+            Self::Gifs => "GIFs",
         }
     }
 }
 
-fn legacy_page_order() -> [NotchPage; 12] {
+fn legacy_page_order() -> [NotchPage; 13] {
     use NotchPage::*;
     [
         Music,
@@ -326,10 +329,11 @@ fn legacy_page_order() -> [NotchPage; 12] {
         Tasks,
         Timer,
         Notes,
+        Gifs,
     ]
 }
 
-fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 12], D::Error>
+fn deserialize_page_order<'de, D>(deserializer: D) -> Result<[NotchPage; 13], D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -367,7 +371,10 @@ where
             if order.len() == 11 && !order.contains(&NotchPage::Notes) {
                 order.push(NotchPage::Notes);
             }
-            <[NotchPage; 12]>::try_from(order).ok()
+            if order.len() == 12 {
+                order.push(NotchPage::Gifs);
+            }
+            <[NotchPage; 13]>::try_from(order).ok()
         })
         .filter(|order| {
             NotchPage::DEFAULT_ORDER
@@ -486,7 +493,7 @@ pub struct AppearanceSettings {
         default = "legacy_page_order",
         deserialize_with = "deserialize_page_order"
     )]
-    pub page_order: [NotchPage; 12],
+    pub page_order: [NotchPage; 13],
     #[serde(default, deserialize_with = "deserialize_hidden_pages")]
     hidden_pages: Vec<NotchPage>,
     pub idle_collapse_delay_secs: u32,
@@ -587,7 +594,9 @@ impl AppearanceSettings {
             .get(&page)
             .copied()
             .unwrap_or(match page {
-                NotchPage::Tasks | NotchPage::Notes => crate::notch_geometry::MAX_OPEN_HEIGHT,
+                NotchPage::Tasks | NotchPage::Notes | NotchPage::Gifs => {
+                    crate::notch_geometry::MAX_OPEN_HEIGHT
+                }
                 NotchPage::Timer => self.layout.open_height.max(340),
                 _ => self.layout.open_height,
             })
@@ -822,7 +831,7 @@ mod tests {
             assert_eq!(
                 s.page_height(page),
                 match page {
-                    NotchPage::Tasks | NotchPage::Notes => 420,
+                    NotchPage::Tasks | NotchPage::Notes | NotchPage::Gifs => 420,
                     NotchPage::Timer => 340,
                     _ => 264,
                 }
@@ -988,6 +997,7 @@ mod tests {
                 NotchPage::Tasks,
                 NotchPage::Timer,
                 NotchPage::Notes,
+                NotchPage::Gifs,
             ]
         );
         assert_eq!(
@@ -999,6 +1009,7 @@ mod tests {
                 NotchPage::Tasks,
                 NotchPage::Timer,
                 NotchPage::Notes,
+                NotchPage::Gifs,
             ]
         );
         fs::write(directory.path().join("settings.json"), "invalid JSON")?;
@@ -1075,6 +1086,7 @@ mod tests {
                 NotchPage::Tasks,
                 NotchPage::Timer,
                 NotchPage::Notes,
+                NotchPage::Gifs,
             ]
         );
         assert!(!settings.page_visible(NotchPage::Music));
@@ -1104,6 +1116,7 @@ mod tests {
                 NotchPage::Tasks,
                 NotchPage::Timer,
                 NotchPage::Notes,
+                NotchPage::Gifs,
             ],
         );
         assert!(!settings.page_visible(NotchPage::FileShelf));
@@ -1323,6 +1336,7 @@ mod tests {
                 NotchPage::Tasks,
                 NotchPage::Timer,
                 NotchPage::Notes,
+                NotchPage::Gifs,
             ],
             hidden_pages: vec![NotchPage::Music],
             idle_collapse_delay_secs: 45,

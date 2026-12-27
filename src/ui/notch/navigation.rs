@@ -345,6 +345,7 @@ mod tests {
             Page::Tasks,
             Page::Timer,
             Page::Notes,
+            Page::Gifs,
         ];
         check_cycle(&settings, &settings.page_order);
     }
@@ -362,7 +363,13 @@ mod tests {
         settings.toggle_page_visibility(Page::Pomodoro);
         check_cycle(
             &settings,
-            &[Page::Music, Page::Pomodoro, Page::Timer, Page::Notes],
+            &[
+                Page::Music,
+                Page::Pomodoro,
+                Page::Timer,
+                Page::Notes,
+                Page::Gifs,
+            ],
         );
     }
 
