@@ -42,6 +42,7 @@ pub enum Payload {
     Text(String),
     Files(Vec<PathBuf>),
     Image(Vec<ImageFormat>),
+    Gif(Vec<u8>),
     CachedPng(std::sync::Mutex<std::fs::File>),
 }
 
@@ -120,7 +121,7 @@ pub struct Watch {
     hwnd: HWND,
     nearby_window: Cell<Option<PasteWindow>>,
     previous_focus: Cell<Option<HWND>>,
-    gif_target: Cell<Option<GifDestination>>,
+    gif_target: Cell<Option<PasteDestination>>,
     gif: Cell<Option<tempfile::TempPath>>,
     gif_areas: Cell<GifAreas>,
     enabled: Cell<bool>,
@@ -205,7 +206,7 @@ impl Watch {
         }
     }
 
-    pub fn restore(&self, payload: &Payload) -> Result<()> {
+    pub fn restore(&self, payload: &Payload, expected: u32) -> Result<u32> {
         // Prepare all allocations before replacing the system clipboard.
         let mut formats = Vec::new();
         match payload {
@@ -228,7 +229,7 @@ impl Watch {
                 ));
             }
             // Cached images must be materialized off the UI thread first.
-            Payload::CachedPng(_) => {
+            Payload::CachedPng(_) | Payload::Gif(_) => {
                 return Err(windows::core::Error::from(
                     windows::Win32::Foundation::E_INVALIDARG,
                 ));
@@ -239,21 +240,25 @@ impl Watch {
                 }
             }
         }
-        self.publish(formats, None).map(|_| ())
+        self.publish(formats, expected)
     }
 
-    fn publish(&self, formats: Vec<(u32, ClipboardMemory)>, expected: Option<u32>) -> Result<bool> {
+    fn publish(&self, formats: Vec<(u32, ClipboardMemory)>, expected: u32) -> Result<u32> {
         let marker = ClipboardMemory::new(&[1])?;
         let _open = Open::new(self.hwnd)?;
-        if expected.is_some_and(|id| id != sequence()) {
-            return Ok(false);
+        if expected != sequence() {
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_ABORT,
+            ));
         }
         unsafe { EmptyClipboard()? };
         marker.publish(registered("WiNotchClipboardRestore"))?;
         for (format, memory) in formats {
             memory.publish(format)?;
         }
-        Ok(true)
+        // Windows finalizes sequence changes when the clipboard is closed.
+        drop(_open);
+        Ok(sequence())
     }
 
     pub fn clear_gif_areas(&self) {
@@ -288,8 +293,8 @@ impl Watch {
         }
     }
 
-    fn saved_destination(&self) -> Option<GifDestination> {
-        Some(GifDestination {
+    fn saved_destination(&self) -> Option<PasteDestination> {
+        Some(PasteDestination {
             window: self.nearby_window.get()?,
             focus: self.previous_focus.get(),
         })
@@ -297,15 +302,15 @@ impl Watch {
 
     // Capture synchronously on click. Blurring the search field or yielding
     // to GPUI can dispatch WA_INACTIVE and erase the general clipboard target.
-    pub fn gif_destination(&self) -> Option<GifDestination> {
+    pub fn paste_destination(&self) -> Option<PasteDestination> {
         let current = unsafe { GetForegroundWindow() };
-        GifDestination::resolve(
+        PasteDestination::resolve(
             current,
             self.hwnd,
             self.saved_destination().or(self.gif_target.get()),
             |hwnd| {
                 let window = external_window(hwnd)?;
-                Some(GifDestination {
+                Some(PasteDestination {
                     window,
                     focus: focused_control(window.thread),
                 })
@@ -315,24 +320,35 @@ impl Watch {
 
     // Hand focus back while Windows still associates the user's click with
     // this window. Do not try to take focus again after a network request.
-    pub fn begin_gif_paste(
+    pub async fn prepare_paste(
         &self,
-        destination: Option<GifDestination>,
-    ) -> std::result::Result<GifDestination, &'static str> {
+        destination: Option<PasteDestination>,
+        executor: &gpui::BackgroundExecutor,
+    ) -> std::result::Result<PasteDestination, &'static str> {
         let current = unsafe { GetForegroundWindow() };
-        let destination = destination.ok_or("GIF copied. No previous app.")?;
+        let mut destination = destination.ok_or("Copied. No previous app.")?;
         let window = destination.window;
         if external_window(window.hwnd) != Some(window) {
-            return Err("GIF copied. Previous app closed.");
+            return Err("Copied. Previous app closed.");
         }
-        if current == self.hwnd {
+        // MA_NOACTIVATE can leave the foreground HWND null after the
+        // mouse capture is released. Waiting alone won't reactivate the app.
+        if needs_activation(current, self.hwnd) {
             unsafe {
                 let _ = SetForegroundWindow(window.hwnd);
             }
-        } else if !current.is_invalid() && current != window.hwnd {
-            return Err("GIF copied. App changed.");
+        } else if current != window.hwnd {
+            return Err("Copied. App changed.");
         }
-        Ok(destination)
+        // Activation is asynchronous. A frame or another child can have
+        // focus first, especially when switching back from picker search.
+        for _ in 0..30 {
+            executor.timer(std::time::Duration::from_millis(20)).await;
+            if destination.ready(self)? {
+                return Ok(destination);
+            }
+        }
+        Err("Copied. Couldn’t restore focus.")
     }
 
     pub fn copy_gif(&self, transfer: GifTransfer, expected: u32) -> Result<u32> {
@@ -344,11 +360,7 @@ impl Watch {
             ),
             (registered("image/gif"), transfer.media),
         ];
-        if !self.publish(formats, Some(expected))? {
-            return Err(windows::core::Error::from(
-                windows::Win32::Foundation::E_ABORT,
-            ));
-        }
+        let restored = self.publish(formats, expected)?;
         self.gif.set(Some(transfer.path));
         if unsafe { GetClipboardOwner().ok() } != Some(self.hwnd) || !available(CF_HDROP.0.into()) {
             self.gif.take();
@@ -356,89 +368,44 @@ impl Watch {
                 windows::Win32::Foundation::E_FAIL,
             ));
         }
-        Ok(sequence())
+        Ok(restored)
     }
+}
 
-    pub fn focus_paste_target(&self) -> Option<PasteTarget> {
-        // Windows finalizes sequence changes when the clipboard is closed.
-        let restored = sequence();
-        if unsafe { GetClipboardOwner().ok() } != Some(self.hwnd) {
-            return None;
-        }
-        let window = self.nearby_window.get()?;
-        if external_window(window.hwnd) != Some(window) {
-            return None;
-        }
-        unsafe {
-            let foreground = GetForegroundWindow();
-            if foreground == self.hwnd {
-                if !SetForegroundWindow(window.hwnd).as_bool() {
-                    return None;
-                }
-            } else if foreground != window.hwnd {
-                return None;
-            }
-        }
-        Some(PasteTarget {
-            window,
-            restored,
-            focus: PasteFocus::Window,
-        })
-    }
+// Only the notch or a missing foreground may be replaced. A different app
+// taking focus while the item loads always cancels automatic paste.
+fn needs_activation(current: HWND, notch: HWND) -> bool {
+    current == notch || current.is_invalid()
+}
 
-    // Some applications receive their foreground-window change asynchronously.
-    pub fn paste(&self, target: &PasteTarget) -> Option<bool> {
-        if sequence() != target.restored
-            || external_window(target.window.hwnd) != Some(target.window)
-        {
-            return Some(false);
-        }
-        unsafe {
-            let foreground = GetForegroundWindow();
-            if foreground == self.hwnd || foreground.is_invalid() {
-                return None;
-            }
-            if foreground != target.window.hwnd {
-                return Some(false);
-            }
-            if let PasteFocus::Editor(expected) = target.focus {
-                if !editor_ready(
-                    expected,
-                    focused_control(target.window.thread),
-                    modifiers_down(),
-                ) {
-                    return None;
-                }
-            } else if modifiers_down() {
-                return Some(false);
-            }
-            let key = |vk, up| INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        dwFlags: if up {
-                            KEYEVENTF_KEYUP
-                        } else {
-                            Default::default()
-                        },
-                        ..Default::default()
+fn send_paste() -> bool {
+    unsafe {
+        let key = |vk, up| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
                     },
+                    ..Default::default()
                 },
-            };
-            let inputs = [
-                key(VK_CONTROL, false),
-                key(VK_V, false),
-                key(VK_V, true),
-                key(VK_CONTROL, true),
-            ];
-            let input_size = std::mem::size_of::<INPUT>() as i32;
-            let sent = SendInput(&inputs, input_size);
-            if sent > 0 && sent < inputs.len() as u32 {
-                let _ = SendInput(&inputs[2..], input_size);
-            }
-            Some(sent == inputs.len() as u32)
+            },
+        };
+        let inputs = [
+            key(VK_CONTROL, false),
+            key(VK_V, false),
+            key(VK_V, true),
+            key(VK_CONTROL, true),
+        ];
+        let input_size = std::mem::size_of::<INPUT>() as i32;
+        let sent = SendInput(&inputs, input_size);
+        if sent > 0 && sent < inputs.len() as u32 {
+            let _ = SendInput(&inputs[2..], input_size);
         }
+        sent == inputs.len() as u32
     }
 }
 
@@ -465,19 +432,19 @@ fn focused_control(thread: u32) -> Option<HWND> {
 }
 
 #[derive(Clone, Copy)]
-pub struct GifDestination {
+pub struct PasteDestination {
     window: PasteWindow,
     focus: Option<HWND>,
 }
 
-impl GifDestination {
+impl PasteDestination {
     fn resolve(
         current: HWND,
         notch: HWND,
         saved: Option<Self>,
         live: impl FnOnce(HWND) -> Option<Self>,
     ) -> Option<Self> {
-        if current == notch || current.is_invalid() {
+        if needs_activation(current, notch) {
             saved
         } else {
             live(current)
@@ -486,13 +453,13 @@ impl GifDestination {
 
     // Wait for the actual editor, not just its top-level window. Once it is
     // ready, pin that exact control through the rest of the download.
-    pub fn ready(&mut self, watch: &Watch) -> std::result::Result<bool, &'static str> {
+    fn ready(&mut self, watch: &Watch) -> std::result::Result<bool, &'static str> {
         let current = unsafe { GetForegroundWindow() };
         if current == watch.hwnd || current.is_invalid() {
             return Ok(false);
         }
         if current != self.window.hwnd || external_window(current) != Some(self.window) {
-            return Err("GIF copied. App changed.");
+            return Err("Copied. App changed.");
         }
         let actual = focused_control(self.window.thread);
         if !editor_ready(self.focus, actual, modifiers_down()) {
@@ -503,32 +470,27 @@ impl GifDestination {
     }
 
     pub fn paste(self, watch: &Watch, restored: u32) -> std::result::Result<(), &'static str> {
-        let target = PasteTarget {
-            window: self.window,
-            focus: PasteFocus::Editor(self.focus),
-            restored,
-        };
-        match watch.paste(&target) {
-            Some(true) => Ok(()),
-            _ if sequence() != restored => Err("Clipboard changed. Paste skipped."),
-            _ if unsafe { GetForegroundWindow() } != self.window.hwnd => {
-                Err("GIF copied. App changed.")
-            }
-            None => Err("GIF copied. Input focus changed."),
-            _ => Err("GIF copied. Windows blocked paste."),
+        // Recheck immediately before sending the single Ctrl+V. The original
+        // editor may have disappeared while a GIF or bitmap was loading.
+        if unsafe { GetForegroundWindow() } != self.window.hwnd
+            || external_window(self.window.hwnd) != Some(self.window)
+        {
+            return Err("Copied. App changed.");
         }
+        if !editor_ready(
+            self.focus,
+            focused_control(self.window.thread),
+            modifiers_down(),
+        ) {
+            return Err("Copied. Input focus changed.");
+        }
+        if sequence() != restored || unsafe { GetClipboardOwner().ok() } != Some(watch.hwnd) {
+            return Err("Clipboard changed. Paste skipped.");
+        }
+        send_paste()
+            .then_some(())
+            .ok_or("Copied. Windows blocked paste.")
     }
-}
-
-enum PasteFocus {
-    Window,
-    Editor(Option<HWND>),
-}
-
-pub struct PasteTarget {
-    focus: PasteFocus,
-    window: PasteWindow,
-    restored: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -818,14 +780,14 @@ mod tests {
     }
 
     #[test]
-    fn gif_click_recovers_live_editor_without_cached_window() {
+    fn picker_click_recovers_live_editor_without_cached_window() {
         let mut handles = [0u8; 3];
         let [notch, app, editor] = handles
             .each_mut()
             .map(|p| HWND(std::ptr::from_mut(p).cast()));
         let live = |hwnd| {
             assert_eq!(hwnd, app);
-            Some(GifDestination {
+            Some(PasteDestination {
                 window: PasteWindow {
                     hwnd,
                     thread: 1,
@@ -834,20 +796,22 @@ mod tests {
                 focus: Some(editor),
             })
         };
-        let target = GifDestination::resolve(app, notch, None, live).unwrap();
+        assert!(!needs_activation(app, notch));
+        let target = PasteDestination::resolve(app, notch, None, live).unwrap();
         assert_eq!(target.focus, Some(editor));
         for current in [notch, HWND::default()] {
+            assert!(needs_activation(current, notch));
             let saved =
-                GifDestination::resolve(current, notch, Some(target), |_| panic!()).unwrap();
+                PasteDestination::resolve(current, notch, Some(target), |_| panic!()).unwrap();
             assert_eq!(saved.window.hwnd, app);
             assert_eq!(saved.focus, Some(editor));
         }
         // An ineligible foreground (e.g. the taskbar) must not fall back to a stale app.
-        assert!(GifDestination::resolve(app, notch, Some(target), |_| None).is_none());
+        assert!(PasteDestination::resolve(app, notch, Some(target), |_| None).is_none());
     }
 
     #[test]
-    fn gif_paste_waits_for_the_original_editor_and_modifier_release() {
+    fn paste_waits_for_the_original_editor_and_modifier_release() {
         let mut controls = [0u8; 2];
         let editor = Some(HWND(std::ptr::from_mut(&mut controls[0]).cast()));
         let other = Some(HWND(std::ptr::from_mut(&mut controls[1]).cast()));

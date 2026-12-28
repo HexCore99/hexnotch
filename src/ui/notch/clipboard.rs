@@ -61,7 +61,7 @@ impl Category {
     }
 }
 
-struct Prepared {
+pub(super) struct Prepared {
     title: SharedString,
     payload: Arc<Payload>,
     category: Category,
@@ -77,6 +77,10 @@ impl Prepared {
     #[cfg(test)]
     fn new(payload: Payload) -> Option<Self> {
         Self::prepare(payload, false)
+    }
+
+    pub(super) fn gif(bytes: Vec<u8>) -> Option<Self> {
+        Self::prepare(Payload::Gif(bytes), false)
     }
 
     fn prepare(mut payload: Payload, persistent: bool) -> Option<Self> {
@@ -109,6 +113,16 @@ impl Prepared {
                     .map(|path| path.to_string_lossy().to_lowercase())
                     .collect::<Vec<_>>()
                     .join("\0");
+            }
+            Payload::Gif(bytes) => {
+                let image = gif_poster(bytes)?;
+                prepared.category = Category::Images;
+                prepared.image_dimensions = Some((image.width(), image.height()));
+                // Animations with the same first frame may differ later.
+                prepared.image_hash = Some(Sha256::digest(bytes.as_slice()).into());
+                let thumbnail = image.thumbnail(256, 96).into_rgba8();
+                prepared.bytes = bytes.capacity() + thumbnail.as_raw().capacity();
+                prepared.thumbnail = Some(thumbnail);
             }
             Payload::CachedPng(_) => return None,
             Payload::Image(formats) => {
@@ -170,6 +184,11 @@ impl Prepared {
                 .map(|ch| if ch.is_control() { ' ' } else { ch })
                 .collect(),
             Payload::Files(paths) => file_title(paths),
+            Payload::Gif(_) => {
+                let (w, h) = prepared.image_dimensions?;
+                prepared.search = format!("gif {w}×{h}");
+                format!("GIF · {w}×{h}")
+            }
             Payload::Image(_) | Payload::CachedPng(_) => prepared
                 .image_dimensions
                 .map_or_else(String::new, |(w, h)| format!("{w}×{h}")),
@@ -258,11 +277,22 @@ fn missing_paths(paths: &[PathBuf]) -> usize {
         .count()
 }
 
-fn decode_image(format: &native::ImageFormat) -> Option<DynamicImage> {
+fn gif_poster(bytes: &[u8]) -> Option<DynamicImage> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Gif);
+    reader.limits(image_limits());
+    reader.decode().ok()
+}
+
+fn image_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
+    limits
+}
+
+fn decode_image(format: &native::ImageFormat) -> Option<DynamicImage> {
+    let limits = image_limits();
     if format.kind == ImageKind::Png {
         let mut reader = ImageReader::with_format(Cursor::new(&format.bytes), ImageFormat::Png);
         reader.limits(limits);
@@ -531,7 +561,7 @@ pub(super) struct Clipboard {
     clear_until: Option<Instant>,
     status: Option<&'static str>,
     status_timer: Option<Task<()>>,
-    paste_task: Option<Task<()>>,
+    pub(super) paste_task: Option<Task<()>>,
     pub(super) gesture: Option<(Point<Pixels>, usize)>,
     pub(super) dragging: Option<usize>,
     click: Option<usize>,
@@ -541,10 +571,28 @@ pub(super) struct Clipboard {
 }
 
 impl Clipboard {
+    pub(super) fn gif_capture_epoch(&self) -> Option<u64> {
+        (self.enabled && !self.paused && !self.loading).then_some(self.capture_epoch)
+    }
+
+    pub(super) fn record_gif(&mut self, epoch: u64, prepared: Prepared, cx: &mut Context<Notch>) {
+        if self.gif_capture_epoch() != Some(epoch) {
+            return;
+        }
+        if self
+            .history
+            .insert(prepared, self.options.limit() as usize, MAX_BYTES)
+        {
+            self.save_history(cx);
+        }
+    }
+
     pub(super) fn copy_path_item(&self, path: PathBuf) -> bool {
-        self.watch
-            .as_ref()
-            .is_some_and(|watch| watch.restore(&Payload::Files(vec![path])).is_ok())
+        self.watch.as_ref().is_some_and(|watch| {
+            watch
+                .restore(&Payload::Files(vec![path]), native::sequence())
+                .is_ok()
+        })
     }
 
     pub(super) fn new(
@@ -771,6 +819,10 @@ impl Clipboard {
                         .collect::<Vec<_>>()
                         .join("\0")
                 }
+                Payload::Gif(_) => {
+                    entry.data.search = entry.data.title.to_lowercase();
+                    images.push((entry.id, entry.data.payload.clone()));
+                }
                 _ => images.push((entry.id, entry.data.payload.clone())),
             }
         }
@@ -783,6 +835,7 @@ impl Clipboard {
                     .background_executor()
                     .spawn(async move {
                         let image = match payload.as_ref() {
+                            Payload::Gif(bytes) => gif_poster(bytes)?,
                             Payload::Image(formats) => formats.iter().find_map(decode_image)?,
                             Payload::CachedPng(file) => {
                                 image::load_from_memory(&storage::read_png(file).ok()?).ok()?
@@ -986,82 +1039,68 @@ impl Notch {
         else {
             return;
         };
-        let payload = entry.data.payload.clone();
-        if entry.data.category == Category::Images {
-            let sequence = native::sequence();
-            self.clipboard.paste_task = Some(cx.spawn_in(window, async move |notch, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { paste_image(&payload) })
-                    .await;
-                let _ = notch.update_in(cx, |n, window, cx| {
-                    n.clipboard.paste_task.take();
-                    if n.mode != Mode::Expanded(Some(Page::Clipboard))
-                        || n.calendar.is_some()
-                        || native::sequence() != sequence
-                        || !n.clipboard.history.entries.iter().any(|e| e.id == id)
-                    {
-                        return;
-                    }
-                    if let Some(image) = result {
-                        n.paste_payload(&image, window, cx);
-                    } else {
-                        n.clipboard_message("Couldn’t load image", cx);
-                    }
-                });
-            }));
-            return;
-        }
-        self.paste_payload(&payload, window, cx);
-    }
-
-    fn paste_payload(&mut self, payload: &Payload, window: &mut Window, cx: &mut Context<Self>) {
         let Some(watch) = self.clipboard.watch.clone() else {
-            return;
+            return self.clipboard_message("Clipboard unavailable", cx);
         };
-        if watch.restore(payload).is_err() {
-            self.clipboard_message("Couldn't restore the clipboard item", cx);
-            return;
-        }
-        let Some(target) = watch.focus_paste_target() else {
-            self.clipboard_message("Copied. Paste manually.", cx);
-            return;
-        };
-        if let Some(pasted) = watch.paste(&target) {
-            self.clipboard_paste_finished(pasted, window, cx);
-            return;
-        }
-        self.clipboard.paste_task = Some(cx.spawn_in(window, async move |notch, cx| {
-            let executor = cx.background_executor().clone();
-            let mut pasted = false;
-            for _ in 0..8 {
-                executor.timer(Duration::from_millis(15)).await;
-                if let Some(result) = watch.paste(&target) {
-                    pasted = result;
-                    break;
-                }
+        let payload = entry.data.payload.clone();
+        let image = entry.data.category == Category::Images;
+        let target = watch.paste_destination();
+        let sequence = native::sequence();
+        self.keyboard_activation = None;
+        window.blur(cx);
+        self.clipboard.paste_task = Some(cx.spawn(async move |notch, cx| {
+            enum Restored {
+                Payload(Arc<Payload>),
+                Gif(native::GifTransfer),
             }
-            let _ = notch.update_in(cx, |notch, window, cx| {
-                notch.clipboard.paste_task.take();
-                notch.clipboard_paste_finished(pasted, window, cx);
+            // Start restoring focus immediately, in parallel with any decoding.
+            let prepared = if image {
+                let payload = payload.clone();
+                Some(cx.background_executor().spawn(async move {
+                    match payload.as_ref() {
+                        Payload::Gif(bytes) => {
+                            native::GifTransfer::prepare(bytes).ok().map(Restored::Gif)
+                        }
+                        _ => paste_image(&payload).map(|p| Restored::Payload(Arc::new(p))),
+                    }
+                }))
+            } else {
+                None
+            };
+            let destination = watch.prepare_paste(target, cx.background_executor()).await;
+            let item = match prepared {
+                Some(task) => task.await,
+                None => Some(Restored::Payload(payload)),
+            };
+            let _ = notch.update(cx, |n, cx| {
+                n.clipboard.paste_task.take();
+                if n.mode != Mode::Expanded(Some(Page::Clipboard))
+                    || n.calendar.is_some()
+                    || !n.clipboard.history.entries.iter().any(|e| e.id == id)
+                {
+                    return;
+                }
+                if native::sequence() != sequence {
+                    return n.clipboard_message("Clipboard changed. Select the item again.", cx);
+                }
+                let restored = match item {
+                    Some(Restored::Payload(data)) => watch.restore(&data, sequence),
+                    Some(Restored::Gif(transfer)) => watch.copy_gif(transfer, sequence),
+                    None => return n.clipboard_message("Couldn’t load image", cx),
+                };
+                let Ok(restored) = restored else {
+                    return n.clipboard_message("Couldn’t restore the clipboard item", cx);
+                };
+                match destination.and_then(|dest| dest.paste(&watch, restored)) {
+                    Ok(()) => {
+                        n.clipboard.dismissed = true;
+                        n.hovered = false;
+                        n.set_mode(n.hover_mode(), cx);
+                    }
+                    Err(message) => n.clipboard_message(message, cx),
+                }
             });
         }));
-    }
-
-    fn clipboard_paste_finished(
-        &mut self,
-        pasted: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if pasted && self.mode == Mode::Expanded(Some(Page::Clipboard)) {
-            window.blur(cx);
-            self.clipboard.dismissed = true;
-            self.hovered = false;
-            self.set_mode(self.hover_mode(), cx);
-        } else if !pasted {
-            self.clipboard_message("Copied. Paste manually.", cx);
-        }
     }
 
     pub(super) fn clipboard_panel(
@@ -1456,7 +1495,7 @@ fn drag_caption(label: impl Into<SharedString>) -> Div {
                 .truncate()
                 .opacity(0.)
                 .group_hover("clipboard-content", |s| s.opacity(1.))
-                .child("Drag to copy"),
+                .child("Click to paste · Drag to copy"),
         )
 }
 
@@ -1519,6 +1558,65 @@ mod tests {
     use super::{decode_image, dib_v5, native, text_category};
     use image::{DynamicImage, ImageFormat, RgbImage};
     use std::io::Cursor;
+
+    #[test]
+    fn animated_gifs_survive_history_reload_without_merging_matching_posters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite3");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE history(id INTEGER PRIMARY KEY,position INTEGER,pinned INTEGER);
+            CREATE TABLE items(id INTEGER PRIMARY KEY,text_value TEXT,paths TEXT,png BLOB,dib_v5 BLOB,dib BLOB);
+            INSERT INTO history VALUES(1,0,0); INSERT INTO items VALUES(1,'existing',NULL,NULL,NULL,NULL);").unwrap();
+        drop(db);
+        let mut history = History::load(&path).unwrap();
+        let (store, _) = super::storage::Store::start(path.clone()).unwrap();
+        let animation = |last| {
+            let mut bytes = Vec::new();
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for red in [12, last] {
+                encoder
+                    .encode_frame(image::Frame::new(RgbaImage::from_pixel(
+                        4,
+                        4,
+                        image::Rgba([red, 0, 0, 255]),
+                    )))
+                    .unwrap();
+            }
+            drop(encoder);
+            bytes
+        };
+        for last in [40, 80, 40] {
+            let data = Prepared::gif(animation(last)).unwrap();
+            assert!(data.matches(Category::Images, "gif"));
+            assert!(data.thumbnail.is_some());
+            assert!(history.insert(data, 5, super::MAX_BYTES));
+        }
+        store.write(Some(history.snapshot()));
+        assert!(store.flush().recv_blocking().unwrap());
+        let mut restored = History::load(&path).unwrap();
+        assert_eq!(restored.entries.len(), 3);
+        for (entry, last) in restored.entries.iter().zip([40, 80]) {
+            let Payload::Gif(bytes) = entry.data.payload.as_ref() else {
+                panic!()
+            };
+            assert_eq!(*bytes, animation(last));
+            assert!(native::GifTransfer::prepare(bytes).is_ok());
+        }
+        restored.entries.drain(0..2);
+        store.write(Some(restored.snapshot()));
+        assert!(store.flush().recv_blocking().unwrap());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM gif_data", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            History::load(&path).unwrap().entries[0].data.title.as_ref(),
+            "existing"
+        );
+    }
 
     #[test]
     fn persisted_history_restores_items_pins_and_order_then_can_be_removed() {

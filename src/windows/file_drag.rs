@@ -414,6 +414,10 @@ impl ClipboardOffer {
         Self::attachment(text.as_bytes(), ".txt")
     }
 
+    pub fn gif(bytes: &[u8]) -> Result<Self> {
+        Self::attachment(bytes, ".gif")
+    }
+
     pub fn image(png: &[u8]) -> Result<Self> {
         let mut offer = Self::attachment(png, ".png")?;
         if !super::startup::is_administrator() {
@@ -442,15 +446,15 @@ impl ClipboardOffer {
         Ok(())
     }
 
-    fn is_png(&self) -> bool {
+    fn attachment_is(&self, extension: &str) -> bool {
         self.attachment
             .as_ref()
             .and_then(|file| file.extension())
-            .is_some_and(|ext| ext == "png")
+            .is_some_and(|ext| ext == extension)
     }
 
     fn into_object(mut self) -> Result<(IDataObject, Option<TempPath>)> {
-        if self.is_png()
+        if self.attachment_is("png")
             && self.formats.is_empty()
             && let Some(file) = &self.attachment
         {
@@ -475,10 +479,17 @@ impl ClipboardOffer {
         if let Some(paths) = &self.files
             && super::startup::is_administrator()
         {
+            if self.attachment_is("gif") {
+                match desktop::elevated_destination(executor).await {
+                    None => return Ok(None),
+                    Some(true) => return self.drag_here(label, state),
+                    Some(false) => {}
+                }
+            }
             let copied = desktop::drag(
                 paths,
                 label,
-                self.is_png(),
+                self.attachment_is("png"),
                 TransferMode::Copy,
                 state,
                 executor,
@@ -486,6 +497,10 @@ impl ClipboardOffer {
             .await?;
             return Ok(self.attachment.filter(|_| copied));
         }
+        self.drag_here(label, state)
+    }
+
+    fn drag_here(self, label: &str, state: &DropState) -> Result<Option<TempPath>> {
         let (data, attachment) = self.into_object()?;
         // Drag images can be disabled by the system.
         let _ = preview::attach(&data, label);
@@ -594,7 +609,7 @@ mod tests {
         let _ole = Ole::init();
         for text in ["  One\r\nবাংলা 🌙  ", "https://example.org/a?b=%20#c"] {
             let offer = ClipboardOffer::text_file(text).unwrap();
-            assert!(!offer.is_png());
+            assert!(!offer.attachment_is("png"));
             let (data, file) = offer.into_object().unwrap();
             let paths = read_paths(&data);
             assert_eq!(paths[0].extension().unwrap(), "txt");
@@ -602,6 +617,30 @@ mod tests {
             drop(file);
             assert!(!paths[0].exists());
         }
+    }
+
+    #[test]
+    fn gif_drag_offers_a_copy_of_the_original_file() {
+        let _ole = Ole::init();
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for red in [1, 200] {
+                let pixels = image::RgbaImage::from_pixel(3, 2, image::Rgba([red, 0, 0, 255]));
+                encoder.encode_frame(image::Frame::new(pixels)).unwrap();
+            }
+        }
+        let (data, file) = ClipboardOffer::gif(&bytes).unwrap().into_object().unwrap();
+        let paths = read_paths(&data);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].extension().unwrap(), "gif");
+        assert_eq!(fs::read(&paths[0]).unwrap(), bytes);
+        assert_eq!(
+            reported_effect(&data, CFSTR_PREFERREDDROPEFFECT),
+            Some(DROPEFFECT_COPY)
+        );
+        drop(file);
+        assert!(!paths[0].exists());
     }
 
     #[test]

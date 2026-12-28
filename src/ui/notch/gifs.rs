@@ -6,7 +6,10 @@ use crate::ui::{
     scrollbar,
     settings::text_input::{TextChanged, TextInput},
 };
-use crate::windows::clipboard;
+use crate::windows::{
+    clipboard,
+    file_drag::{self, ClipboardOffer},
+};
 use gpui::{prelude::*, *};
 use klipy::{COUNT, Item, Preview};
 use serde::{Deserialize, Serialize};
@@ -85,6 +88,10 @@ pub(super) struct Picker {
     workers: Vec<Task<()>>,
     scrolling: Option<Task<()>>,
     transfer: Option<Task<()>>,
+    pub(super) gesture: Option<(Point<Pixels>, usize)>,
+    click: Option<usize>,
+    preparing: Option<Task<()>>,
+    pub(super) dragging: bool,
 }
 
 impl Picker {
@@ -121,13 +128,25 @@ impl Picker {
             workers: vec![],
             scrolling: None,
             transfer: None,
+            gesture: None,
+            click: None,
+            preparing: None,
+            dragging: false,
         }
     }
     pub(super) fn hold_open(&self) -> bool {
-        self.open && self.transfer.is_some()
+        self.open
+            && (self.transfer.is_some()
+                || self.dragging
+                || (self.gesture.is_some() && file_drag::left_button_pressed()))
     }
 
     fn reset(&mut self) {
+        self.gesture = None;
+        self.click = None;
+        if self.preparing.take().is_some() {
+            self.dragging = false;
+        }
         self.tiles.clear();
         self.hover_row = None;
         self.workers.clear();
@@ -297,8 +316,80 @@ impl Notch {
         }
     }
 
+    pub(super) fn gif_release(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.gifs.preparing.take().is_some() {
+            self.gifs.dragging = false;
+            self.gif_notice("Hold until the GIF is ready to drop", cx);
+        }
+        if let Some((start, index)) = self.gifs.gesture.take() {
+            self.gifs.click =
+                (!super::crossed_drag_threshold(start, event.position)).then_some(index);
+        }
+    }
+
+    pub(super) fn gif_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((start, index)) = self.gifs.gesture else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.gifs.gesture = None;
+            return;
+        }
+        if !super::crossed_drag_threshold(start, event.position) {
+            return;
+        }
+        self.gifs.gesture = None;
+        let Some(tile) = self.gifs.tiles.get(index) else {
+            return;
+        };
+        let item = tile.item.clone();
+        let state = self.shelf.native.clone().unwrap_or_default();
+        self.gifs.dragging = true;
+        cx.notify();
+        self.gifs.preparing = Some(cx.spawn(async move |this, cx| {
+            let slug = item.slug.clone();
+            let offer = cx
+                .background_executor()
+                .spawn(async move {
+                    ClipboardOffer::gif(&item.download()?).map_err(|_| "Couldn’t prepare GIF")
+                })
+                .await;
+            // Enter the native drag loop outside the GPUI update. Once OLE
+            // takes over, it handles release and Escape itself.
+            let active = this
+                .update(cx, |n, _| {
+                    if let Some(task) = n.gifs.preparing.take() {
+                        task.detach();
+                    }
+                    n.gifs.open && n.gifs.dragging
+                })
+                .unwrap_or(false);
+            if active && file_drag::left_button_pressed() && !file_drag::escape_pressed() {
+                let result = match offer {
+                    Ok(offer) => offer
+                        .drag("GIF", &state, cx.background_executor())
+                        .await
+                        .map_err(|_| "Couldn’t start GIF drag"),
+                    Err(message) => Err(message),
+                };
+                let _ = this.update(cx, |n, cx| match result {
+                    Ok(Some(path)) => {
+                        n.retain_attachment(path, cx);
+                        n.gif_used(slug, cx);
+                    }
+                    Ok(None) => {}
+                    Err(message) => n.gif_notice(message, cx),
+                });
+            }
+            let _ = this.update(cx, |n, cx| {
+                n.gifs.dragging = false;
+                cx.notify();
+            });
+        }));
+    }
+
     fn select_gif(&mut self, item: Item, link: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.gifs.transfer.is_some() {
+        if self.gifs.transfer.is_some() || self.gifs.dragging {
             return;
         }
         let Some(watch) = self.clipboard.watch.clone() else {
@@ -309,7 +400,10 @@ impl Notch {
                 return self.gif_notice("Link unavailable", cx);
             };
             if watch
-                .restore(&clipboard::Payload::Text(url.to_owned()))
+                .restore(
+                    &clipboard::Payload::Text(url.to_owned()),
+                    clipboard::sequence(),
+                )
                 .is_ok()
             {
                 self.gif_notice("GIF link copied", cx);
@@ -320,7 +414,8 @@ impl Notch {
             return;
         }
         let session = self.gifs.session;
-        let target = watch.gif_destination();
+        let epoch = self.clipboard.gif_capture_epoch();
+        let target = watch.paste_destination();
         self.keyboard_activation = None;
         window.blur(cx);
         let sequence = clipboard::sequence();
@@ -328,35 +423,27 @@ impl Notch {
             let slug = item.slug.clone();
             let download = cx.background_executor().spawn(async move {
                 let bytes = item.download()?;
-                clipboard::GifTransfer::prepare(&bytes)
-                    .map_err(|_| "Couldn’t prepare GIF attachment")
+                let transfer = clipboard::GifTransfer::prepare(&bytes)
+                    .map_err(|_| "Couldn’t prepare GIF attachment")?;
+                let entry =
+                    epoch.and_then(|epoch| Some((epoch, super::clipboard::Prepared::gif(bytes)?)));
+                Ok((transfer, entry))
             });
             let still_open = |n: &Notch, _: &App| n.gifs.open && n.gifs.session == session;
             // Restore the editor before the clipboard changes. This lets the
             // app process activation while KLIPY is delivering the GIF.
-            let destination = async {
-                if !this.read_with(cx, still_open).unwrap_or(false) {
-                    return Err("GIF copied. Picker closed.");
-                }
-                let mut dest = watch.begin_gif_paste(target)?;
-                for _ in 0..30 {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(20))
-                        .await;
-                    if dest.ready(&watch)? {
-                        return Ok(dest);
-                    }
-                }
-                Err("GIF copied. Couldn’t restore focus.")
-            }
-            .await;
+            let destination = if this.read_with(cx, still_open).unwrap_or(false) {
+                watch.prepare_paste(target, cx.background_executor()).await
+            } else {
+                Err("GIF copied. Picker closed.")
+            };
             let mut pasted = false;
             let message = match download.await {
                 Err(e) => Some(e),
                 Ok(_) if clipboard::sequence() != sequence => {
                     Some("Clipboard changed. Select the GIF again.")
                 }
-                Ok(transfer) => match watch.copy_gif(transfer, sequence) {
+                Ok((transfer, entry)) => match watch.copy_gif(transfer, sequence) {
                     Err(_) => Some("Couldn’t copy GIF"),
                     Ok(restored) => {
                         let outcome = destination.and_then(|dest| {
@@ -366,7 +453,12 @@ impl Notch {
                             dest.paste(&watch, restored)
                         });
                         pasted = outcome.is_ok();
-                        let _ = this.update(cx, |n, cx| n.gif_used(slug, cx));
+                        let _ = this.update(cx, |n, cx| {
+                            if let Some((epoch, entry)) = entry {
+                                n.clipboard.record_gif(epoch, entry, cx);
+                            }
+                            n.gif_used(slug, cx);
+                        });
                         outcome.err()
                     }
                 },
@@ -403,6 +495,7 @@ impl Notch {
         let selected = self.gifs.library.favorites.contains(&slug);
         let hover = owner.clone();
         let star = owner.clone();
+        let press = owner.clone();
         let click = owner.clone();
         let copy = owner.clone();
         let picture = match &tile.preview {
@@ -456,12 +549,27 @@ impl Notch {
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.83))
                     .child(picture)
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        cx.stop_propagation();
+                        press.update(cx, |n, _| {
+                            n.gifs.click = None;
+                            if n.gifs.transfer.is_none() && !n.gifs.dragging {
+                                n.gifs.gesture = Some((event.position, i));
+                            }
+                        });
+                    })
                     .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                         cx.stop_propagation();
                         copy.update(cx, |n, cx| n.select_gif(right.clone(), true, window, cx))
                     })
-                    .on_press(move |_, window, cx| {
-                        click.update(cx, |n, cx| n.select_gif(item.clone(), false, window, cx))
+                    .on_press(move |event, window, cx| {
+                        click.update(cx, |n, cx| {
+                            if matches!(event, ClickEvent::Keyboard(_))
+                                || n.gifs.click.take() == Some(i)
+                            {
+                                n.select_gif(item.clone(), false, window, cx)
+                            }
+                        })
                     }),
             )
             .when_some(credit, |d, name| {
@@ -580,8 +688,12 @@ impl Notch {
             );
             scrollbar::with_scrollbar(theme, "gif-bar", rows, &g.scroll)
         };
-        let notice = if g.transfer.is_some() {
-            Some("Copying GIF…")
+        let notice = if g.preparing.is_some() {
+            Some("Preparing GIF… Keep holding")
+        } else if g.dragging {
+            Some("Drop GIF to attach")
+        } else if g.transfer.is_some() {
+            Some("Preparing GIF…")
         } else {
             g.notice
         };
@@ -644,9 +756,9 @@ impl Notch {
                         div()
                             .flex_1()
                             .truncate()
-                            .child(notice.unwrap_or("Powered by KLIPY")),
+                            .child(notice.unwrap_or("Click to paste · Drag to attach")),
                     )
-                    .when(notice.is_some(), |d| d.child("KLIPY"))
+                    .child("Powered by KLIPY")
                     .when(g.page > 1, |d| {
                         d.child(
                             filters::segment(theme, "Back", 42., false).on_press(cx.listener(

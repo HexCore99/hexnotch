@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 
-use super::{MUTED_TEXT, action, motion::PressFeedback, section_title};
+use super::{ACCENT, DIVIDER, MUTED_TEXT, action, motion::PressFeedback, section_title};
 use crate::update::changelog::{self, HISTORY_URL, ReleaseNotes};
 
 struct Entry {
@@ -11,10 +11,81 @@ struct Entry {
 #[derive(Debug, PartialEq, Eq)]
 enum NoteBlock {
     Heading(String),
-    Bullet(String),
-    Text(String),
+    Bullet(NoteText),
+    Text(NoteText),
+    Install,
     Code(String),
     Comparison(String),
+}
+
+// The release workflow prepends this same instruction to every release.
+// Show it once at the bottom of the expanded card, next to the release link.
+const INSTALL: &str =
+    "Download HexNotch-Setup-x64.exe to install. The versioned executable runs as a portable app.";
+
+#[derive(Debug, PartialEq, Eq)]
+struct NoteText {
+    text: String,
+    links: Vec<(std::ops::Range<usize>, String)>,
+}
+
+impl From<&str> for NoteText {
+    fn from(source: &str) -> Self {
+        use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+        let mut text = String::new();
+        let mut links = Vec::new();
+        let mut link = None;
+        for event in Parser::new(source) {
+            match event {
+                Event::Start(Tag::Link { dest_url, .. }) => {
+                    // Release bodies can contain arbitrary Markdown. Only open
+                    // GitHub HTTPS links, never local files or custom schemes.
+                    if dest_url.starts_with("https://github.com/") {
+                        link = Some((text.len(), dest_url.into_string()));
+                    }
+                }
+                Event::End(TagEnd::Link) => {
+                    if let Some((start, url)) = link.take() {
+                        links.push((start..text.len(), url));
+                    }
+                }
+                Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                    text.push_str(&t)
+                }
+                Event::SoftBreak | Event::HardBreak => text.push(' '),
+                _ => {}
+            }
+        }
+        Self { text, links }
+    }
+}
+
+impl NoteText {
+    fn render(&self, index: usize) -> AnyElement {
+        if self.links.is_empty() {
+            return self.text.clone().into_any_element();
+        }
+        let styled = StyledText::new(self.text.clone()).with_highlights(self.links.iter().map(
+            |(range, _)| {
+                (
+                    range.clone(),
+                    HighlightStyle {
+                        color: Some(rgb(ACCENT).into()),
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+            },
+        ));
+        let (ranges, urls): (Vec<_>, Vec<_>) = self.links.iter().cloned().unzip();
+        InteractiveText::new(("release-link", index), styled)
+            .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
+            .into_any_element()
+    }
 }
 
 /// Small native text presentation for release headings, lists and paragraphs.
@@ -25,7 +96,8 @@ fn note_blocks(body: &str) -> Vec<NoteBlock> {
     let mut code = None::<String>;
     let flush = |paragraph: &mut String, blocks: &mut Vec<NoteBlock>| {
         if !paragraph.is_empty() {
-            blocks.push(NoteBlock::Text(std::mem::take(paragraph)));
+            blocks.push(NoteBlock::Text(paragraph.as_str().into()));
+            paragraph.clear();
         }
     };
     for raw_line in body.lines() {
@@ -51,6 +123,10 @@ fn note_blocks(body: &str) -> Vec<NoteBlock> {
             continue;
         }
         let plain = inline_text(line);
+        if blocks.is_empty() && paragraph.is_empty() && plain == INSTALL {
+            blocks.push(NoteBlock::Install);
+            continue;
+        }
         if let Some(url) = plain.strip_prefix("Full Changelog: ").filter(|url| {
             url.starts_with("https://github.com/HexCore99/hexnotch/compare/")
                 && !url.chars().any(char::is_whitespace)
@@ -69,17 +145,20 @@ fn note_blocks(body: &str) -> Vec<NoteBlock> {
             blocks.push(NoteBlock::Heading(inline_text(heading.trim())));
         } else if let Some(bullet) = bullet {
             flush(&mut paragraph, &mut blocks);
-            blocks.push(NoteBlock::Bullet(inline_text(bullet)));
+            blocks.push(NoteBlock::Bullet(bullet.into()));
         } else {
             if !paragraph.is_empty() {
                 paragraph.push(' ');
             }
-            paragraph.push_str(&inline_text(line));
+            paragraph.push_str(line);
         }
     }
     flush(&mut paragraph, &mut blocks);
     if let Some(code) = code {
         blocks.push(NoteBlock::Code(code));
+    }
+    if matches!(blocks.first(), Some(NoteBlock::Install)) {
+        blocks.rotate_left(1);
     }
     blocks
 }
@@ -183,52 +262,53 @@ impl ChangeLog {
                 div()
                     .id(("changelog-release", id))
                     .w_full()
-                    .min_h(px(62.))
-                    .px(px(12.))
+                    .min_h(px(50.))
+                    .px(px(16.))
                     .py(px(10.))
                     .flex()
                     .items_center()
                     .gap(px(10.))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x303034)))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .flex_none()
-                            .text_color(rgb(MUTED_TEXT))
-                            .child(if expanded { "⌄" } else { "›" }),
-                    )
+                    .hover(|style| style.bg(rgb(0x2c303b)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.))
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(note.tag.clone()),
-                                    )
-                                    .when(note.installed(), |row| {
-                                        row.child(badge("Installed", 0x98f7df))
-                                    })
-                                    .when(note.prerelease, |row| {
-                                        row.child(badge("Pre-release", 0xeac77a))
-                                    }),
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(note.tag.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(MUTED_TEXT))
-                                    .child(note.date()),
-                            ),
+                            .when(note.installed(), |row| {
+                                row.child(badge("Installed", 0x84e3bf))
+                            })
+                            .when(note.prerelease, |row| {
+                                row.child(badge("Pre-release", 0xeac77a))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED_TEXT))
+                            .child(note.date()),
+                    )
+                    .child(
+                        svg()
+                            .path("chevron-down.svg")
+                            .size(px(16.))
+                            .flex_none()
+                            .text_color(rgb(MUTED_TEXT))
+                            .when(!expanded, |icon| {
+                                icon.with_transformation(Transformation::rotate(Radians(
+                                    -std::f32::consts::FRAC_PI_2,
+                                )))
+                            }),
                     )
                     .on_press(cx.listener(move |log, _, _, cx| {
                         log.expanded = if expanded { None } else { Some(id) };
@@ -240,12 +320,14 @@ impl ChangeLog {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(10.))
-                        .p(px(12.))
+                        .gap(px(6.))
+                        .px(px(16.))
+                        .py(px(14.))
                         .border_t_1()
-                        .border_color(rgb(0x353538))
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .border_color(rgb(DIVIDER))
+                        .text_color(rgb(0xdce1ed))
+                        .text_size(px(13.))
+                        .line_height(px(19.))
                         .when(entry.blocks.is_empty(), |body| {
                             body.child(
                                 div()
@@ -253,10 +335,17 @@ impl ChangeLog {
                                     .child("No release notes were published for this version."),
                             )
                         })
-                        .children(entry.blocks.iter().map(render_block))
+                        .children(entry.blocks.iter().enumerate().map(render_block))
                         .child(
-                            div().flex().justify_end().pt(px(2.)).child(
+                            div().flex().justify_end().pt(px(6.)).child(
                                 action("View release on GitHub", true)
+                                    .gap(px(6.))
+                                    .child(
+                                        svg()
+                                            .path("open-external.svg")
+                                            .size(px(13.))
+                                            .text_color(rgb(ACCENT)),
+                                    )
                                     .on_press(move |_, _, cx| cx.open_url(&url)),
                             ),
                         ),
@@ -267,29 +356,60 @@ impl ChangeLog {
 
 fn badge(label: &'static str, color: u32) -> Div {
     div()
-        .px(px(6.))
+        .px(px(7.))
         .py(px(2.))
-        .rounded_md()
-        .bg(rgb(0x343438))
-        .text_size(px(10.))
+        .rounded_full()
+        .bg(rgba(color << 8 | 0x18))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(11.))
         .text_color(rgb(color))
         .child(label)
 }
 
-fn render_block(block: &NoteBlock) -> Div {
+fn render_block((index, block): (usize, &NoteBlock)) -> Div {
     match block {
-        NoteBlock::Heading(text) => div()
-            .pt(px(4.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(0xe4e4e8))
-            .child(text.clone()),
+        NoteBlock::Heading(text) => {
+            let color = match text.as_str() {
+                "Added" => 0x84e3bf,
+                "Fixed" => 0xffcd91,
+                "Requested Feature" => 0xcbafff,
+                "Thanks to contributors" => 0xf4b6ce,
+                _ => ACCENT,
+            };
+            div()
+                .when(index > 0, |d| d.pt(px(10.)))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(color))
+                .child(text.clone())
+                .child(div().flex_1().h(px(1.)).bg(rgb(DIVIDER)))
+        }
         NoteBlock::Bullet(text) => div()
             .flex()
             .items_start()
-            .gap(px(8.))
-            .child(div().flex_none().text_color(rgb(MUTED_TEXT)).child("•"))
-            .child(div().flex_1().min_w_0().child(text.clone())),
-        NoteBlock::Text(text) => div().min_w_0().child(text.clone()),
+            .gap(px(10.))
+            .child(
+                div()
+                    .mt(px(8.))
+                    .ml(px(2.))
+                    .size(px(4.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(rgb(0x8894aa)),
+            )
+            .child(div().flex_1().min_w_0().child(text.render(index))),
+        NoteBlock::Text(text) => div().min_w_0().child(text.render(index)),
+        NoteBlock::Install => div()
+            .mt(px(8.))
+            .pt(px(10.))
+            .border_t_1()
+            .border_color(rgb(DIVIDER))
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(rgb(MUTED_TEXT))
+            .child(INSTALL),
         NoteBlock::Comparison(url) => {
             let url = url.clone();
             div().flex().child(
@@ -412,6 +532,27 @@ mod tests {
             "prerelease": false, "draft": false,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn release_intro_moves_below_changes_and_github_labels_stay_clickable() {
+        let blocks = note_blocks(&format!(
+            "{}\n\n### Added\n- Café by [@dev](https://github.com/dev) in [PR #15](https://github.com/HexCore99/hexnotch/pull/15).",
+            super::INSTALL
+        ));
+        assert!(matches!(blocks.first(), Some(NoteBlock::Heading(_))));
+        assert!(matches!(blocks.last(), Some(NoteBlock::Install)));
+        let NoteBlock::Bullet(line) = &blocks[1] else {
+            panic!()
+        };
+        assert_eq!(line.text, "Café by @dev in PR #15.");
+        assert_eq!(line.links.len(), 2);
+        assert_eq!(&line.text[line.links[0].0.clone()], "@dev");
+        assert_eq!(&line.text[line.links[1].0.clone()], "PR #15");
+        let inert = super::NoteText::from(
+            "[test](file:///a) [link](https://github.com.example.com/) `[code](https://github.com/dev)`",
+        );
+        assert!(inert.links.is_empty());
     }
 
     #[test]
