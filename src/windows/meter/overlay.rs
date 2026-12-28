@@ -219,6 +219,27 @@ impl Overlay {
     pub fn take_position(&mut self) -> Option<[u32; 2]> {
         self.positioning.as_ref()?.take_position()
     }
+    // A game can promote its window after our first draw, including while
+    // the readings are unchanged. Restore only the order relative to the game.
+    pub(super) fn keep_above_game(&self, game: HWND) {
+        unsafe {
+            if GetWindowLongW(game, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0
+                || !super::positioning::is_above(game, self.hwnd)
+            {
+                return;
+            }
+            let after = GetWindow(game, GW_HWNDPREV).unwrap_or(HWND_TOPMOST);
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
     #[cfg(test)]
     pub(super) fn verify_position(&self, x: i32, y: i32) {
         let mut rect = RECT::default();
@@ -505,6 +526,54 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn game_promoted_after_draw_does_not_cover_meter_or_steal_focus() {
+        use super::super::positioning::is_above;
+        let monitor = crate::windows::display::monitors()
+            .into_iter()
+            .find(|m| m.primary)
+            .unwrap();
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut view = Overlay::new().unwrap();
+        view.draw(&monitor, Options::default(), &[None; 12]);
+        // Simulate a borderless game switching into the topmost band.
+        let game = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("Game window test"),
+                WS_POPUP,
+                -30000,
+                -30000,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        unsafe {
+            SetWindowPos(
+                game,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            )
+            .unwrap();
+        }
+        assert!(is_above(game, view.hwnd));
+        view.keep_above_game(game);
+        assert!(is_above(view.hwnd, game));
+        unsafe { DestroyWindow(game).unwrap() };
+        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+    }
 
     #[test]
     fn native_layout_measures_custom_names_and_full_memory_units() {

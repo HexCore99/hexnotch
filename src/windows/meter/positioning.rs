@@ -200,15 +200,22 @@ fn covered_by_window(overlay: HWND, point: POINT) -> bool {
         if hit.is_invalid() || hit == overlay {
             return false;
         }
-        let mut window = overlay;
-        while let Ok(above) = GetWindow(window, GW_HWNDPREV) {
-            if above == hit {
-                return true;
-            }
-            window = above;
-        }
-        false
+        is_above(hit, overlay)
     }
+}
+
+pub(super) fn is_above(other: HWND, mut window: HWND) -> bool {
+    // Bound the walk in case the window order changes underneath us.
+    for _ in 0..128 {
+        let Ok(above) = (unsafe { GetWindow(window, GW_HWNDPREV) }) else {
+            break;
+        };
+        if above == other {
+            return true;
+        }
+        window = above;
+    }
+    false
 }
 
 pub(super) fn move_window(hwnd: HWND, pos: POINT) -> bool {

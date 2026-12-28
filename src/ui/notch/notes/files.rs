@@ -1,4 +1,4 @@
-use super::{Notch, Note, Styles, export};
+use super::{Notch, Note, NotePanel, Styles, export};
 use gpui::{prelude::*, *};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -130,7 +130,7 @@ impl Notch {
             prompt: Some("Open in Notes".into()),
         });
         self.notes.exporting = true;
-        self.notes.choosing_format = false;
+        self.notes.panel = NotePanel::Editor;
         self.notes.export_status = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -226,8 +226,7 @@ impl Notch {
             return;
         };
         let Some(file) = note.file.clone() else {
-            notes.choosing_format = true;
-            notes.confirm = false;
+            notes.panel = NotePanel::SaveAs;
             cx.notify();
             return;
         };
@@ -235,7 +234,7 @@ impl Notch {
         let body = input.value().to_owned();
         let styles = input.styles().clone();
         notes.exporting = true;
-        notes.choosing_format = false;
+        notes.panel = NotePanel::Editor;
         notes.export_status = None;
         cx.notify();
         cx.spawn(async move |this, cx| {

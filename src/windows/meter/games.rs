@@ -110,7 +110,7 @@ pub(in crate::windows) fn fullscreen(hwnd: HWND) -> bool {
 pub(in crate::windows) enum Match {
     Excluded,
     Game,
-    NeedsFrames,
+    Candidate,
     Unknown,
 }
 
@@ -206,8 +206,18 @@ fn classify(path: &str, games: bool, rules: &GameRules, library: &Library) -> Ma
     {
         return Match::Game;
     }
-    if library.windows_games.contains(path) || path.contains(r"\games\") {
-        return Match::NeedsFrames;
+    let registered = library.windows_games.contains(path);
+    let game_folder = path.contains(r"\games\");
+    // A Windows entry alone can also describe a desktop app. Two independent
+    // matches, or an Unreal shipping binary, don't need a working FPS source.
+    if (registered && game_folder)
+        || exe.ends_with("-win64-shipping.exe")
+        || exe.ends_with("-win32-shipping.exe")
+    {
+        return Match::Game;
+    }
+    if registered || game_folder {
+        return Match::Candidate;
     }
     Match::Unknown
 }
@@ -227,6 +237,7 @@ fn is_helper(path: &str, exe: &str) -> bool {
             | "setup"
             | "unins000"
             | "install"
+            | "installermessage"
             | "uninstall"
             | "updater"
             | "dxsetup"
@@ -541,7 +552,7 @@ mod tests {
         );
         assert_eq!(
             classify(r"c:\games\folder\game.exe", true, &rules, &library),
-            Match::NeedsFrames
+            Match::Candidate
         );
         assert_eq!(
             classify(r"c:\games\folder\chrome.exe", true, &rules, &library),
@@ -565,6 +576,30 @@ mod tests {
             ),
             Match::Unknown
         );
+    }
+
+    #[test]
+    fn game_evidence_combines_without_requiring_frame_capture() {
+        let mut library = Library::default();
+        let mut rules = GameRules::default();
+        let game = r"d:\games\adventure\bin\adventure.exe";
+        let app = r"c:\tools\editor.exe";
+        library.windows_games.extend([game.into(), app.into()]);
+        assert_eq!(classify(game, true, &rules, &library), Match::Game);
+        assert_eq!(classify(app, true, &rules, &library), Match::Candidate);
+        let shipping = r"d:\custom\title-win64-shipping.exe";
+        assert_eq!(classify(shipping, true, &rules, &library), Match::Game);
+        assert_eq!(
+            classify(
+                r"d:\games\launcher-win64-shipping.exe",
+                true,
+                &rules,
+                &library
+            ),
+            Match::Unknown
+        );
+        rules.set(game.into(), false);
+        assert_eq!(classify(game, true, &rules, &library), Match::Excluded);
     }
 
     #[test]

@@ -244,6 +244,7 @@ impl Calendar {
         let diameter = if height < 28. { 16. } else { 20. };
         div()
             .id(("calendar-day", date.num_days_from_ce() as usize))
+            .relative()
             .flex_1()
             .min_w_0()
             .h(px(height))
@@ -299,7 +300,10 @@ impl Calendar {
                     })
                     .child(date.day().to_string()),
             )
-            .child(marker_strip(colors, p))
+            // Month numbers stay centered regardless of the task count.
+            .when(self.week || !colors.is_empty(), |d| {
+                d.child(marker_strip(colors, p, self.week))
+            })
             .on_press(cx.listener(move |n, _, _, cx| n.select_calendar_date(date, today, cx)))
     }
 }
@@ -311,21 +315,25 @@ fn split_markers(colors: &[u32]) -> (&[u32], usize) {
     (&colors[..visible], colors.len() - visible)
 }
 
-fn marker_strip(colors: &[u32], p: Palette) -> Div {
+fn marker_strip(colors: &[u32], p: Palette, week: bool) -> Div {
     let (visible, extra) = split_markers(colors);
+    let dot = if week { 4. } else { 3. };
     div()
         .w_full()
         .h(px(9.))
         .flex_none()
         .flex()
-        .items_center()
+        .when(week, |d| d.items_center())
+        .when(!week, |d| d.absolute().bottom(px(1.)).items_end())
         .justify_center()
         .gap(px(2.))
-        .children(
-            visible
-                .iter()
-                .map(|&color| div().flex_none().size(px(4.)).rounded_full().bg(rgb(color))),
-        )
+        .children(visible.iter().map(|&color| {
+            div()
+                .flex_none()
+                .size(px(dot))
+                .rounded_full()
+                .bg(rgb(color))
+        }))
         .when(extra > 0, |d| {
             d.child(
                 div()
