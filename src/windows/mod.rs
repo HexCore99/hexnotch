@@ -19,4 +19,5 @@ pub mod task_manager;
 mod toast_activation;
 pub mod tray;
 pub mod wallpaper;
+mod whatsapp;
 pub mod window;

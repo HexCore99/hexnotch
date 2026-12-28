@@ -72,12 +72,24 @@ impl ImageKind {
 // Only the selected attachment exists, for the lifetime of clipboard ownership.
 pub struct GifTransfer {
     path: tempfile::TempPath,
-    media: ClipboardMemory,
+    gif_bytes: Option<ClipboardMemory>,
 }
 
 impl GifTransfer {
     fn file_drop(&self) -> Result<ClipboardMemory> {
         ClipboardMemory::new(&dropfiles_bytes(&[self.path.to_path_buf()]))
+    }
+
+    pub fn for_destination(bytes: &[u8], whatsapp: bool) -> std::io::Result<Self> {
+        if whatsapp {
+            // Offer only the video file. An image format can take precedence
+            // over CF_HDROP and put WhatsApp back on its still-image path.
+            return Ok(Self {
+                path: super::whatsapp::video(bytes).map_err(std::io::Error::other)?,
+                gif_bytes: None,
+            });
+        }
+        Self::prepare(bytes)
     }
 
     pub fn prepare(bytes: &[u8]) -> std::io::Result<Self> {
@@ -98,7 +110,7 @@ impl GifTransfer {
         let media = ClipboardMemory::new(bytes).map_err(std::io::Error::other)?;
         Ok(Self {
             path: file.into_temp_path(),
-            media,
+            gif_bytes: Some(media),
         })
     }
 }
@@ -352,14 +364,16 @@ impl Watch {
     }
 
     pub fn copy_gif(&self, transfer: GifTransfer, expected: u32) -> Result<u32> {
-        let formats = vec![
+        let mut formats = vec![
             (CF_HDROP.0.into(), transfer.file_drop()?),
             (
                 registered("Preferred DropEffect"),
                 ClipboardMemory::new(&1u32.to_le_bytes())?,
             ),
-            (registered("image/gif"), transfer.media),
         ];
+        if let Some(bytes) = transfer.gif_bytes {
+            formats.push((registered("image/gif"), bytes));
+        }
         let restored = self.publish(formats, expected)?;
         self.gif.set(Some(transfer.path));
         if unsafe { GetClipboardOwner().ok() } != Some(self.hwnd) || !available(CF_HDROP.0.into()) {
@@ -438,6 +452,10 @@ pub struct PasteDestination {
 }
 
 impl PasteDestination {
+    pub fn is_whatsapp(self) -> bool {
+        super::whatsapp::is_whatsapp(self.window.process)
+    }
+
     fn resolve(
         current: HWND,
         notch: HWND,
