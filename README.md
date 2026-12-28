@@ -156,7 +156,7 @@ Enable **Settings → Search → Clear input when closed** to empty the query wh
 
 If a result is missing, open **Settings → Search** and choose **Re-scan**. The scanner skips links and junctions to avoid loops, so add the target folder directly if a game library points to another drive.
 
-Enable **Always run as administrator** to search folders that require administrator access. This applies to the whole app on its next launch. Choose **Restart now** to apply the change immediately. Windows may ask for approval, and some folders may still deny access.
+Enable **Always run as administrator** to search folders that require administrator access. This applies to the whole app. Choose **Restart now** and approve the Windows prompt once. HexNotch saves an on-demand task in Windows Task Scheduler for your account and this executable path. Later launches use that task. Turning the setting off removes it. Restart to return to standard permissions. Moving the executable or enabling the setting again requires a new approval.
 
 ### GIFs
 

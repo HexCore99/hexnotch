@@ -25,15 +25,10 @@ fn main() {
         return;
     }
     let mut settings = AppearanceSettings::load();
-    let update_startup = std::env::var_os("WI_NOTCH_UPDATE_STARTUP_MARKER").is_some();
-    if settings.run_as_administrator && !update_startup {
-        if windows::startup::is_administrator() {
-            if let Err(error) = windows::startup::register_administrator_task() {
-                crate::diagnostic_error!("Couldn’t remember administrator permission: {error}");
-            }
-        } else if windows::startup::launch_administrator_task() {
-            return;
-        }
+    use windows::startup::administrator::{self, Launch};
+    let launch = administrator::plan(settings.run_as_administrator);
+    if launch == Launch::Exit {
+        return;
     }
     let _instance = match windows::startup::claim_instance() {
         Ok(Some(instance)) => instance,
@@ -44,11 +39,10 @@ fn main() {
         }
     };
     telemetry::init(settings.error_reporting);
-    // The updater must confirm this exact process before its rollback deadline.
-    if settings.run_as_administrator
-        && !windows::startup::is_administrator()
-        && std::env::var_os("WI_NOTCH_UPDATE_STARTUP_MARKER").is_none()
-    {
+    if launch == Launch::Register {
+        administrator::remember();
+    }
+    if launch == Launch::RequestApproval {
         match windows::startup::restart(true) {
             Ok(()) => return,
             Err(error) => {

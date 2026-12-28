@@ -46,7 +46,7 @@ impl Administrator {
             .is_err();
         if !self.save_failed
             && !self.settings.read(cx).run_as_administrator
-            && let Err(error) = crate::windows::startup::remove_administrator_task()
+            && let Err(error) = crate::windows::startup::administrator::remove()
         {
             self.restart_error = Some(format!(
                 "Couldn’t remove the saved administrator permission. {error}"
@@ -127,14 +127,22 @@ impl Render for Administrator {
                     .child("Restart to apply this change."),
             )
         })
-        .when_some(self.restart_error.clone(), |d, error| {
-            d.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(0xff9287))
-                    .child(error),
-            )
-        })
+        .when_some(
+            self.restart_error.clone().or_else(|| {
+                enabled
+                    .then(crate::windows::startup::administrator::startup_error)
+                    .flatten()
+                    .map(String::from)
+            }),
+            |d, error| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(0xff9287))
+                        .child(error),
+                )
+            },
+        )
         .when(self.save_failed, |d| d.child(save_error()))
     }
 }
