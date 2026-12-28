@@ -12,6 +12,7 @@ fn prepare(payload: &Payload, link: bool, as_file: bool) -> Result<ClipboardOffe
             }
             ClipboardOffer::files(paths)
         }
+        Payload::Gif(bytes) => ClipboardOffer::gif(bytes),
         Payload::CachedPng(file) => {
             let png = storage::read_png(file).map_err(|_| "Couldn’t load image")?;
             ClipboardOffer::image(&png)
@@ -76,6 +77,7 @@ impl Notch {
                 text.trim_start().chars().take(64).collect::<String>()
             ),
             Payload::Files(paths) => file_title(paths),
+            Payload::Gif(_) => entry.data.title.to_string(),
             _ => entry
                 .data
                 .image_dimensions
@@ -119,7 +121,11 @@ impl Notch {
         }));
     }
 
-    fn retain_attachment(&mut self, path: tempfile::TempPath, cx: &mut Context<Self>) {
+    pub(in crate::ui::notch) fn retain_attachment(
+        &mut self,
+        path: tempfile::TempPath,
+        cx: &mut Context<Self>,
+    ) {
         // Some targets read the attachment asynchronously after Drop returns.
         // Keep only the file, never the decoded image or the OLE object.
         let name = path.to_path_buf();

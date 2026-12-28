@@ -22,6 +22,67 @@ use std::{
 const ARG: &str = "--clipboard-file-drag";
 const PREFIX: &str = "wi-notch-drop-";
 
+fn elevated_process(pid: u32) -> Result<bool> {
+    use ::windows::{
+        Win32::{
+            Foundation::HANDLE,
+            Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+            System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+        core::Owned,
+    };
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
+        let mut token = HANDLE::default();
+        OpenProcessToken(*process, TOKEN_QUERY, &mut token)?;
+        let token = Owned::new(token);
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut written = 0;
+        GetTokenInformation(
+            *token,
+            TokenElevation,
+            Some(std::ptr::from_mut(&mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut written,
+        )?;
+        Ok(elevation.TokenIsElevated != 0)
+    }
+}
+
+// The desktop helper cannot drag into an elevated window. Check the top-level
+// owner, since a browser's renderer can run at a lower integrity level.
+pub(super) async fn elevated_destination(executor: &gpui::BackgroundExecutor) -> Option<bool> {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetWindowThreadProcessId, WindowFromPoint,
+    };
+    // A cached GIF can be ready while the pointer is still inside the notch.
+    // Choose the source once it leaves, even if GIF search has keyboard focus.
+    while left_button_pressed() && !escape_pressed() {
+        let Some(point) = crate::windows::window::cursor_screen_position() else {
+            break;
+        };
+        let mut pid = 0;
+        unsafe {
+            let root = GetAncestor(WindowFromPoint(point), GA_ROOT);
+            GetWindowThreadProcessId(root, Some(&mut pid));
+        }
+        if pid != std::process::id() {
+            return Some(pid != 0 && elevated_process(pid).unwrap_or(false));
+        }
+        executor.timer(Duration::from_millis(12)).await;
+    }
+    None
+}
+
+#[test]
+fn drag_source_can_query_its_own_elevation() {
+    assert_eq!(
+        elevated_process(std::process::id()).unwrap(),
+        startup::is_administrator()
+    );
+    assert!(elevated_process(0).is_err());
+}
+
 #[derive(Serialize, Deserialize)]
 struct Request {
     paths: Vec<Vec<u16>>,

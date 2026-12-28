@@ -299,7 +299,9 @@ fn crossed_drag_threshold(start: Point<Pixels>, position: Point<Pixels>) -> bool
 impl Notch {
     fn drag_pointer_tracking(cx: &Context<Self>) -> impl IntoElement {
         let motion = cx.listener(|notch, event: &MouseMoveEvent, window, cx| {
-            if notch.clipboard.gesture.is_some() {
+            if notch.gifs.gesture.is_some() {
+                notch.gif_mouse_move(event, cx);
+            } else if notch.clipboard.gesture.is_some() {
                 notch.clipboard_mouse_move(event, cx);
             } else if notch.shelf.gesture.is_some() {
                 notch.shelf_mouse_move(event, window, cx);
@@ -309,6 +311,7 @@ impl Notch {
             if event.button != MouseButton::Left {
                 return;
             }
+            notch.gif_release(event, cx);
             notch.clipboard_release(event, cx);
             if let Some((start, id)) = notch.shelf.gesture.take() {
                 if !crossed_drag_threshold(start, event.position) {
@@ -1031,7 +1034,10 @@ impl Notch {
             }
             return;
         }
-        if self.shelf.incoming.is_some() || self.shelf.dragging || self.clipboard.dragging.is_some()
+        if self.shelf.incoming.is_some()
+            || self.shelf.dragging
+            || self.gifs.dragging
+            || self.clipboard.dragging.is_some()
         {
             return;
         }
@@ -1143,6 +1149,7 @@ impl Notch {
             .closes_with_shortcut(Shortcut::Shrink, self.calendar.is_some())
             || self.shelf.incoming.is_some()
             || self.shelf.dragging
+            || self.gifs.dragging
             || self.clipboard.dragging.is_some()
         {
             return;
@@ -1319,6 +1326,7 @@ impl Notch {
         if mode != Mode::Expanded(Some(Page::Clipboard)) {
             self.clipboard.wheel.cancel();
             self.clipboard.gesture = None;
+            self.clipboard.paste_task = None;
         }
         let music_visible = mode == Mode::Expanded(Some(Page::Music));
         if (self.mode == Mode::Expanded(Some(Page::Music))) != music_visible {
@@ -2005,7 +2013,7 @@ impl Notch {
 
     fn refresh_cursor_display(&mut self, cx: &App) -> bool {
         // Keep the source on its display while the pointer visits a drop target.
-        if self.clipboard.dragging.is_some() {
+        if self.clipboard.dragging.is_some() || self.gifs.dragging {
             return false;
         }
         let display = self
@@ -2505,7 +2513,7 @@ impl Notch {
         } else if self.clipboard.dismissed
             || matches!(
                 self.mode,
-                Mode::Expanded(Some(Page::FileShelf | Page::Clipboard))
+                Mode::Expanded(Some(Page::FileShelf | Page::Clipboard | Page::Gifs))
             )
         {
             crate::windows::window::cursor_in_client_bounds(
@@ -2560,6 +2568,7 @@ impl Notch {
         self.track_hover(
             self.keyboard_open
                 || self.gifs.hold_open()
+                || self.clipboard.paste_task.is_some()
                 || self.height_preview.is_some()
                 || self.clipboard.dragging.is_some()
                 || (self.clipboard.gesture.is_some() && file_drag::left_button_pressed())
@@ -2594,6 +2603,7 @@ impl Notch {
                 && (window_hovered || window.is_window_active() || self.keyboard_open)
                 && self.shelf.incoming.is_none()
                 && !self.shelf.dragging
+                && !self.gifs.dragging
                 && self.clipboard.dragging.is_none(),
         );
 
@@ -2970,7 +2980,7 @@ impl Notch {
             .when(
                 matches!(
                     self.mode,
-                    Mode::Expanded(Some(Page::FileShelf | Page::Clipboard))
+                    Mode::Expanded(Some(Page::FileShelf | Page::Clipboard | Page::Gifs))
                 ) || self.shelf.gesture.is_some()
                     || self.clipboard.gesture.is_some(),
                 |notch| notch.child(Self::drag_pointer_tracking(cx)),

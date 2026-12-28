@@ -119,8 +119,12 @@ pub(super) fn load(path: &Path, mut visit: impl FnMut(bool, Payload)) -> Storage
     // Sort only the light history rows. Sorting joined image blobs would make
     // SQLite buffer the entire clipboard before we can process the first item.
     let mut order = database.prepare("SELECT id, pinned FROM history ORDER BY position DESC")?;
-    let mut query = database
-        .prepare("SELECT id, text_value, paths, png, dib_v5, dib FROM items WHERE id = ?")?;
+    // Keep the items layout compatible with older builds that insert six values.
+    let mut query = database.prepare(if database.table_exists(None, "gif_data")? {
+        "SELECT items.*, gif_data.bytes FROM items LEFT JOIN gif_data USING(id) WHERE items.id = ?"
+    } else {
+        "SELECT items.*, NULL FROM items WHERE id = ?"
+    })?;
     let mut entries = order.query([])?;
     while let Some(entry) = entries.next()? {
         let mut item = query.query([entry.get::<_, i64>(0)?])?;
@@ -137,6 +141,8 @@ pub(super) fn load(path: &Path, mut visit: impl FnMut(bool, Payload)) -> Storage
                     .map(|wide| OsString::from_wide(&wide).into())
                     .collect(),
             )
+        } else if let Some(bytes) = row.get(6)? {
+            Payload::Gif(bytes)
         } else {
             let mut formats = Vec::new();
             for (column, kind) in [
@@ -166,7 +172,10 @@ fn save(path: &Path, history: &Snapshot, replace: bool) -> StorageResult<()> {
         ); CREATE TABLE IF NOT EXISTS items (
             id INTEGER PRIMARY KEY,
             text_value TEXT, paths TEXT, png BLOB, dib_v5 BLOB, dib BLOB
-        ); DELETE FROM history;",
+        ); CREATE TABLE IF NOT EXISTS gif_data (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS remove_gif AFTER DELETE ON items
+        BEGIN DELETE FROM gif_data WHERE id = OLD.id; END;
+        DELETE FROM history;",
     )?;
     if replace {
         transaction.execute("DELETE FROM items", [])?;
@@ -190,6 +199,9 @@ fn save(path: &Path, history: &Snapshot, replace: bool) -> StorageResult<()> {
             Payload::CachedPng(file) => {
                 cached = read_png(file)?;
                 png = Some(cached.as_slice());
+            }
+            Payload::Gif(bytes) => {
+                transaction.execute("INSERT INTO gif_data VALUES (?, ?)", params![id, bytes])?;
             }
             Payload::Text(value) => text = Some(value),
             Payload::Files(files) => {
