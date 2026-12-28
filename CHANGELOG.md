@@ -2,6 +2,26 @@
 
 User-visible changes to HexNotch and its earlier releases as WiNotch.
 
+## v1.9.0
+
+### Added
+
+- Added a GIF page with KLIPY search, Trending, Favorites, and Recent tabs. Configure a KLIPY API key in Settings → GIFs to get started.
+- Added GIF copying, pasting, and dragging to other apps. Pasted GIFs also appear in Clipboard history with thumbnails.
+- Added a shortcut to open GIFs while a chat input is focused.
+- Added the ability to close and reopen notes while keeping their drafts, plus a draggable scrollbar in note text fields.
+- Added horizontal notch positioning. Use Alt + left-drag to move the notch, press Esc to cancel, or choose Center in Appearance to reset its position.
+
+### Improved
+
+- GIFs pasted or dropped into WhatsApp Desktop are converted to silent H.264 video to preserve animation. Other apps continue to receive the original GIF.
+- Improved paste destination tracking and detection of elevated drop targets.
+- Improved changelog rendering for links and installation instructions in Settings.
+
+### Thanks to contributors
+
+- [@IstiauqAhmedSiam](https://github.com/IstiauqAhmedSiam) for draggable notch positioning, the Center control, and drag cancellation in [PR #14](https://github.com/HexCore99/hexnotch/pull/14).
+
 ## v1.8.2
 
 ### Added
