@@ -348,6 +348,24 @@ fn move_item(order: &mut [usize], item: usize, to: usize) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tracking {
+    Hidden,
+    Probe,
+    Visible,
+}
+
+fn tracking(games_only: bool, game: games::Match, fullscreen: bool) -> Tracking {
+    match game {
+        games::Match::Excluded => Tracking::Hidden,
+        _ if !games_only => Tracking::Visible,
+        games::Match::Game => Tracking::Visible,
+        games::Match::Candidate if fullscreen => Tracking::Visible,
+        games::Match::Candidate => Tracking::Probe,
+        games::Match::Unknown => Tracking::Hidden,
+    }
+}
+
 #[derive(Default)]
 pub struct Meter {
     detector: games::Detector,
@@ -355,6 +373,7 @@ pub struct Meter {
     sensors: Option<sensors::Worker>,
     trace: Option<frames::Trace>,
     tracing: bool,
+    confirmed_pid: Option<u32>,
     last_frame_target: Option<Instant>,
     values: [Option<f64>; 12],
 }
@@ -394,31 +413,33 @@ impl Meter {
         } else {
             games::Match::Unknown
         };
-        let probe = game == games::Match::NeedsFrames && games::fullscreen(hwnd);
-        let allowed =
-            game != games::Match::Excluded && (!options.games || game == games::Match::Game);
-        self.sync_readings(
-            options,
-            m,
-            if allowed || probe { pid } else { 0 },
-            allowed,
-            probe,
-        );
+        let fullscreen = game == games::Match::Candidate && games::fullscreen(hwnd);
+        self.sync_readings(options, m, pid, tracking(options.games, game, fullscreen));
+        if options.games
+            && let Some(view) = &self.overlay
+        {
+            view.keep_above_game(hwnd);
+        }
     }
 
     #[cfg(test)]
     fn sync_target(&mut self, options: Options, m: &Monitor, pid: u32) {
-        self.sync_readings(options, m, pid, !options.games || pid != 0, false);
+        let game = if pid == 0 {
+            games::Match::Unknown
+        } else {
+            games::Match::Game
+        };
+        self.sync_readings(options, m, pid, tracking(options.games, game, false));
     }
 
-    fn sync_readings(
-        &mut self,
-        options: Options,
-        m: &Monitor,
-        pid: u32,
-        allowed: bool,
-        probe: bool,
-    ) {
+    fn sync_readings(&mut self, options: Options, m: &Monitor, pid: u32, tracking: Tracking) {
+        let pid = if tracking == Tracking::Hidden { 0 } else { pid };
+        // A pause or a loading screen should not retract an already confirmed
+        // game. Never carry that confirmation across focus or mode changes.
+        if !options.games || pid == 0 || self.confirmed_pid != Some(pid) {
+            self.confirmed_pid = None;
+        }
+        let probe = tracking == Tracking::Probe && self.confirmed_pid.is_none();
         let show_fps = options.mask & 15 != 0 || options.mask & 0xfff == 0;
         if pid != 0 {
             self.last_frame_target = Some(Instant::now());
@@ -441,7 +462,10 @@ impl Meter {
             .map(|t| t.sample(pid))
             .unwrap_or_default();
         self.values[..4].copy_from_slice(if show_fps { &rates } else { &[None; 4] });
-        if !(allowed || probe && sustained) {
+        if probe && sustained {
+            self.confirmed_pid = Some(pid);
+        }
+        if tracking == Tracking::Hidden || (probe && !sustained) {
             self.overlay = None;
             self.sensors = None;
             self.values[4..].fill(None);
@@ -468,6 +492,20 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn games_mode_tracks_candidates_without_requiring_fullscreen_and_frames_together() {
+        use games::Match::*;
+        for fullscreen in [false, true] {
+            assert_eq!(tracking(true, Game, fullscreen), Tracking::Visible);
+            assert_eq!(tracking(true, Unknown, fullscreen), Tracking::Hidden);
+            assert_eq!(tracking(false, Unknown, fullscreen), Tracking::Visible);
+            assert_eq!(tracking(true, Excluded, fullscreen), Tracking::Hidden);
+            assert_eq!(tracking(false, Excluded, fullscreen), Tracking::Hidden);
+        }
+        assert_eq!(tracking(true, Candidate, true), Tracking::Visible);
+        assert_eq!(tracking(true, Candidate, false), Tracking::Probe);
+    }
 
     #[test]
     fn custom_metric_names_are_independent_and_never_change_units() {

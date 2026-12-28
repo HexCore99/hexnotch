@@ -97,6 +97,14 @@ impl Writer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotePanel {
+    Editor,
+    Actions,
+    SaveAs,
+    Delete,
+}
+
 pub(super) struct Notes {
     path: Option<PathBuf>,
     book: Book,
@@ -107,7 +115,8 @@ pub(super) struct Notes {
     titles: ScrollHandle,
     reader: ScrollHandle,
     reveal: super::filters::Reveal,
-    confirm: bool,
+    panel: NotePanel,
+    hide_toolbar: bool,
     load_failed: bool,
     save_failed: bool,
     revision: u64,
@@ -115,7 +124,6 @@ pub(super) struct Notes {
     writer: Arc<Writer>,
     save_task: Option<Task<()>>,
     detached: Option<WindowHandle<detached::EditorWindow>>,
-    choosing_format: bool,
     exporting: bool,
     export_status: Option<(bool, String)>,
     export_directory: Option<PathBuf>,
@@ -147,7 +155,7 @@ impl Notes {
                         note.styles = field.read(cx).styles().clone();
                         notes.export_status = None;
                     }
-                    notes.confirm = false;
+                    notes.panel = NotePanel::Editor;
                     notes.changed(cx);
                 }
             })
@@ -163,7 +171,8 @@ impl Notes {
             titles: ScrollHandle::new(),
             reader: ScrollHandle::new(),
             reveal: Default::default(),
-            confirm: false,
+            panel: NotePanel::Editor,
+            hide_toolbar: false,
             load_failed: false,
             save_failed: false,
             revision: 0,
@@ -171,7 +180,6 @@ impl Notes {
             writer: Default::default(),
             save_task: None,
             detached: None,
-            choosing_format: false,
             exporting: false,
             export_status: None,
             export_directory: None,
@@ -180,8 +188,7 @@ impl Notes {
 
     pub(super) fn set_open(&mut self, open: bool, cx: &mut Context<Notch>) {
         if self.detached.is_none() {
-            self.confirm = false;
-            self.choosing_format = false;
+            self.panel = NotePanel::Editor;
         }
         if !open || self.path.is_some() {
             return;
@@ -234,7 +241,7 @@ impl Notes {
                 *id -= 1;
             }
         }
-        self.confirm = false;
+        self.panel = NotePanel::Editor;
         if selected {
             self.preview = None;
             self.load_fields(cx);
@@ -258,7 +265,6 @@ impl Notes {
 
     fn load_fields(&mut self, cx: &mut Context<Notch>) {
         self.export_status = None;
-        self.choosing_format = false;
         let empty = Note::default();
         let note = self.book.items.get(self.book.selected).unwrap_or(&empty);
         self.title.update(cx, |t, cx| t.load_note(&note.title, cx));
@@ -275,7 +281,7 @@ impl Notes {
             self.title.update(cx, |t, _| t.swap_history(title));
             self.body.update(cx, |t, _| t.swap_history(body));
         }
-        self.confirm = false;
+        self.panel = NotePanel::Editor;
         self.reader.set_offset(point(px(0.), px(0.)));
         if note.styles.rich {
             self.preview = None;
@@ -327,7 +333,7 @@ impl Notes {
     }
 
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Notch>) {
-        self.confirm = false;
+        self.panel = NotePanel::Editor;
         if self.preview.take().is_some() {
             self.body
                 .update(cx, |field, cx| field.focus_field(window, cx));
@@ -359,7 +365,180 @@ fn action(theme: Palette, label: &'static str) -> Stateful<Div> {
         .child(label)
 }
 
+fn quiet_button(theme: Palette, id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(26.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_color(rgb(theme.ink()))
+        .hover(|d| d.bg(rgb(theme.hover)))
+}
+
+fn toolbar() -> Div {
+    div()
+        .flex()
+        .w_full()
+        .flex_none()
+        .items_center()
+        .px(px(7.))
+        .pb(px(5.))
+        .h(px(32.))
+}
+
+fn tool_separator(theme: Palette) -> Div {
+    div()
+        .flex_none()
+        .mx(px(5.))
+        .w(px(1.))
+        .h(px(14.))
+        .bg(rgba(theme.overlay(0x24)))
+}
+
 impl Notch {
+    fn note_actions(&self, theme: Palette, cx: &Context<Self>) -> Div {
+        let notes = &self.notes;
+        let file = notes
+            .book
+            .items
+            .get(notes.book.selected)
+            .is_some_and(|n| n.file.is_some());
+        let row = |label: &'static str, icon: &'static str| {
+            quiet_button(theme, label)
+                .w_full()
+                .justify_start()
+                .px(px(8.))
+                .gap(px(8.))
+                .child(theme.icon(icon, 14.))
+                .child(label)
+        };
+        // Include the trigger in the outside-click boundary so it can toggle the menu.
+        div()
+            .absolute()
+            .top_0()
+            .right(px(6.))
+            .pt(px(35.))
+            .w(px(154.))
+            .on_mouse_down_out(cx.listener(|n, _, _, cx| {
+                if n.notes.panel == NotePanel::Actions {
+                    n.notes.panel = NotePanel::Editor;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .occlude()
+                    .shadow_md()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.card))
+                    .flex()
+                    .flex_col()
+                    .p(px(4.))
+                    .when(file, |d| {
+                        d.child(
+                            row("Save", "search-document.svg")
+                                .tooltip(crate::ui::settings::tip(
+                                    "Save to the original file · Ctrl+S",
+                                ))
+                                .when(notes.exporting, |d| d.opacity(0.5))
+                                .on_press(cx.listener(|n, _, _, cx| n.save_original(cx))),
+                        )
+                    })
+                    .child(
+                        row(
+                            if notes.exporting {
+                                "Working…"
+                            } else {
+                                "Save as…"
+                            },
+                            "copy.svg",
+                        )
+                        .tooltip(crate::ui::settings::tip(
+                            "Save a Markdown or text copy · Ctrl+Shift+S",
+                        ))
+                        .when(notes.exporting, |d| d.opacity(0.5))
+                        .when(!notes.exporting, |d| {
+                            d.on_press(cx.listener(|n, _, _, cx| {
+                                n.notes.panel = NotePanel::SaveAs;
+                                n.notes.export_status = None;
+                                cx.notify();
+                            }))
+                        }),
+                    )
+                    .child(
+                        row("Close note", "x.svg")
+                            .tooltip(crate::ui::settings::tip("Keep this note in Reopen closed"))
+                            .on_press(cx.listener(|n, _, _, cx| {
+                                n.notes.close_note(n.notes.book.selected, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .mx(px(5.))
+                            .my(px(3.))
+                            .h(px(1.))
+                            .bg(rgba(theme.overlay(0x1b))),
+                    )
+                    .child(
+                        row("Delete note…", "trash.svg")
+                            .text_color(rgb(theme.warning()))
+                            .on_press(cx.listener(|n, _, _, cx| {
+                                n.notes.panel = NotePanel::Delete;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn delete_prompt(&self, theme: Palette, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .flex_none()
+            .px(px(11.))
+            .pb(px(9.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.warning()))
+                    .child("Permanently delete this note?"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.muted()))
+                    .child("This can’t be undone. The original file on disk won’t change."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(6.))
+                    .child(action(theme, "Cancel").on_press(cx.listener(|n, _, _, cx| {
+                        n.notes.panel = NotePanel::Editor;
+                        cx.notify();
+                    })))
+                    .child(
+                        action(theme, "Delete permanently")
+                            .text_color(rgb(theme.warning()))
+                            .on_press(cx.listener(|n, _, _, cx| {
+                                let notes = &mut n.notes;
+                                if notes.panel == NotePanel::Delete {
+                                    notes.remove_note(notes.book.selected, cx);
+                                    notes.changed(cx);
+                                }
+                            })),
+                    ),
+            )
+    }
+
     fn save_note_as(&mut self, format: export::Format, cx: &mut Context<Self>) {
         if self.notes.exporting {
             return;
@@ -367,7 +546,7 @@ impl Notch {
         let body = self.notes.body.read(cx);
         let source = body.value().to_owned();
         let styles = body.styles().clone();
-        self.notes.choosing_format = false;
+        self.notes.panel = NotePanel::Editor;
         let filename = export::filename(self.notes.title.read(cx).value(), format);
         let directory = self
             .notes
@@ -415,7 +594,7 @@ impl Notch {
         }).detach();
     }
 
-    fn rich_toolbar(&self, theme: Palette, cx: &Context<Self>) -> Div {
+    fn rich_toolbar(&self, theme: Palette, width: f32, cx: &Context<Self>) -> Div {
         use Tool::*;
         let input = self.notes.body.read(cx);
         let face = input.face();
@@ -437,69 +616,67 @@ impl Notch {
             (Larger, "+", "Increase paragraph size", false),
             (Weight, "", "Cycle font weight", false),
         ];
-        div()
-            .flex()
-            .w_full()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .px(px(4.))
-            .h(px(32.))
-            .bg(rgb(theme.card))
-            .rounded(px(10.))
-            .children(tools.into_iter().map(|(tool, label, tip, active)| {
-                let item = div()
-                    .id(tip)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(25.))
-                    .w(px(if tool == Weight { 34. } else { 23. }))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .tooltip(crate::ui::settings::tip(tip))
-                    .text_size(px(13.))
-                    .when(active, |d| d.bg(rgb(theme.selected)))
-                    .when(tool == Bold, |d| d.font_weight(FontWeight::EXTRA_BOLD))
-                    .when(tool == Italic, |d| d.italic())
-                    .when(tool == Strike, |d| d.line_through())
-                    .when(tool == Weight, |d| {
-                        d.bg(rgb(theme.control))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight(face.weight as f32))
-                    })
-                    .hover(|d| d.bg(rgb(theme.hover)))
-                    .child(if tool == Weight {
-                        face.weight.to_string().into_any_element()
-                    } else if label.ends_with(".svg") {
-                        theme.icon(label, 15.).into_any_element()
-                    } else {
-                        label.into_any_element()
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_press(cx.listener(move |n, _, window, cx| {
-                        n.notes.body.update(cx, |field, cx| {
-                            field.rich_tool(tool, cx);
-                            field.focus_field(window, cx);
-                        });
-                    }));
-                if tool == Smaller {
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(item)
-                        .child(div().text_size(px(11.)).child(size.to_string()))
-                        .into_any_element()
+        // Reserve space for two separators, the size readout and the weight control.
+        let cell = ((width - 84.) / 9.).clamp(22., 30.);
+        toolbar().children(tools.into_iter().map(|(tool, label, tip, active)| {
+            let item = div()
+                .id(tip)
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(25.))
+                .w(px(if tool == Weight { 32. } else { cell }))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .tooltip(crate::ui::settings::tip(tip))
+                .text_size(px(13.))
+                .when(active, |d| d.bg(rgb(theme.selected)))
+                .when(tool == Bold, |d| d.font_weight(FontWeight::EXTRA_BOLD))
+                .when(tool == Italic, |d| d.italic())
+                .when(tool == Strike, |d| d.line_through())
+                .when(tool == Weight, |d| {
+                    d.text_color(rgb(theme.muted()))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight(face.weight as f32))
+                })
+                .hover(|d| d.bg(rgb(theme.hover)))
+                .child(if tool == Weight {
+                    face.weight.to_string().into_any_element()
+                } else if label.ends_with(".svg") {
+                    theme.icon(label, 15.).into_any_element()
                 } else {
-                    item.into_any_element()
-                }
-            }))
+                    label.into_any_element()
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_press(cx.listener(move |n, _, window, cx| {
+                    n.notes.body.update(cx, |field, cx| {
+                        field.rich_tool(tool, cx);
+                        field.focus_field(window, cx);
+                    });
+                }));
+            div()
+                .flex()
+                .items_center()
+                .when(matches!(tool, Bullets | Smaller), |d| {
+                    d.child(tool_separator(theme))
+                })
+                .child(item)
+                .when(tool == Smaller, |d| {
+                    d.child(
+                        div()
+                            .w(px(16.))
+                            .text_center()
+                            .text_size(px(11.))
+                            .child(size.to_string()),
+                    )
+                })
+        }))
     }
 
-    fn note_toolbar(&self, theme: Palette, cx: &Context<Self>) -> Div {
+    fn note_toolbar(&self, theme: Palette, width: f32, cx: &Context<Self>) -> Div {
         use Format::*;
         let controls = [
             (Heading, "H", "Heading"),
@@ -513,48 +690,47 @@ impl Notch {
             (Code, "search-code.svg", "Code"),
             (Link, "link.svg", "Link · Ctrl+K"),
         ];
-        div()
-            .flex()
-            .w_full()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .px(px(4.))
-            .h(px(32.))
-            .bg(rgb(theme.card))
-            .rounded(px(10.))
-            .children(controls.into_iter().map(|(format, label, tip)| {
-                div()
-                    .id(tip)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(25.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .tooltip(crate::ui::settings::tip(tip))
-                    .text_size(px(13.))
-                    .text_color(rgb(theme.ink()))
-                    .when(format == Bold, |d| d.font_weight(FontWeight::EXTRA_BOLD))
-                    .when(format == Italic, |d| d.italic())
-                    .when(format == Strike, |d| d.line_through())
-                    .hover(|d| d.bg(rgb(theme.selected)))
-                    .child(if label.ends_with(".svg") {
-                        theme.icon(label, 16.).into_any_element()
-                    } else {
-                        label.into_any_element()
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_press(cx.listener(move |n, _, window, cx| {
-                        n.notes.body.update(cx, |field, cx| {
-                            field.format_note(format, cx);
-                            field.focus_field(window, cx);
-                        });
-                    }))
-            }))
+        let cell = ((width - 36.) / 10.).clamp(22., 30.);
+        toolbar().children(controls.into_iter().map(|(format, label, tip)| {
+            let item = div()
+                .id(tip)
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(25.))
+                .w(px(cell))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .tooltip(crate::ui::settings::tip(tip))
+                .text_size(px(13.))
+                .text_color(rgb(theme.ink()))
+                .when(format == Bold, |d| d.font_weight(FontWeight::EXTRA_BOLD))
+                .when(format == Italic, |d| d.italic())
+                .when(format == Strike, |d| d.line_through())
+                .hover(|d| d.bg(rgb(theme.selected)))
+                .child(if label.ends_with(".svg") {
+                    theme.icon(label, 16.).into_any_element()
+                } else {
+                    label.into_any_element()
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_press(cx.listener(move |n, _, window, cx| {
+                    n.notes.body.update(cx, |field, cx| {
+                        field.format_note(format, cx);
+                        field.focus_field(window, cx);
+                    });
+                }));
+            div()
+                .flex()
+                .items_center()
+                .when(matches!(format, Bullets | Quote), |d| {
+                    d.child(tool_separator(theme))
+                })
+                .child(item)
+        }))
     }
 
     pub(super) fn notes_panel(
@@ -581,14 +757,15 @@ impl Notch {
     ) -> Div {
         let theme = self.palette;
         let notes = &self.notes;
-        let rail = (body_width * 0.30).clamp(128., 205.);
+        let rail = (body_width * 0.29).clamp(142., 202.);
+        let editor_width = body_width - rail - 4.;
         let root = div()
             .w(px(body_width))
             .h(px(height))
             .py(px(6.))
             .flex_none()
             .flex()
-            .gap(px(9.))
+            .gap(px(4.))
             .text_color(rgb(theme.ink()))
             .text_size(px(12.))
             .overflow_hidden();
@@ -611,8 +788,9 @@ impl Notch {
                 let title = note.title.trim();
                 div()
                     .id(("note", i))
+                    .group("note-row")
                     .w_full()
-                    .h(px(34.))
+                    .h(px(31.))
                     .flex_none()
                     .flex()
                     .gap(px(6.))
@@ -625,7 +803,19 @@ impl Notch {
                             .hover(|d| d.bg(rgb(theme.hover)))
                     })
                     .cursor_pointer()
-                    .child(theme.icon("notes.svg", 14.).flex_none())
+                    .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        theme
+                            .icon(
+                                if note.file.is_some() {
+                                    "search-document.svg"
+                                } else {
+                                    "notes.svg"
+                                },
+                                13.,
+                            )
+                            .flex_none(),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -640,15 +830,19 @@ impl Notch {
                     .child(
                         div()
                             .id(("close-note", i))
-                            .size(px(20.))
+                            .w_0()
+                            .h(px(20.))
+                            .overflow_hidden()
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded(px(5.))
                             .text_size(px(16.))
-                            .text_color(rgb(crate::icons::red(theme.light())))
-                            .hover(|d| d.bg(rgb(theme.hover)).text_color(rgb(theme.ink())))
+                            .opacity(0.)
+                            .group_hover("note-row", |d| d.w(px(20.)).opacity(1.))
+                            .text_color(rgb(theme.muted()))
+                            .hover(|d| d.bg(rgb(theme.control)).text_color(rgb(theme.ink())))
                             .tooltip(crate::ui::settings::tip(
                                 "Close note · keep its contents and original file",
                             ))
@@ -686,16 +880,27 @@ impl Notch {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(7.))
+            .gap(px(6.))
             .child(
                 div()
                     .flex()
-                    .gap(px(5.))
+                    .flex_none()
+                    .items_center()
+                    .h(px(36.))
+                    .pr(px(5.))
+                    .gap(px(2.))
                     .child(
-                        action(theme, "+  New note")
+                        quiet_button(theme, "new-note")
                             .flex_1()
-                            .px(px(4.))
-                            .bg(rgb(theme.selected))
+                            .gap(px(5.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(
+                                div()
+                                    .text_size(px(17.))
+                                    .text_color(rgb(theme.accent()))
+                                    .child("+"),
+                            )
+                            .child("New note")
                             .on_press(cx.listener(|n, _, window, cx| {
                                 let notes = &mut n.notes;
                                 let rich = notes.body.read(cx).rich();
@@ -709,19 +914,17 @@ impl Notch {
                                 notes.changed(cx);
                             })),
                     )
+                    .child(
+                        quiet_button(theme, "open-note")
+                            .w(px(26.))
+                            .tooltip(crate::ui::settings::tip("Open a text file · Ctrl+O"))
+                            .child(theme.icon("search-folder.svg", 16.))
+                            .on_press(cx.listener(|n, _, w, cx| n.open_note_file(w, cx))),
+                    )
                     .when(!detached, |d| {
                         d.child(
-                            div()
-                                .id("detach-notes")
-                                .size(px(30.))
-                                .flex_none()
-                                .rounded(px(9.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(rgb(theme.control))
-                                .hover(|d| d.bg(rgb(theme.hover)))
-                                .cursor_pointer()
+                            quiet_button(theme, "detach-notes")
+                                .w(px(26.))
                                 .tooltip(crate::ui::settings::tip(
                                     "Detach notes into a resizable window",
                                 ))
@@ -732,38 +935,6 @@ impl Notch {
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(5.))
-                    .child(
-                        action(theme, "Open")
-                            .px(px(3.))
-                            .flex_1()
-                            .gap(px(5.))
-                            .tooltip(crate::ui::settings::tip("Open a text file · Ctrl+O"))
-                            .child(theme.icon("search-folder.svg", 14.))
-                            .on_press(cx.listener(|n, _, w, cx| n.open_note_file(w, cx))),
-                    )
-                    .when(
-                        notes
-                            .book
-                            .items
-                            .get(notes.book.selected)
-                            .is_some_and(|note| note.file.is_some()),
-                        |d| {
-                            d.child(
-                                action(theme, "Save")
-                                    .px(px(8.))
-                                    .tooltip(crate::ui::settings::tip(
-                                        "Save to the original file · Ctrl+S",
-                                    ))
-                                    .on_press(cx.listener(|n, _, _, cx| n.save_original(cx))),
-                            )
-                        },
-                    ),
-            )
             .child(with_scroll_handle(
                 theme,
                 "notes-list-bar",
@@ -772,7 +943,9 @@ impl Notch {
             ))
             .when(!notes.book.closed.is_empty(), |d| {
                 d.child(
-                    action(theme, "Reopen closed")
+                    quiet_button(theme, "reopen-note")
+                        .mr(px(9.))
+                        .child("Reopen closed")
                         .tooltip(crate::ui::settings::tip(
                             "Reopen the most recently closed note, including unsaved content",
                         ))
@@ -783,31 +956,28 @@ impl Notch {
                 div()
                     .flex_none()
                     .flex()
-                    .flex_col()
-                    .rounded(px(10.))
-                    .bg(rgb(theme.card))
-                    .p(px(3.))
+                    .mr(px(9.))
+                    .rounded(px(9.))
+                    .bg(rgb(theme.control))
+                    .p(px(2.))
                     .children(
-                        [
-                            (false, "Markdown", "search-code.svg"),
-                            (true, "Rich text", "notes.svg"),
-                        ]
-                        .map(|(target, label, icon)| {
+                        [(false, "Markdown"), (true, "Rich text")].map(|(target, label)| {
                             let active = target == rich;
                             div()
                                 .id(label)
-                                .h(px(27.))
+                                .h(px(26.))
                                 .flex()
+                                .flex_grow(1.)
                                 .items_center()
-                                .gap(px(7.))
-                                .px(px(8.))
-                                .rounded(px(8.))
+                                .justify_center()
+                                .rounded(px(7.))
                                 .text_size(px(11.))
                                 .cursor_pointer()
                                 .text_color(rgb(if active { theme.ink() } else { theme.muted() }))
-                                .when(active, |d| d.bg(rgb(theme.selected)))
+                                .when(active, |d| {
+                                    d.bg(rgb(theme.card)).font_weight(FontWeight::SEMIBOLD)
+                                })
                                 .when(!active, |d| d.hover(|d| d.bg(rgb(theme.hover))))
-                                .child(theme.icon(icon, 14.))
                                 .child(label)
                                 .on_press(cx.listener(move |n, _, window, cx| {
                                     let notes = &mut n.notes;
@@ -815,7 +985,7 @@ impl Notch {
                                         return;
                                     }
                                     notes.preview = None;
-                                    notes.confirm = false;
+                                    notes.panel = NotePanel::Editor;
                                     notes.reveal.start();
                                     notes.body.update(cx, |field, cx| {
                                         field.switch_mode(cx);
@@ -846,60 +1016,63 @@ impl Notch {
             );
         }
         let preview = notes.preview.is_some();
+        let show_tools = !preview
+            && !notes.hide_toolbar
+            && matches!(notes.panel, NotePanel::Editor | NotePanel::Actions);
         let head = div()
             .flex()
+            .h(px(38.))
+            .pr(px(6.))
+            .pl(px(2.))
             .items_center()
-            .gap(px(6.))
+            .gap(px(3.))
             .flex_none()
             .child(div().min_w_0().flex_1().child(notes.title.clone()))
-            .child(
-                action(
-                    theme,
-                    if notes.exporting {
-                        "Working…"
-                    } else {
-                        "Save as…"
-                    },
+            .when(!preview, |d| {
+                d.child(
+                    quiet_button(theme, "note-formatting")
+                        .w(px(30.))
+                        .tooltip(crate::ui::settings::tip(if show_tools {
+                            "Hide formatting tools"
+                        } else {
+                            "Show formatting tools"
+                        }))
+                        .when(show_tools, |d| d.bg(rgb(theme.selected)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Aa")
+                        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_press(cx.listener(move |n, _, _, cx| {
+                            n.notes.hide_toolbar = show_tools;
+                            n.notes.panel = NotePanel::Editor;
+                            cx.notify();
+                        })),
                 )
-                .tooltip(crate::ui::settings::tip(
-                    "Save a Markdown (.md) or plain text (.txt) copy.",
-                ))
-                .when(notes.exporting, |d| d.opacity(0.5))
-                .when(!notes.exporting, |d| {
-                    d.on_press(cx.listener(|n, _, _, cx| {
-                        n.notes.choosing_format = !n.notes.choosing_format;
-                        n.notes.confirm = false;
-                        n.notes.export_status = None;
-                        cx.notify();
-                    }))
-                }),
-            )
+            })
             .when(!rich, |d| {
                 d.child(
-                    action(theme, if preview { "Edit" } else { "Preview" })
-                        .w(px(68.))
+                    quiet_button(theme, "preview-note")
+                        .px(px(6.))
+                        .child(if preview { "Edit" } else { "Preview" })
                         .on_press(cx.listener(|n, _, window, cx| n.notes.toggle(window, cx))),
                 )
             })
             .child(
-                div()
-                    .id("remove-note")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .tooltip(crate::ui::settings::tip(
-                        "Permanently delete this note from HexNotch",
-                    ))
-                    .bg(rgb(theme.card))
-                    .hover(|d| d.bg(rgb(theme.hover)))
-                    .child(theme.icon("trash.svg", 15.))
+                quiet_button(theme, "note-actions")
+                    .w(px(28.))
+                    .tooltip(crate::ui::settings::tip("More note actions"))
+                    .when(notes.panel == NotePanel::Actions, |d| {
+                        d.bg(rgb(theme.control))
+                    })
+                    .child("•••")
                     .on_press(cx.listener(|n, _, _, cx| {
-                        n.notes.choosing_format = false;
-                        n.notes.confirm = !n.notes.confirm;
+                        n.notes.panel = if n.notes.panel == NotePanel::Actions {
+                            NotePanel::Editor
+                        } else {
+                            NotePanel::Actions
+                        };
                         cx.notify();
                     })),
             );
@@ -928,18 +1101,22 @@ impl Notch {
             div().flex_1().min_h_0().child(notes.body.clone())
         };
         let main = div()
+            .relative()
+            .rounded(px(12.))
+            .bg(rgb(theme.card))
+            .overflow_hidden()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .gap(px(7.))
             .child(head)
             .when_some(notes.export_status.as_ref(), |d, (saved, message)| {
                 d.child(
                     div()
                         .flex_none()
                         .text_size(px(11.))
+                        .px(px(11.))
                         .truncate()
                         .text_color(rgb(if *saved {
                             theme.muted()
@@ -949,13 +1126,15 @@ impl Notch {
                         .child(message.clone()),
                 )
             })
-            .when(notes.choosing_format, |d| {
+            .when(notes.panel == NotePanel::SaveAs, |d| {
                 d.child(
                     div()
                         .flex()
                         .flex_none()
                         .items_center()
                         .gap(px(5.))
+                        .px(px(7.))
+                        .pb(px(6.))
                         .children(
                             [
                                 ("Markdown .md", export::Format::Markdown),
@@ -968,47 +1147,28 @@ impl Notch {
                             }),
                         )
                         .child(action(theme, "Cancel").on_press(cx.listener(|n, _, _, cx| {
-                            n.notes.choosing_format = false;
+                            n.notes.panel = NotePanel::Editor;
                             cx.notify();
                         }))),
                 )
             })
-            .when(!preview && !notes.choosing_format, |d| {
+            .when(show_tools, |d| {
                 d.child(if rich {
-                    self.rich_toolbar(theme, cx)
+                    self.rich_toolbar(theme, editor_width, cx)
                 } else {
-                    self.note_toolbar(theme, cx)
+                    self.note_toolbar(theme, editor_width, cx)
                 })
             })
-            .when(notes.confirm, |d| {
-                d.child(
-                    div()
-                        .flex().flex_col()
-                        .gap(px(6.))
-                        .flex_none()
-                        .p(px(10.)).rounded(px(9.)).bg(rgb(theme.card))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme.warning())).child("Permanently delete this note?"))
-                        .child(div().text_size(px(11.)).text_color(rgb(theme.muted()))
-                            .child("This removes the stored note from HexNotch and cannot be undone. Original files on disk are kept."))
-                        .child(div().flex().justify_end().gap(px(6.))
-                        .child(action(theme, "Cancel").on_press(cx.listener(|n, _, _, cx| {
-                            n.notes.confirm = false;
-                            cx.notify();
-                        })))
-                        .child(
-                            action(theme, "Delete permanently")
-                                .text_color(rgb(theme.warning()))
-                                .on_press(cx.listener(|n, _, _, cx| {
-                                    let notes = &mut n.notes;
-                                    if !notes.confirm {
-                                        return;
-                                    }
-                                    notes.remove_note(notes.book.selected, cx);
-                                    notes.changed(cx);
-                                })),
-                        )),
-                )
+            .when(notes.panel == NotePanel::Delete, |d| {
+                d.child(self.delete_prompt(theme, cx))
             })
+            .child(
+                div()
+                    .mx(px(11.))
+                    .h(px(1.))
+                    .flex_none()
+                    .bg(rgba(theme.overlay(0x1b))),
+            )
             .child(notes.reveal.apply(content, window, cx))
             .when(notes.save_failed, |d| {
                 d.child(
@@ -1016,11 +1176,21 @@ impl Notch {
                         .text_color(rgb(theme.warning()))
                         .on_press(cx.listener(|n, _, _, cx| n.notes.changed(cx))),
                 )
+            })
+            .when(notes.panel == NotePanel::Actions, |d| {
+                d.child(self.note_actions(theme, cx))
             });
         root.child(side)
             .child(main)
             .on_key_down(cx.listener(|n, e: &KeyDownEvent, window, cx| {
                 let key = &e.keystroke;
+                if key.key == "escape" && n.notes.panel != NotePanel::Editor {
+                    n.notes.panel = NotePanel::Editor;
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if key.modifiers.control
                     && !key.modifiers.alt
                     && matches!(key.key.as_str(), "o" | "s")
@@ -1030,7 +1200,7 @@ impl Notch {
                     if key.key == "o" {
                         n.open_note_file(window, cx);
                     } else if key.modifiers.shift {
-                        n.notes.choosing_format = true;
+                        n.notes.panel = NotePanel::SaveAs;
                         cx.notify();
                     } else {
                         n.save_original(cx);

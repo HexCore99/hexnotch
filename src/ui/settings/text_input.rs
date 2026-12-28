@@ -750,9 +750,12 @@ impl Render for TextInput {
             .px(px(8.))
             .py(px(self.vertical_padding))
             .when(self.editor.is_some(), |d| {
-                d.rounded(px(10.))
+                // Notes shares one sheet between the title, toolbar and writing area.
+                d.rounded(px(8.))
+                    .px(px(if self.wrap { 10. } else { 8. }))
                     .when(self.wrap, |d| d.h_full())
-                    .when(!focused, |d| d.border_color(rgba(ink << 8 | 0x14)))
+                    .when(!self.wrap, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .border_color(rgba(if focused { accent << 8 | 0x90 } else { 0 }))
             })
             .when(self.search_field, |d| {
                 d.relative()
@@ -1084,6 +1087,7 @@ impl Render for TextInput {
                     }),
                 );
         }
+        let font_size = if self.editor.is_some() { 15. } else { 13. };
         field.child(
             canvas(
                 move |bounds, window, _| {
@@ -1095,9 +1099,10 @@ impl Render for TextInput {
                         underline: None,
                         strikethrough: None,
                     };
-                    let line = window
-                        .text_system()
-                        .shape_line(display, px(13.0), &[run], None);
+                    let line =
+                        window
+                            .text_system()
+                            .shape_line(display, px(font_size), &[run], None);
                     let offset =
                         (line.x_for_index(cursor) - bounds.size.width + px(2.0)).max(px(0.0));
                     let origin = point(bounds.left() - offset, bounds.top());

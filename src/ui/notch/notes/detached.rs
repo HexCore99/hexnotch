@@ -1,7 +1,10 @@
 use super::super::Page;
-use super::{Notch, action};
-use crate::ui::button::PressFeedback;
+use super::{Notch, NotePanel, action, quiet_button};
+use crate::ui::{button::PressFeedback, palette::Palette, settings::tip};
 use gpui::{prelude::*, *};
+
+const HEADER_HEIGHT: f32 = 46.;
+const INSET: f32 = 12.;
 
 // A second host for the same editor entities, not a copy of the note book.
 pub(super) struct EditorWindow {
@@ -17,8 +20,7 @@ impl Notch {
         }
         let owner = cx.weak_entity();
         window.blur(cx);
-        self.notes.confirm = false;
-        self.notes.choosing_format = false;
+        self.notes.panel = NotePanel::Editor;
         // Native creation may render immediately, so release the notch borrow first.
         App::defer(cx, move |cx| {
             let Some(notch) = owner.upgrade() else {
@@ -45,6 +47,7 @@ impl Notch {
                     window_bounds: Some(WindowBounds::centered(None, dimensions, cx)),
                     titlebar: Some(TitlebarOptions {
                         title: Some("HexNotch Notes".into()),
+                        appears_transparent: true,
                         ..Default::default()
                     }),
                     is_resizable: true,
@@ -70,8 +73,7 @@ impl Notch {
                                 let _ = owner.update(cx, |n, cx| {
                                     if n.notes.detached.is_some_and(|w| w.window_id() == id) {
                                         n.notes.detached = None;
-                                        n.notes.confirm = false;
-                                        n.notes.choosing_format = false;
+                                        n.notes.panel = NotePanel::Editor;
                                         cx.notify();
                                     }
                                 });
@@ -143,50 +145,92 @@ impl Notch {
     }
 }
 
-impl Render for EditorWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(owner) = self.owner.upgrade() else {
-            window.remove_window();
-            return div();
-        };
-        let theme = owner.read(cx).palette;
-        let size = window.viewport_size();
-        let editor = owner.update(cx, |n, cx| {
-            n.editor_panel(
-                f32::from(size.width) - 24.,
-                f32::from(size.height) - 58.,
-                true,
-                window,
-                cx,
-            )
-        });
+// GPUI maps these hitboxes to native Windows caption commands, including
+// maximize/restore. An additional click handler would run the command twice.
+fn caption_button(
+    theme: Palette,
+    area: WindowControlArea,
+    label: &'static str,
+    glyph: &'static str,
+) -> Stateful<Div> {
+    let close = area == WindowControlArea::Close;
+    div()
+        .id(label)
+        .window_control_area(area)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(38.))
+        .h(px(28.))
+        .rounded(px(7.))
+        .font_family("Segoe MDL2 Assets")
+        .text_size(px(11.))
+        .text_color(rgb(if close {
+            crate::icons::red(theme.light())
+        } else {
+            theme.ink()
+        }))
+        .hover(move |d| {
+            if close {
+                d.bg(rgb(0xc42b34)).text_color(rgb(0xffffff))
+            } else {
+                d.bg(rgb(theme.hover))
+            }
+        })
+        .active(|d| d.opacity(0.65))
+        .tooltip(tip(label))
+        .child(glyph)
+}
+
+impl EditorWindow {
+    fn header(&self, theme: Palette, maximized: bool, cx: &Context<Self>) -> Div {
         let pinned = self.pinned;
-        let header = div()
+        let (zoom_label, zoom_glyph) = if maximized {
+            ("Restore", "\u{e923}")
+        } else {
+            ("Maximize", "\u{e922}")
+        };
+        div()
             .flex()
             .flex_none()
-            .h(px(34.))
+            .h(px(HEADER_HEIGHT))
+            .pr(px(6.))
             .items_center()
-            .gap(px(8.))
-            .child(theme.icon("notes.svg", 18.))
             .child(
                 div()
+                    .window_control_area(WindowControlArea::Drag)
+                    .h_full()
                     .flex_1()
+                    .flex()
+                    .items_center()
+                    .pl(px(INSET))
+                    .gap(px(8.))
+                    .child(theme.icon("notes.svg", 18.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Notes"),
             )
             .when(self.pin_failed, |d| {
-                d.child(div().text_color(rgb(theme.warning())).child("Pin failed"))
+                d.child(
+                    div()
+                        .mr(px(4.))
+                        .text_color(rgb(theme.warning()))
+                        .child("Pin failed"),
+                )
             })
             .child(
-                action(theme, if pinned { "Unpin" } else { "Pin" })
-                    .gap(px(6.))
+                quiet_button(theme, "pin-notes")
+                    .px(px(8.))
+                    .gap(px(5.))
+                    .text_size(px(12.))
                     .when(pinned, |d| d.bg(rgb(theme.selected)))
-                    .tooltip(crate::ui::settings::tip(if pinned {
+                    .tooltip(tip(if pinned {
                         "Stop keeping Notes on top"
                     } else {
                         "Keep Notes above other apps"
                     }))
                     .child(theme.icon("menu-pin.svg", 15.))
+                    .child(if pinned { "Unpin" } else { "Pin" })
                     .on_press(cx.listener(|view, _, window, cx| {
                         match crate::windows::window::pin_notes_window(window, !view.pinned) {
                             Ok(()) => {
@@ -202,25 +246,69 @@ impl Render for EditorWindow {
                     })),
             )
             .child(
-                action(theme, "Dock in notch").on_press(cx.listener(|view, _, window, cx| {
-                    let _ = view.owner.update(cx, |n, cx| {
-                        if n.appearance.read(cx).page_visible(Page::Notes) {
-                            n.select_notch_page(Page::Notes, cx);
-                        }
-                    });
-                    window.remove_window();
-                })),
-            );
+                quiet_button(theme, "dock-notes")
+                    .px(px(8.))
+                    .gap(px(5.))
+                    .text_size(px(12.))
+                    .child(theme.icon("chevrons-up.svg", 15.))
+                    .child("Dock in notch")
+                    .on_press(cx.listener(|view, _, window, cx| {
+                        let _ = view.owner.update(cx, |n, cx| {
+                            if n.appearance.read(cx).page_visible(Page::Notes) {
+                                n.select_notch_page(Page::Notes, cx);
+                            }
+                        });
+                        window.remove_window();
+                    })),
+            )
+            .child(div().mx(px(6.)).w(px(1.)).h(px(16.)).bg(rgb(theme.border)))
+            .child(caption_button(
+                theme,
+                WindowControlArea::Min,
+                "Minimize",
+                "\u{e921}",
+            ))
+            .child(caption_button(
+                theme,
+                WindowControlArea::Max,
+                zoom_label,
+                zoom_glyph,
+            ))
+            .child(caption_button(
+                theme,
+                WindowControlArea::Close,
+                "Close",
+                "\u{e8bb}",
+            ))
+    }
+}
+
+impl Render for EditorWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.owner.upgrade() else {
+            window.remove_window();
+            return div();
+        };
+        let theme = owner.read(cx).palette;
+        let size = window.viewport_size();
+        let editor = owner.update(cx, |n, cx| {
+            n.editor_panel(
+                f32::from(size.width) - 2. * INSET,
+                f32::from(size.height) - HEADER_HEIGHT - INSET,
+                true,
+                window,
+                cx,
+            )
+        });
         div()
             .size_full()
             .overflow_hidden()
             .bg(rgb(theme.color()))
             .text_color(rgb(theme.ink()))
             .text_size(px(13.))
-            .p(px(12.))
             .flex()
             .flex_col()
-            .child(header)
-            .child(editor)
+            .child(self.header(theme, window.is_maximized(), cx))
+            .child(div().px(px(INSET)).child(editor))
     }
 }
