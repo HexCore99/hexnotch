@@ -471,21 +471,29 @@ impl ClipboardOffer {
     }
 
     pub async fn drag(
-        self,
+        mut self,
         label: &str,
         state: &DropState,
         executor: &gpui::BackgroundExecutor,
     ) -> Result<Option<TempPath>> {
-        if let Some(paths) = &self.files
-            && super::startup::is_administrator()
-        {
-            if self.attachment_is("gif") {
-                match desktop::elevated_destination(executor).await {
-                    None => return Ok(None),
-                    Some(true) => return self.drag_here(label, state),
-                    Some(false) => {}
+        let elevated = self.files.is_some() && super::startup::is_administrator();
+        if self.attachment_is("gif") {
+            // The app under the pointer may differ from the last focused
+            // editor. Choose the file before entering the OLE drag loop.
+            let Some(pid) = desktop::destination_pid(executor).await else {
+                return Ok(None);
+            };
+            if super::whatsapp::is_whatsapp(pid) {
+                self = executor.spawn(async move { self.whatsapp_video() }).await?;
+                if !left_button_pressed() || escape_pressed() {
+                    return Ok(None);
                 }
             }
+            if elevated && desktop::elevated_process(pid).unwrap_or(false) {
+                return self.drag_here(label, state);
+            }
+        }
+        if let Some(paths) = &self.files && elevated {
             let copied = desktop::drag(
                 paths,
                 label,
@@ -498,6 +506,14 @@ impl ClipboardOffer {
             return Ok(self.attachment.filter(|_| copied));
         }
         self.drag_here(label, state)
+    }
+
+    fn whatsapp_video(self) -> Result<Self> {
+        let original = self.attachment.ok_or(::windows::Win32::Foundation::E_INVALIDARG)?;
+        let video = super::whatsapp::video(&std::fs::read(original)?)?;
+        let mut offer = Self::files(&[video.to_path_buf()])?;
+        offer.attachment = Some(video);
+        Ok(offer)
     }
 
     fn drag_here(self, label: &str, state: &DropState) -> Result<Option<TempPath>> {

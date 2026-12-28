@@ -416,6 +416,7 @@ impl Notch {
         let session = self.gifs.session;
         let epoch = self.clipboard.gif_capture_epoch();
         let target = watch.paste_destination();
+        let whatsapp = target.is_some_and(clipboard::PasteDestination::is_whatsapp);
         self.keyboard_activation = None;
         window.blur(cx);
         let sequence = clipboard::sequence();
@@ -423,8 +424,12 @@ impl Notch {
             let slug = item.slug.clone();
             let download = cx.background_executor().spawn(async move {
                 let bytes = item.download()?;
-                let transfer = clipboard::GifTransfer::prepare(&bytes)
-                    .map_err(|_| "Couldn’t prepare GIF attachment")?;
+                let transfer = clipboard::GifTransfer::for_destination(&bytes, whatsapp)
+                    .map_err(|_| if whatsapp {
+                        "Couldn’t encode video for WhatsApp"
+                    } else {
+                        "Couldn’t prepare GIF attachment"
+                    })?;
                 let entry =
                     epoch.and_then(|epoch| Some((epoch, super::clipboard::Prepared::gif(bytes)?)));
                 Ok((transfer, entry))

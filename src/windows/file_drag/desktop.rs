@@ -22,7 +22,7 @@ use std::{
 const ARG: &str = "--clipboard-file-drag";
 const PREFIX: &str = "wi-notch-drop-";
 
-fn elevated_process(pid: u32) -> Result<bool> {
+pub(super) fn elevated_process(pid: u32) -> Result<bool> {
     use ::windows::{
         Win32::{
             Foundation::HANDLE,
@@ -51,7 +51,7 @@ fn elevated_process(pid: u32) -> Result<bool> {
 
 // The desktop helper cannot drag into an elevated window. Check the top-level
 // owner, since a browser's renderer can run at a lower integrity level.
-pub(super) async fn elevated_destination(executor: &gpui::BackgroundExecutor) -> Option<bool> {
+pub(super) async fn destination_pid(executor: &gpui::BackgroundExecutor) -> Option<u32> {
     use ::windows::Win32::UI::WindowsAndMessaging::{
         GA_ROOT, GetAncestor, GetWindowThreadProcessId, WindowFromPoint,
     };
@@ -67,7 +67,7 @@ pub(super) async fn elevated_destination(executor: &gpui::BackgroundExecutor) ->
             GetWindowThreadProcessId(root, Some(&mut pid));
         }
         if pid != std::process::id() {
-            return Some(pid != 0 && elevated_process(pid).unwrap_or(false));
+            return Some(pid);
         }
         executor.timer(Duration::from_millis(12)).await;
     }

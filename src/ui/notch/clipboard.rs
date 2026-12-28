@@ -1045,6 +1045,8 @@ impl Notch {
         let payload = entry.data.payload.clone();
         let image = entry.data.category == Category::Images;
         let target = watch.paste_destination();
+        let whatsapp = matches!(payload.as_ref(), Payload::Gif(_))
+            && target.is_some_and(native::PasteDestination::is_whatsapp);
         let sequence = native::sequence();
         self.keyboard_activation = None;
         window.blur(cx);
@@ -1059,7 +1061,7 @@ impl Notch {
                 Some(cx.background_executor().spawn(async move {
                     match payload.as_ref() {
                         Payload::Gif(bytes) => {
-                            native::GifTransfer::prepare(bytes).ok().map(Restored::Gif)
+                            native::GifTransfer::for_destination(bytes, whatsapp).ok().map(Restored::Gif)
                         }
                         _ => paste_image(&payload).map(|p| Restored::Payload(Arc::new(p))),
                     }
@@ -1086,6 +1088,7 @@ impl Notch {
                 let restored = match item {
                     Some(Restored::Payload(data)) => watch.restore(&data, sequence),
                     Some(Restored::Gif(transfer)) => watch.copy_gif(transfer, sequence),
+                    None if whatsapp => return n.clipboard_message("Couldn’t encode video for WhatsApp", cx),
                     None => return n.clipboard_message("Couldn’t load image", cx),
                 };
                 let Ok(restored) = restored else {
