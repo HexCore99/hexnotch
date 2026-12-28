@@ -1,5 +1,6 @@
 mod animation;
 mod appearance;
+mod arrange;
 mod changelog;
 mod clipboard;
 mod color;
@@ -45,6 +46,10 @@ const CONTROL_BACKGROUND: u32 = 0x363b48;
 const CONTROL_HOVER: u32 = 0x454c5d;
 const MUTED_TEXT: u32 = 0xaab2c3;
 
+fn settings_icon(path: &'static str, size: f32) -> Svg {
+    crate::icons::colored(path, size, false)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Page {
     General,
@@ -60,6 +65,7 @@ pub(super) enum Page {
     Gifs,
     Search,
     Meter,
+    Windows,
     Pomodoro,
     PrayerTimes,
     Notifications,
@@ -83,6 +89,7 @@ impl Page {
             Self::Pomodoro => "Pomodoro",
             Self::Shortcuts => "Shortcuts",
             Self::Search => "Search",
+            Self::Windows => "Window Manager",
             Self::Meter => "FPS meter",
             Self::Update => "Updates",
             Self::Feedback => "Feedback",
@@ -101,6 +108,9 @@ impl Page {
             Self::Music => "Choose how album art and playback controls appear in the notch.",
             Self::Gifs => "Connect KLIPY to search for GIFs and browse trending reactions.",
             Self::Clipboard => "Choose how many items to keep and whether to save them on this PC.",
+            Self::Windows => {
+                "Drag a window toward the notch to preview a layout. Release to place it."
+            }
             Self::Meter => "Missing FPS or GPU readings? Try running HexNotch as administrator.",
             Self::Search => "Search includes subfolders. Installed apps are always searchable.",
             Self::PrayerTimes => "Choose your city and when to receive prayer reminders.",
@@ -135,6 +145,7 @@ pub struct SettingsView {
     pomodoro_page: Entity<PomodoroPage>,
     shortcuts: shortcuts::Shortcuts,
     meter_page: Entity<meter::MeterPage>,
+    windows_page: Entity<arrange::WindowPage>,
     administrator: Entity<permissions::Administrator>,
     search_page: Entity<search::SearchPage>,
     update_page: Entity<UpdatePage>,
@@ -216,6 +227,9 @@ impl SettingsView {
                         clipboard_page: cx
                             .new(|_| clipboard::ClipboardPage::new(appearance.clone())),
                         prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
+                        windows_page: cx.new(|cx| {
+                            arrange::WindowPage::new(appearance.clone(), notch.clone(), cx)
+                        }),
                         meter_page: cx.new(|cx| {
                             meter::MeterPage::new(
                                 appearance.clone(),
@@ -298,6 +312,7 @@ impl Render for SettingsView {
             Page::PrayerTimes => self.prayer_page.clone().into_any_element(),
             Page::Pomodoro => self.pomodoro_page.clone().into_any_element(),
             Page::Shortcuts => self.shortcuts_panel(cx).into_any_element(),
+            Page::Windows => self.windows_page.clone().into_any_element(),
             Page::Meter => page_stack()
                 .child(self.administrator.clone())
                 .child(self.shortcuts_panel(cx))
@@ -369,7 +384,7 @@ impl Render for SettingsView {
                                     .items_center()
                                     .justify_center()
                                     .rounded_md()
-                                    .text_color(rgb(MUTED_TEXT))
+                                    .text_color(rgb(crate::icons::red(false)))
                                     .text_size(px(22.0))
                                     .cursor_pointer()
                                     .hover(|style| {
@@ -558,6 +573,7 @@ fn setting_button(
         .justify_center()
         .rounded_md()
         .bg(rgb(CONTROL_BACKGROUND))
+        .text_color(rgb(ACCENT))
         .text_size(px(17.0))
         .child(label)
         .when(!enabled, |button| button.opacity(0.4))

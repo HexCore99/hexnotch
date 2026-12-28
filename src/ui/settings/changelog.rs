@@ -299,11 +299,8 @@ impl ChangeLog {
                             .child(note.date()),
                     )
                     .child(
-                        svg()
-                            .path("chevron-down.svg")
-                            .size(px(16.))
+                        super::settings_icon("chevron-down.svg", 16.)
                             .flex_none()
-                            .text_color(rgb(MUTED_TEXT))
                             .when(!expanded, |icon| {
                                 icon.with_transformation(Transformation::rotate(Radians(
                                     -std::f32::consts::FRAC_PI_2,
@@ -340,12 +337,7 @@ impl ChangeLog {
                             div().flex().justify_end().pt(px(6.)).child(
                                 action("View release on GitHub", true)
                                     .gap(px(6.))
-                                    .child(
-                                        svg()
-                                            .path("open-external.svg")
-                                            .size(px(13.))
-                                            .text_color(rgb(ACCENT)),
-                                    )
+                                    .child(super::settings_icon("open-external.svg", 13.))
                                     .on_press(move |_, _, cx| cx.open_url(&url)),
                             ),
                         ),

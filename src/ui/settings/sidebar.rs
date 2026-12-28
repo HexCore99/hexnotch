@@ -20,6 +20,7 @@ const GROUPS: [(&str, &[Page]); 3] = [
             Page::Clipboard,
             Page::Gifs,
             Page::Search,
+            Page::Windows,
             Page::Meter,
             Page::Pomodoro,
             Page::PrayerTimes,
@@ -43,6 +44,7 @@ impl Page {
             Self::Gifs => "gif.svg",
             Self::Clipboard => "clipboard.svg",
             Self::Search => "search.svg",
+            Self::Windows => "tiles.svg",
             Self::Meter => "focus-chart.svg",
             Self::Pomodoro => "timer.svg",
             Self::PrayerTimes => "moon.svg",
@@ -132,7 +134,7 @@ impl Layout {
         let group = if height < 650. { 22. } else { 30. };
         let rows = GROUPS.iter().map(|(_, pages)| pages.len()).sum::<usize>() + 1;
         let step =
-            ((height - header - group * GROUPS.len() as f32 - 22.) / rows as f32).clamp(24., 38.);
+            ((height - header - group * GROUPS.len() as f32 - 22.) / rows as f32).clamp(23., 38.);
         Self {
             header,
             group,
@@ -187,12 +189,7 @@ impl SettingsView {
                     .cursor_pointer()
                     .text_color(rgb(if selected { 0xffffff } else { 0xd3d9e6 }))
                     .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(
-                        svg()
-                            .path(page.icon())
-                            .size(px(16.))
-                            .text_color(rgb(if selected { ACCENT } else { 0xaab7cc })),
-                    )
+                    .child(super::settings_icon(page.icon(), 16.))
                     .child(page.title())
                     .when(update, |d| {
                         d.child(

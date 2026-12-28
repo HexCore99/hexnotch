@@ -760,13 +760,12 @@ impl Render for TextInput {
                     .pl(px(32.))
                     .when(!focused, |d| d.border_color(rgba(ink << 8 | 0x1a)))
                     .child(
-                        svg()
+                        palette
+                            .unwrap_or_default()
+                            .icon("search.svg", 15.)
                             .absolute()
                             .left(px(10.))
-                            .top(px(8.))
-                            .size(px(15.))
-                            .path("search.svg")
-                            .text_color(rgb(if focused { accent } else { muted })),
+                            .top(px(8.)),
                     )
                     .when(!placeholder, |d| {
                         d.pr(px(30.)).child(
@@ -784,7 +783,7 @@ impl Render for TextInput {
                                 .justify_center()
                                 .bg(rgba(ink << 8 | 0x10))
                                 .hover(|d| d.bg(rgba(ink << 8 | 0x22)))
-                                .child(svg().path("x.svg").size(px(11.)).text_color(rgb(muted)))
+                                .child(palette.unwrap_or_default().icon("x.svg", 11.))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|input, _, window, cx| {
                                     input.clear(cx);

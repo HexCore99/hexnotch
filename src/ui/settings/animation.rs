@@ -174,9 +174,10 @@ impl Render for AnimationPage {
                             .items_center()
                             .gap(px(15.))
                             .mt(px(8.))
-                            .children(["previous.svg", "play.svg", "next.svg"].map(|icon| {
-                                svg().path(icon).size(px(16.)).text_color(rgb(0xe3efff))
-                            })),
+                            .children(
+                                ["previous.svg", "play.svg", "next.svg"]
+                                    .map(|icon| super::settings_icon(icon, 16.)),
+                            ),
                     ),
             )
             .child(
@@ -206,12 +207,7 @@ impl Render for AnimationPage {
                             .cursor_pointer()
                             .bg(rgba(0xffffff20))
                             .hover(|h| h.bg(rgba(0xffffff35)))
-                            .child(
-                                svg()
-                                    .path("play.svg")
-                                    .size(px(12.))
-                                    .text_color(rgb(0xffffff)),
-                            )
+                            .child(super::settings_icon("play.svg", 12.))
                             .child("Preview")
                             .on_press(cx.listener(|this, _, _, cx| {
                                 this.preview = Some(Instant::now());

@@ -146,12 +146,14 @@ impl PomodoroPage {
                     .on_drag(SessionDrag { index, name }, |session, _, _, cx| {
                         cx.new(|_| session.clone())
                     })
+                    .text_color(rgb(super::ACCENT))
                     .child("≡"),
             )
             .child(
                 session_control("remove-session")
                     .tooltip(super::tip("Remove this session name."))
                     .cursor_pointer()
+                    .text_color(rgb(crate::icons::red(false)))
                     .child("−")
                     .on_press(cx.listener(move |page, _, _, cx| page.remove(index, cx))),
             )

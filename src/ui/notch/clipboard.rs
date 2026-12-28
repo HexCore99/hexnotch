@@ -1299,21 +1299,13 @@ impl Notch {
         let id = entry.id;
         let kind = entry.data.category.kind();
         let text_card = entry.data.category == Category::Text;
-        let (symbol, tint) = match entry.data.category {
-            Category::Links => (
-                "open-external.svg",
-                if theme.light() { 0x006c61 } else { 0x68debd },
-            ),
-            Category::Files => (
-                "search-folder.svg",
-                if theme.light() { 0x865400 } else { 0xf1bf70 },
-            ),
-            Category::Images => ("search-image.svg", theme.accent()),
-            _ => (
-                "search-document.svg",
-                if theme.light() { 0x255bb7 } else { 0x95c4ff },
-            ),
+        let symbol = match entry.data.category {
+            Category::Links => "open-external.svg",
+            Category::Files => "search-folder.svg",
+            Category::Images => "search-image.svg",
+            _ => "search-document.svg",
         };
+        let tint = crate::icons::color(symbol, theme.light());
         let title = entry.data.title.clone();
         let missing = entry.data.missing;
         div()
@@ -1375,13 +1367,7 @@ impl Notch {
                                 .text_size(px(10.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(tint))
-                                .child(
-                                    svg()
-                                        .path(symbol)
-                                        .size(px(13.))
-                                        .flex_none()
-                                        .text_color(rgb(tint)),
-                                )
+                                .child(theme.icon(symbol, 13.).flex_none())
                                 .child(div().flex_1().min_w_0().child(drag_caption(kind))),
                         )
                         .child(
@@ -1527,13 +1513,6 @@ fn button(
     small: bool,
     active: bool,
 ) -> Stateful<Div> {
-    let color = if icon == "trash.svg" && active {
-        theme.warning()
-    } else if active {
-        theme.ink()
-    } else {
-        theme.muted()
-    };
     div()
         .id(label)
         .tooltip(crate::ui::settings::tip(label))
@@ -1547,12 +1526,7 @@ fn button(
         .when(!small, |d| d.bg(rgb(theme.card)))
         .when(active, |d| d.bg(rgb(theme.selected)))
         .hover(|d| d.bg(rgb(theme.hover)))
-        .child(
-            svg()
-                .path(icon)
-                .size(px(if small { 13. } else { 15. }))
-                .text_color(rgb(color)),
-        )
+        .child(theme.icon(icon, if small { 13. } else { 15. }))
 }
 
 #[cfg(test)]

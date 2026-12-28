@@ -652,7 +652,7 @@ fn dismiss_button(
         .justify_center()
         .rounded_md()
         .text_size(px(17.0))
-        .text_color(rgb(theme.muted()))
+        .text_color(rgb(crate::icons::red(theme.light())))
         .child("×")
         .when_some(dismiss, |button, dismiss| {
             button

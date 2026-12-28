@@ -676,7 +676,7 @@ impl Notch {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(rgb(theme.muted()))
+                    .text_color(rgb(crate::icons::red(theme.light())))
                     .cursor_pointer()
                     .hover(|button| button.bg(rgb(theme.hover)).text_color(rgb(theme.ink())))
                     .child("×")
@@ -721,20 +721,12 @@ fn shelf_button(
             theme.ink()
         }))
         .when(label != "Select all", |d| {
-            d.child(
-                svg()
-                    .path(match label {
-                        "Clear" => "trash.svg",
-                        "Copy" => "copy.svg",
-                        _ => "arrow-right.svg",
-                    })
-                    .size(px(13.))
-                    .text_color(rgb(if label == "Clear" {
-                        theme.warning()
-                    } else {
-                        theme.ink()
-                    })),
-            )
+            let icon = match label {
+                "Clear" => "trash.svg",
+                "Copy" => "copy.svg",
+                _ => "arrow-right.svg",
+            };
+            d.child(theme.icon(icon, 13.))
         })
         .opacity(if enabled { 1.0 } else { 0.45 })
         .when(enabled, |button| {

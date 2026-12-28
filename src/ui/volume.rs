@@ -257,13 +257,7 @@ pub(super) fn volume_bar(
         .flex()
         .items_center()
         .gap(px(14.0))
-        .child(
-            svg()
-                .path(volume_icon(frame.volume))
-                .size(px(18.0))
-                .flex_none()
-                .text_color(rgb(theme.ink())),
-        )
+        .child(theme.icon(volume_icon(frame.volume), 18.0).flex_none())
         .child(
             div()
                 .id("volume-slider")

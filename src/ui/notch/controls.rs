@@ -179,7 +179,7 @@ impl Notch {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let painted = bounds.clone();
         let fill = level.unwrap_or_default() as f32 / 100.;
-        let content = move |color| {
+        let content = move |color, light| {
             div()
                 .absolute()
                 .bottom_0()
@@ -198,7 +198,7 @@ impl Notch {
                         .font_weight(FontWeight::BOLD)
                         .child(level.map_or("—".into(), |v| format!("{v}%"))),
                 )
-                .child(svg().path(icon).size(px(19.)).text_color(rgb(color)))
+                .child(crate::icons::colored(icon, 19., light))
         };
         let kind = if audio { Kind::Speaker } else { Kind::Display };
         let bar = div()
@@ -213,7 +213,7 @@ impl Notch {
             .w(px(width))
             .h(px(height))
             .bg(rgb(theme.control))
-            .child(content(theme.ink()))
+            .child(content(theme.ink(), theme.light()))
             .child(
                 div()
                     .absolute()
@@ -222,9 +222,16 @@ impl Notch {
                     .h(relative(fill))
                     .overflow_hidden()
                     .child(
-                        content(if theme.light() { 0xffffff } else { 0x19191a })
-                            .rounded(px(width * 0.33))
-                            .bg(rgb(if theme.light() { 0x252630 } else { 0xededee })),
+                        content(
+                            if theme.light() { 0xffffff } else { 0x19191a },
+                            !theme.light(),
+                        )
+                        .rounded(px(width * 0.33))
+                        .bg(rgb(if theme.light() {
+                            0x252630
+                        } else {
+                            0xededee
+                        })),
                     ),
             )
             .when(level.is_some(), |d| {
@@ -275,22 +282,15 @@ impl Notch {
                 .bg(rgb(theme.card))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(theme.hover)))
-                .child(
-                    svg()
-                        .path(if audio {
-                            "volume-high.svg"
-                        } else {
-                            "brightness.svg"
-                        })
-                        .size(px(13.))
-                        .text_color(rgb(theme.ink())),
-                )
-                .child(
-                    svg()
-                        .path("chevron-down.svg")
-                        .size(px(12.))
-                        .text_color(rgb(theme.muted())),
-                )
+                .child(theme.icon(
+                    if audio {
+                        "volume-high.svg"
+                    } else {
+                        "brightness.svg"
+                    },
+                    13.,
+                ))
+                .child(theme.icon("chevron-down.svg", 12.))
                 .on_press(cx.listener(move |n, _, _, cx| n.open_picker(kind, cx))),
         )
     }
@@ -364,15 +364,11 @@ impl Notch {
                         .rounded_full()
                         .mb(px(4.))
                         .bg(rgb(if selected { 0x287cf6 } else { t.control }))
-                        .child(svg().path(icon).size(px(badge * 0.59)).text_color(rgb(
-                            if selected {
-                                0xffffff
-                            } else if action.is_none() {
-                                0x3db872
-                            } else {
-                                t.ink()
-                            },
-                        ))),
+                        .child(
+                            t.icon(icon, badge * 0.59)
+                                .when(selected, |i| i.text_color(rgb(0xffffff)))
+                                .when(action.is_some() && on.is_none(), |i| i.opacity(0.55)),
+                        ),
                 )
                 .when_some(
                     match action {
@@ -395,12 +391,7 @@ impl Notch {
                                 .rounded_full()
                                 .cursor_pointer()
                                 .hover(|d| d.bg(rgb(t.border)))
-                                .child(
-                                    svg()
-                                        .path("arrow-right.svg")
-                                        .size(px(15.))
-                                        .text_color(rgb(t.ink())),
-                                )
+                                .child(t.icon("arrow-right.svg", 15.))
                                 .on_press(cx.listener(move |n, _, _, cx| {
                                     cx.stop_propagation();
                                     n.open_picker(kind, cx)
@@ -435,7 +426,7 @@ impl Notch {
                 .bg(rgb(if a == Awake && p.awake { active } else { base }))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(t.hover)))
-                .child(svg().path(icon).size(px(17.)).text_color(rgb(t.ink())))
+                .child(t.icon(icon, 17.))
                 .child(label(title.into(), true))
                 .when(a == Awake || p.failed == Some(a), |d| {
                     d.child(label(
@@ -541,12 +532,7 @@ impl Notch {
                                                 .rounded_full()
                                                 .cursor_pointer()
                                                 .hover(|d| d.bg(rgb(t.border)))
-                                                .child(
-                                                    svg()
-                                                        .path("arrow-right.svg")
-                                                        .size(px(15.))
-                                                        .text_color(rgb(t.ink())),
-                                                )
+                                                .child(t.icon("arrow-right.svg", 15.))
                                                 .on_press(cx.listener(|n, _, _, cx| {
                                                     cx.stop_propagation();
                                                     n.open_settings_page(

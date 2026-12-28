@@ -586,18 +586,14 @@ impl MusicPlayer {
             .when(!classic, |b| b.rounded_full())
             .when(primary, |b| b.bg(rgb(self.theme.ink())))
             .child(
-                svg()
-                    .path(icon)
-                    .text_color(rgb(if primary {
-                        self.theme.color()
-                    } else if enabled {
-                        self.theme.ink()
-                    } else {
-                        self.theme.muted()
-                    }))
-                    .relative()
-                    .left(px(shift * pulse))
-                    .size(px(size * (1. - 0.32 * pulse))),
+                crate::icons::colored(
+                    icon,
+                    size * (1. - 0.32 * pulse),
+                    self.theme.light() != primary,
+                )
+                .when(!enabled, |i| i.text_color(rgb(self.theme.muted())))
+                .relative()
+                .left(px(shift * pulse)),
             )
             .when(enabled, |button| {
                 button
@@ -736,10 +732,8 @@ impl Render for MusicPlayer {
                             .justify_center()
                             .rounded_md()
                             .child(
-                                svg()
-                                    .path(self.volume.map_or("volume-mute.svg", volume_icon))
-                                    .size(px(15.))
-                                    .text_color(rgb(self.theme.muted())),
+                                self.theme
+                                    .icon(self.volume.map_or("volume-mute.svg", volume_icon), 15.),
                             )
                             .when(self.volume.is_some(), |d| {
                                 d.cursor_pointer()
@@ -779,12 +773,7 @@ impl Render for MusicPlayer {
                     )
                 })
                 .when(self.artwork.is_none(), |tile| {
-                    tile.child(
-                        svg()
-                            .path("music.svg")
-                            .size(px(34.))
-                            .text_color(rgb(accent)),
-                    )
+                    tile.child(self.theme.icon("music.svg", 34.))
                 })
                 .when(self.artwork.is_some(), |tile| {
                     tile.child(

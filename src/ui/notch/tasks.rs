@@ -419,11 +419,7 @@ fn button(id: impl Into<ElementId>, p: Palette, selected: bool) -> Stateful<Div>
 }
 
 fn icon(p: Palette, path: &'static str) -> Svg {
-    svg()
-        .text_color(rgb(p.ink()))
-        .path(path)
-        .size(px(13.))
-        .flex_none()
+    p.icon(path, 13.).flex_none()
 }
 
 // Keep a card's full layout in the scroll range, but omit both painting and
@@ -505,83 +501,80 @@ impl Notch {
             return self.task_clear_preview(ids, today, width - 2. * PAGE_ARROW_WIDTH, height, cx);
         }
         let compact = height < 335.;
-        let toolbar =
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(t.error.is_some(), |d| d.text_color(rgb(p.warning())))
-                        .child(
-                            t.error
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| format!("TASKS · {open}")),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(2.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .p(px(2.))
-                        .bg(task_surface(p))
-                        .children(
-                            [(false, "list-bullets.svg"), (true, "task-board.svg")]
-                                .into_iter()
-                                .map(|(board, path)| {
-                                    let active = board == t.data.board;
-                                    button(path, p, active)
-                                        .size(px(23.))
-                                        .px_0()
-                                        .rounded(px(5.))
-                                        .child(icon(p, path).size(px(15.)).text_color(rgb(
-                                            if active { p.accent() } else { p.muted() },
-                                        )))
-                                        .on_press(cx.listener(move |n, _, _, cx| {
-                                            n.tasks.close();
-                                            if n.tasks.data.board != board {
-                                                n.tasks.change(cx, |data| data.board = board);
-                                            }
-                                            cx.notify();
-                                        }))
-                                }),
-                        ),
-                )
-                .child(
-                    button("complete-all", p, t.confirm_all)
-                        .w(px(96.))
-                        .h(px(27.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .child(if t.confirm_all {
-                            "Confirm all"
-                        } else {
-                            "Complete all"
-                        })
-                        .when(open == 0, |d| d.opacity(0.5).cursor_default())
-                        .when(open > 0, |d| {
-                            d.on_press(cx.listener(|n, _, _, cx| {
-                                if n.tasks.confirm_all {
-                                    n.tasks.change(cx, |data| {
-                                        for i in &mut data.items {
-                                            i.stage = Stage::Done;
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted()))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(t.error.is_some(), |d| d.text_color(rgb(p.warning())))
+                    .child(
+                        t.error
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("TASKS · {open}")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .p(px(2.))
+                    .bg(task_surface(p))
+                    .children(
+                        [(false, "list-bullets.svg"), (true, "task-board.svg")]
+                            .into_iter()
+                            .map(|(board, path)| {
+                                let active = board == t.data.board;
+                                button(path, p, active)
+                                    .size(px(23.))
+                                    .px_0()
+                                    .rounded(px(5.))
+                                    .child(icon(p, path).size(px(15.)))
+                                    .on_press(cx.listener(move |n, _, _, cx| {
+                                        n.tasks.close();
+                                        if n.tasks.data.board != board {
+                                            n.tasks.change(cx, |data| data.board = board);
                                         }
-                                    });
-                                } else {
-                                    n.tasks.clear_preview = None;
-                                    n.tasks.confirm_all = true;
-                                    cx.notify();
-                                }
-                            }))
-                        }),
-                );
+                                        cx.notify();
+                                    }))
+                            }),
+                    ),
+            )
+            .child(
+                button("complete-all", p, t.confirm_all)
+                    .w(px(96.))
+                    .h(px(27.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .child(if t.confirm_all {
+                        "Confirm all"
+                    } else {
+                        "Complete all"
+                    })
+                    .when(open == 0, |d| d.opacity(0.5).cursor_default())
+                    .when(open > 0, |d| {
+                        d.on_press(cx.listener(|n, _, _, cx| {
+                            if n.tasks.confirm_all {
+                                n.tasks.change(cx, |data| {
+                                    for i in &mut data.items {
+                                        i.stage = Stage::Done;
+                                    }
+                                });
+                            } else {
+                                n.tasks.clear_preview = None;
+                                n.tasks.confirm_all = true;
+                                cx.notify();
+                            }
+                        }))
+                    }),
+            );
         let content = if t.data.board {
             div().flex().gap(px(13.)).px(px(2.)).children(
                 [Stage::Todo, Stage::Doing, Stage::Done]
@@ -668,11 +661,7 @@ impl Notch {
                             } else {
                                 rgba(0)
                             })
-                            .child(icon(p, path).size(px(15.)).text_color(rgb(if active {
-                                p.ink()
-                            } else {
-                                p.muted()
-                            })))
+                            .child(icon(p, path).size(px(15.)))
                             .child(div().flex_1().child(label))
                             .child(
                                 div()
@@ -734,11 +723,7 @@ impl Notch {
                     .border_color(rgba(p.overlay(0x16)))
                     .text_color(rgb(p.muted()))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        icon(p, "tasks.svg")
-                            .size(px(15.))
-                            .text_color(rgb(p.muted())),
-                    )
+                    .child(icon(p, "tasks.svg").size(px(15.)))
                     .child("Tasks"),
             )
             .child(toolbar.flex_none())
@@ -889,10 +874,8 @@ impl Notch {
                     .on_click(cx.listener(move |n, _, window, cx| n.tasks.edit(id, window, cx))),
             )
             .when(!hovered, |d| {
-                d.when(i.pinned, |d| {
-                    d.child(icon(p, "menu-pin.svg").text_color(rgb(p.accent())))
-                })
-                .when_some(i.due, |d, date| d.child(date_label(i, date, today, p)))
+                d.when(i.pinned, |d| d.child(icon(p, "menu-pin.svg")))
+                    .when_some(i.due, |d, date| d.child(date_label(i, date, today, p)))
             })
             .when(hovered, |d| {
                 d.child(
@@ -917,7 +900,7 @@ impl Notch {
                 .child(
                     button(("delete", id), p, false)
                         .px(px(4.))
-                        .child(icon(p, "trash.svg").text_color(rgb(p.warning())))
+                        .child(icon(p, "trash.svg"))
                         .on_press(cx.listener(move |n, _, _, cx| {
                             if n.tasks.change(cx, |data| data.items.retain(|i| i.id != id))
                                 && n.tasks.editing == Some(id)
@@ -1182,7 +1165,7 @@ impl Notch {
                         d.child(
                             button(("agenda-delete", id), p, false)
                                 .px(px(4.))
-                                .child(icon(p, "trash.svg").text_color(rgb(p.muted())))
+                                .child(icon(p, "trash.svg"))
                                 .on_press(cx.listener(move |n, _, _, cx| {
                                     if n.tasks.change(cx, |data| data.items.retain(|i| i.id != id))
                                         && n.tasks.editing == Some(id)

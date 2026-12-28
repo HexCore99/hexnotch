@@ -233,9 +233,7 @@ impl Notch {
                             .text_color(rgb(theme.warning()))
                             .child("Clear all?")
                     })
-                    .when(!armed, |d| {
-                        d.child(svg().path("trash.svg").size(px(15.)).text_color(rgb(muted)))
-                    })
+                    .when(!armed, |d| d.child(theme.icon("trash.svg", 15.)))
                     .on_press(cx.listener(|n, _, _, cx| n.clear_screen_time(cx))),
             );
         let chart_height = (height - 110.).max(40.);

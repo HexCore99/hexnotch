@@ -82,7 +82,7 @@ impl Calendar {
             control(id, p)
                 .size(px(26.))
                 .px_0()
-                .child(symbol(path, p.muted()))
+                .child(p.icon(path, 15.))
                 .when_some(self.adjacent(today, next), |d, date| {
                     d.on_press(cx.listener(move |n, _, _, cx| {
                         if let Some(cal) = &mut n.calendar {
@@ -135,7 +135,7 @@ impl Calendar {
                                 } else {
                                     rgba(0)
                                 })
-                                .child(symbol(path, if active { p.accent() } else { p.muted() }))
+                                .child(p.icon(path, 15.))
                                 .on_press(cx.listener(move |n, _, _, cx| {
                                     if let Some(cal) = &mut n.calendar
                                         && cal.week != week
@@ -351,10 +351,6 @@ fn control(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
         .text_color(rgb(p.muted()))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(p.hover)))
-}
-
-fn symbol(path: &'static str, color: u32) -> Svg {
-    svg().path(path).size(px(15.)).text_color(rgb(color))
 }
 
 fn first_of_month(date: NaiveDate) -> NaiveDate {

@@ -472,11 +472,7 @@ impl Notch {
                     .child(if tool == Weight {
                         face.weight.to_string().into_any_element()
                     } else if label.ends_with(".svg") {
-                        svg()
-                            .path(label)
-                            .size(px(15.))
-                            .text_color(rgb(theme.ink()))
-                            .into_any_element()
+                        theme.icon(label, 15.).into_any_element()
                     } else {
                         label.into_any_element()
                     })
@@ -544,11 +540,7 @@ impl Notch {
                     .when(format == Strike, |d| d.line_through())
                     .hover(|d| d.bg(rgb(theme.selected)))
                     .child(if label.ends_with(".svg") {
-                        svg()
-                            .path(label)
-                            .size(px(16.))
-                            .text_color(rgb(theme.ink()))
-                            .into_any_element()
+                        theme.icon(label, 16.).into_any_element()
                     } else {
                         label.into_any_element()
                     })
@@ -633,17 +625,7 @@ impl Notch {
                             .hover(|d| d.bg(rgb(theme.hover)))
                     })
                     .cursor_pointer()
-                    .child(
-                        svg()
-                            .path("notes.svg")
-                            .flex_none()
-                            .size(px(14.))
-                            .text_color(rgb(if active {
-                                theme.accent()
-                            } else {
-                                theme.muted()
-                            })),
-                    )
+                    .child(theme.icon("notes.svg", 14.).flex_none())
                     .child(
                         div()
                             .flex_1()
@@ -665,7 +647,7 @@ impl Notch {
                             .justify_center()
                             .rounded(px(5.))
                             .text_size(px(16.))
-                            .text_color(rgb(theme.muted()))
+                            .text_color(rgb(crate::icons::red(theme.light())))
                             .hover(|d| d.bg(rgb(theme.hover)).text_color(rgb(theme.ink())))
                             .tooltip(crate::ui::settings::tip(
                                 "Close note · keep its contents and original file",
@@ -743,12 +725,7 @@ impl Notch {
                                 .tooltip(crate::ui::settings::tip(
                                     "Detach notes into a resizable window",
                                 ))
-                                .child(
-                                    svg()
-                                        .path("open-external.svg")
-                                        .size(px(15.))
-                                        .text_color(rgb(theme.ink())),
-                                )
+                                .child(theme.icon("open-external.svg", 15.))
                                 .on_press(
                                     cx.listener(|n, _, window, cx| n.detach_notes(window, cx)),
                                 ),
@@ -766,12 +743,7 @@ impl Notch {
                             .flex_1()
                             .gap(px(5.))
                             .tooltip(crate::ui::settings::tip("Open a text file · Ctrl+O"))
-                            .child(
-                                svg()
-                                    .path("search-folder.svg")
-                                    .size(px(14.))
-                                    .text_color(rgb(theme.muted())),
-                            )
+                            .child(theme.icon("search-folder.svg", 14.))
                             .on_press(cx.listener(|n, _, w, cx| n.open_note_file(w, cx))),
                     )
                     .when(
@@ -835,11 +807,7 @@ impl Notch {
                                 .text_color(rgb(if active { theme.ink() } else { theme.muted() }))
                                 .when(active, |d| d.bg(rgb(theme.selected)))
                                 .when(!active, |d| d.hover(|d| d.bg(rgb(theme.hover))))
-                                .child(svg().path(icon).size(px(14.)).text_color(rgb(if active {
-                                    theme.accent()
-                                } else {
-                                    theme.muted()
-                                })))
+                                .child(theme.icon(icon, 14.))
                                 .child(label)
                                 .on_press(cx.listener(move |n, _, window, cx| {
                                     let notes = &mut n.notes;
@@ -928,12 +896,7 @@ impl Notch {
                     ))
                     .bg(rgb(theme.card))
                     .hover(|d| d.bg(rgb(theme.hover)))
-                    .child(
-                        svg()
-                            .path("trash.svg")
-                            .size(px(15.))
-                            .text_color(rgb(theme.muted())),
-                    )
+                    .child(theme.icon("trash.svg", 15.))
                     .on_press(cx.listener(|n, _, _, cx| {
                         n.notes.choosing_format = false;
                         n.notes.confirm = !n.notes.confirm;

@@ -4,23 +4,80 @@
 
 **HexNotch (formerly WiNotch)** is a customizable desktop notch for Windows.
 
-Hover at the top of your display to launch an app, move files, control music, or check your next task. Move away and the notch shrinks back to a clock or a minimal strip.
+Hover at the top of your display to search apps and files, control music, manage to-dos, write notes, pick GIFs, revisit clipboard history, and access Windows controls. Open the bell for notifications or toggle the FPS meter from Control Center. Move away and the notch shrinks back to a clock or a minimal strip.
+
+## What you can do
+
+| Find & reuse | Stay productive | Control your desktop |
+| --- | --- | --- |
+| [Search](#search) — apps, files, folders and Windows settings | [Tasks](#tasks-and-calendar) — list and Kanban board | [Music](#music) — Classic and Panorama players |
+| [Clipboard](#clipboard) — search, pin, paste and drag | [Notes](#notes) — Markdown, rich text and a detached editor | [Control Center](#control-center) — quick controls and device pickers |
+| [GIF picker](#gifs) — trending, search and favorites | [Pomodoro](#pomodoro) and [Timer](#timer) | [FPS meter](#fps-meter) — frame rate and hardware telemetry |
+| [File Shelf](#file-shelf) — copy and move files | [Calendar](#tasks-and-calendar), [Screen Time](#screen-time) and [Prayer Times](#prayer-times) | [Notifications and popups](#notifications-and-popups) and [Task Manager](#task-manager) |
 
 [Website](https://siabulhassan.com/hexnotch/) · [Download for Windows x64](https://github.com/HexCore99/hexnotch/releases/latest) · [Screenshots](#screenshots) · [Changelog](CHANGELOG.md) · [Build from source](#build-from-source) · [Report an issue](https://github.com/HexCore99/hexnotch/issues)
 
 ## Screenshots
 
-All eight pages are shown in the Graphite theme with sample content. Choose which pages appear under **Settings → Pages**.
+[Watch the demos](https://siabulhassan.com/hexnotch/) or select a screenshot to see it at full size. The gallery uses sample data and includes some earlier layouts. Choose which tools appear in **Settings → Pages**.
 
-| [Music](#music) · Playback and volume | [Search](#search) · Recent apps and favorites |
+### Plan and write
+
+| [Task list](#tasks-and-calendar) | [Kanban board](#tasks-and-calendar) |
 | :---: | :---: |
-| ![Moonlit Tide playing with an animated seek bar, playback buttons and volume slider](docs/screenshots/music.png) | ![Search filters above recent and favorite apps](docs/screenshots/search.png) |
-| **[Clipboard](#clipboard) · Search and pin items** | **[File Shelf](#file-shelf) · Drag to copy or move** |
-| ![Clipboard history with text and link cards, filters and pin buttons](docs/screenshots/clipboard.png) | ![A folder and three files on the shelf with Notes.txt selected for copying](docs/screenshots/shelf.png) |
-| **[Screen Time](#screen-time) · Daily app usage** | **[Task Manager](#task-manager) · Live resource graphs** |
-| ![Seven days of screen time and a breakdown of foreground and background use](docs/screenshots/screen-time.png) | ![CPU, memory, GPU, disk and network graphs above a process list](docs/screenshots/task-manager.png) |
-| **[Pomodoro](#pomodoro) · Focus sessions** | **[Prayer Times](#prayer-times) · Daily schedule** |
-| ![A 25-minute focus timer with the Design session selected](docs/screenshots/pomodoro.png) | ![The prayer schedule for Dhaka with a countdown to Asr](docs/screenshots/prayer.png) |
+| ![Task list](docs/screenshots/tasks.webp) | ![Kanban board](docs/screenshots/task-board.webp) |
+| [Markdown editor](#notes) | [Rendered checklist](#notes) |
+| ![Markdown editor](docs/screenshots/notes.webp) | ![Rendered checklist](docs/screenshots/notes-preview.webp) |
+| [Calendar and daily agenda](#tasks-and-calendar) | [Running countdown](#timer) |
+| ![Calendar and daily agenda](docs/screenshots/calendar.webp) | ![Running countdown](docs/screenshots/countdown.webp) |
+| [Pomodoro focus session](#pomodoro) | [Weekly focus history](#pomodoro) |
+| ![Pomodoro focus session](docs/screenshots/pomodoro.png) | ![Weekly focus history](docs/screenshots/focus-history.png) |
+| [Daily prayer schedule](#prayer-times) | [Daily and weekly app usage](#screen-time) |
+| ![Daily prayer schedule](docs/screenshots/prayer.png) | ![Daily and weekly app usage](docs/screenshots/screen-time.png) |
+
+### Find and share
+
+| [Search and favorites](#search) | [Flyout Search](#search) |
+| :---: | :---: |
+| ![Brave and Zen in recent apps with favorite files](docs/screenshots/search.webp) | ![Flyout Search](docs/screenshots/flyout-current.webp) |
+| [Clipboard history](#clipboard) | [Filter links](#clipboard) |
+| ![Clipboard history](docs/screenshots/clipboard.png) | ![Filter links](docs/screenshots/clipboard-filter.webp) |
+| [File Shelf selection](#file-shelf) | [Animated GIF results](#gifs) |
+| ![File Shelf selection](docs/screenshots/shelf.png) | ![Animated GIF results](docs/screenshots/gif-results.webp) |
+| [Find a PDF](#search) | [Find a video](#search) |
+| ![Design Patterns PDF results](docs/screenshots/edit-query.webp) | ![Taskora video result](docs/screenshots/video-search.webp) |
+
+### Music and system controls
+
+| [Playback and volume](#music) | [Music visualizer](#music) |
+| :---: | :---: |
+| ![Playback and volume](docs/screenshots/music.png) | ![Music visualizer](docs/screenshots/visualizer.webp) |
+| [Control Center](#control-center) | [Sound output picker](#control-center) |
+| ![Control Center](docs/screenshots/quick-controls.webp) | ![Sound output picker](docs/screenshots/control-output.webp) |
+| [Task Manager graphs and processes](#task-manager) | [FPS meter settings](#fps-meter) |
+| ![Task Manager graphs and processes](docs/screenshots/task-manager.png) | ![FPS meter settings](docs/screenshots/fps-settings.webp) |
+
+### Alerts and popups
+
+| [Notification history](#notifications-and-popups) | [Incoming notification](#notifications-and-popups) |
+| :---: | :---: |
+| ![Notification history](docs/screenshots/notification-center.webp) | ![Incoming notification](docs/screenshots/notification-preview.webp) |
+| [Volume indicator](#notifications-and-popups) | [Caps Lock feedback](#notifications-and-popups) |
+| ![Volume indicator](docs/screenshots/volume-popup.webp) | ![Caps Lock feedback](docs/screenshots/caps-popup.webp) |
+
+### Personalization
+
+| [Collapsed clock](#features-and-behaviour) | [Minimal mode](#features-and-behaviour) |
+| :---: | :---: |
+| ![Collapsed clock](docs/screenshots/idle.webp) | ![Minimal mode](docs/screenshots/minimal-strip.webp) |
+| [Ribbon indicator](#settings) | [Appearance settings](#themes-and-wallpaper) |
+| ![Ribbon indicator](docs/screenshots/ribbon.webp) | ![Appearance settings](docs/screenshots/themes.webp) |
+| [Light theme](#themes-and-wallpaper) | [Ocean theme](#themes-and-wallpaper) |
+| ![Light theme](docs/screenshots/light.webp) | ![Ocean theme](docs/screenshots/ocean.webp) |
+| [Page order and visibility](#pages) | [Global shortcuts](#global-shortcuts) |
+| ![Page order and visibility](docs/screenshots/page-order.webp) | ![Global shortcuts](docs/screenshots/bindings.webp) |
+| [Notification sounds](#notifications-and-popups) | [Prayer reminders](#prayer-times) |
+| ![Notification sounds](docs/screenshots/sounds.webp) | ![Prayer reminders](docs/screenshots/reminders.webp) |
 
 ## Getting started
 
@@ -28,7 +85,7 @@ This source targets **Windows 11 x64** and **Windows 10 22H2 x64 (build 19045)**
 
 1. Download **HexNotch-Setup-x64.exe** from a compatible [release](https://github.com/HexCore99/hexnotch/releases/latest) or use the supplied test installer. Both downloads are unsigned. Releases through v0.9.3 only offer the portable executable.
 2. Quit any older copies from the system tray, run Setup, then open **HexNotch** from Start. Hover over the notch to expand it.
-3. Choose a page from the bottom row or cycle through pages with the top arrows. Click the date or calendar icon for tasks, the bell for notifications, or the gear for Settings.
+3. Choose a page from the bottom row or cycle through pages with the top arrows. Click the date or calendar icon for your agenda, the Tasks page for your to-dos, the bell for notifications, or the gear for Settings.
 4. Open **Settings → Pages** to arrange your tools. Set up **Search** locations and **Shortcuts** to launch them from anywhere in Windows.
 
 Click or right-click the HexNotch icon in the Windows system tray to open **Settings** or **Quit**. If the icon is hidden, expand the tray beside the Windows clock.
@@ -52,14 +109,18 @@ Hover to return to the last page you were using, including an open calendar or n
 | [Task Manager](#task-manager) | Monitor resource usage while the page is open. Leaving pauses sampling and preserves the graphs for your return. |
 | [Pomodoro](#pomodoro) | Run focus rounds with timed breaks. The timer prompts you before each new phase, and only focus time counts toward your history. |
 | [Prayer Times](#prayer-times) | Choose a city offline and get reminders ten minutes before a prayer or when it starts. |
-| [Calendar and tasks](#calendar-and-tasks) | Select a date to add or complete tasks. Dots mark dates with tasks, and **Today** jumps back to the current date. |
+| [Tasks and calendar](#tasks-and-calendar) | Organize to-dos in a list or Kanban board, set priorities and due dates, and review dated tasks in Calendar. |
+| [Notes](#notes) | Create locally saved notes, switch between Markdown and rich text, or detach a note into its own window. |
+| [Control Center](#control-center) | Adjust system volume, brightness, connectivity and more. Toggle the FPS meter. |
+| [FPS meter](#fps-meter) | Display frame rate and hardware measurements when available. |
+| [Timer](#timer) | Run a separate countdown timer with an alarm. |
 | [Notifications and popups](#notifications-and-popups) | Click an alert to try its original action. Turn off notification popups to keep the bell history without interrupting your work. |
 | [Themes and wallpaper](#themes-and-wallpaper) | Cards, controls, and text follow the notch theme. **Wallpaper** refreshes its colors when Windows updates the desktop image. |
 | [Global shortcuts](#global-shortcuts) | Toggle a tool from another app or use **Alt+Left** and **Alt+Right** to switch pages while keeping the notch open. |
 
 ### Themes and wallpaper
 
-Open **Settings → Appearance** to preview ten themes. **Wallpaper** takes its background and accent colors from the desktop image. **Glass** lets the desktop show through. Choose **Light** for dark text on pale cards or a fixed color such as **Ocean** to keep the same look when the wallpaper changes. Open a custom color palette to adjust **Opacity** from 0–100%. The minimal-notch color and FPS label color keep separate opacity settings, preview changes while dragging, and save on release.
+Open **Settings → Appearance** to preview eleven themes. **Wallpaper** takes its background and accent colors from the desktop image. **Glass** lets the desktop show through. Choose **Light** for dark text on pale cards or a fixed color such as **Ocean** to keep the same look when the wallpaper changes. Open a custom color palette to adjust **Opacity** from 0–100%. The minimal-notch color and FPS label color keep separate opacity settings, preview changes while dragging, and save on release.
 
 The notch, cards, buttons, search fields, and scrollbars change colors together over 220 ms. Switching themes again mid-transition starts from the colors currently on screen. With reduced motion enabled, the new colors appear immediately.
 
@@ -67,7 +128,7 @@ For the compact clock, choose **Ribbon**, **Glint**, or **Fan** as the ambient i
 
 ### Search
 
-Find **Apps**, **Files**, or **Folders** by name. **Apps** includes installed apps and standalone .exe files in your search locations. Executables also appear under **Files** for file operations. **All** combines all three. Click a match to open it, or navigate with the arrow keys and press **Enter**.
+Find **Apps**, **Files**, **Folders**, and Windows Settings or Control Panel entries by name. Use the optional animated flyout search with your configured shortcut (Alt+Space by default). **Apps** includes installed apps and standalone .exe files in your search locations. Executables also appear under **Files** for file operations. **All** combines the available result types. Click a match to open it, or navigate with the arrow keys and press **Enter**.
 
 - **Recent** shows up to 12 apps launched through HexNotch, newest first. **Favorites** holds pinned apps, files, and folders. Both groups appear side by side when the search field is empty.
 - Type to see up to 60 ranked results. Toggle either group to revisit it without losing your query. Clear the field to restore both groups. **Ctrl+Backspace** removes the previous word. **Esc** closes a context menu or clears the query.
@@ -127,6 +188,8 @@ Drag files or folders onto the shelf while you switch windows. Use **Ctrl+click*
 
 The player shows the cover, title, artist and playback app. Use the playback buttons to skip tracks or pause and resume. The wavy part of the progress bar shows how much has played. Drag the marker to seek when the app supports it. The times below show elapsed and remaining time.
 
+Choose the **Classic** or **Panorama** layout in Settings to suit your preferred player style.
+
 The speaker button mutes Windows output. The slider beside it changes system volume. To make the bars on the **compact notch** react to audio, turn on **Settings → General → Sync visualizer**.
 
 ### Pomodoro
@@ -137,11 +200,31 @@ Open the chart in the upper right to review seven days of focus time. Select a d
 
 Manage session names and repeating 30-second reminders in **Settings → Pomodoro**.
 
-![Pomodoro focus totals for the last seven days](docs/screenshots/focus-history.png)
+### Tasks and calendar
 
-### Calendar and tasks
+Open **Tasks** to manage your to-do list or switch to a Kanban board with **To Do**, **Doing**, and **Done** columns. Drag cards between columns, pin important tasks, and use All, Open, Done or Late filters. Each task supports a title, description, priority and optional due date.
 
-Click the date or calendar icon, browse months, and select a day. Type a task and press **Enter** or click **+**. Check off completed tasks or remove them with **×**. Dots mark dates with tasks. **Today** returns to the current date.
+Open **Calendar** from the notch date or calendar icon. Browse month or week views, select a day to see its agenda, and create or complete tasks. Priority-colored dots mark dates with tasks. **Today** returns to the current date. Dated tasks stay synchronized between the two views.
+
+### Notes
+
+Create multiple notes with editable titles and automatic local saving. Switch between Markdown (with preview and syntax-highlighted code) and rich text (headings, bold, italic, strikethrough, lists and checklists). Undo and redo edits, close a draft and reopen it later, or open and save Markdown and plain-text files.
+
+Detach a note into a separate resizable window with pin and dock controls. HexNotch checks for external file changes before overwriting an existing note file.
+
+### Control Center
+
+Open the controls page to adjust volume and brightness, toggle Wi-Fi and Bluetooth, mute the microphone, switch dark mode, keep the screen awake or turn it off. Device pickers let you select output audio, microphone and brightness display, or view available Wi-Fi networks and Bluetooth devices. Availability depends on Windows, the hardware and permissions.
+
+The **FPS meter** tile enables or disables the performance overlay. Its settings button opens the dedicated FPS meter preferences.
+
+### FPS meter
+
+Monitor FPS, average FPS, 1% lows, frame time, CPU, GPU, RAM and VRAM with configurable readings, typography and colors. Frame measurements depend on a supported foreground application and frame tracing; unsupported or unavailable readings are shown as a dash. See [performance meter sensors](#performance-meter-sensors) for temperature and power requirements.
+
+### Timer
+
+Use the standalone countdown timer to set a duration, pause or resume, and receive an alarm when time runs out. It is separate from Pomodoro focus sessions.
 
 ### Prayer Times
 
@@ -184,8 +267,8 @@ In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, bri
 | Section | Controls |
 | --- | --- |
 | **General** | Choose **Open on startup** where supported, **Minimize when idle** with an idle delay, **Always minimal** for a hoverable strip, and **Sync visualizer**. |
-| **Appearance** | Preview ten themes, including Wallpaper and Glass. Choose Hanging for curved shoulders at the screen edge or Floating for an adjustable top gap. Set open and closed widths, heights, and corner radii independently. |
-| **Timing** | Adjust the hover delay (250 ms), close delay (1 second), and popup duration (2.65 seconds). |
+| **Appearance** | Preview eleven themes, including Wallpaper and Glass. Choose Hanging for curved shoulders at the screen edge or Floating for an adjustable top gap. Alt+left-drag to position the notch horizontally; use Center to reset it. Set open and closed widths, heights, and corner radii independently. |
+| **Timing & motion** | Choose Classic or Soft Spring animations and adjust the hover delay, close delay and popup duration. |
 | **Display** | Choose a monitor, follow the Windows primary display, or select **Follow pointer**. |
 | **Sounds** | Enable, preview, or replace the built-in sounds for Windows notifications, prayer reminders, and Pomodoro with custom WAV files. |
 | **FPS meter** | Under **Typography**, set font size (10–32 px), weight (100–900), choose an installed font, or **Import font…** from a TTF/OTF file up to 20 MB. Imported fonts are copied into `%LOCALAPPDATA%\wi-notch\fonts` and loaded privately for HexNotch. Right-click a label in the preview or Readings list to rename it. Names are saved per reading; temperature stays in °C, power in W, and RAM/VRAM in GiB. |
@@ -194,7 +277,7 @@ In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, bri
 
 **Page dock at top** keeps page navigation above the content. Turn it off to move the dock to the bottom and show the date and time at the top.
 
-Drag any of the eight pages into position. Adjust each page’s height with its inline slider. **Reset all heights to default** restores the shared height from Appearance for visible and hidden pages. Each page has a minimum height to keep controls visible.
+Drag pages into your preferred order. Adjust each page’s height with its inline slider. **Reset all heights to default** restores the shared height from Appearance for visible and hidden pages. Each page has a minimum height to keep controls visible.
 
 Switching a page off stops its background work and releases its caches. Screen Time and Clipboard stop collecting data. Pomodoro saves elapsed focus time and pauses. Unsaved clipboard items and shelf paths remain available for the current session. Re-enabling a page restores its position.
 
@@ -221,7 +304,9 @@ Paste `%LOCALAPPDATA%\wi-notch` into File Explorer to open the data folder.
 | File | Contents |
 | --- | --- |
 | `settings.json` | Preferences, page order, shortcuts, search locations, recent apps, and favorites |
-| `calendar-tasks.json` | Tasks and completion status by date |
+| `tasks.json` | Shared Tasks and Calendar records, including priorities and due dates |
+| `calendar-tasks.json` | Legacy calendar tasks (retained for migration) |
+| `notes.json` | Notes and closed drafts |
 | `pomodoro-focus.json` | Daily focus totals and session topics |
 | `screen-time.json` | Seven days of app paths and usage totals |
 | `clipboard-history.sqlite3` | Clipboard history when persistence is enabled |

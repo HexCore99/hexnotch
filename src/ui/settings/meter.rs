@@ -28,13 +28,7 @@ pub(super) fn tip_callout(icon: &'static str, text: &'static str) -> Div {
         .py(px(8.))
         .text_size(px(12.))
         .text_color(rgb(0xe0efff))
-        .child(
-            svg()
-                .path(icon)
-                .size(px(14.))
-                .flex_none()
-                .text_color(rgb(ACCENT)),
-        )
+        .child(super::settings_icon(icon, 14.).flex_none())
         .child(div().min_w_0().child(text))
 }
 

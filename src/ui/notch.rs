@@ -153,6 +153,9 @@ impl Mode {
             | Shortcut::Meter
             | Shortcut::MeterInclude
             | Shortcut::MeterExclude
+            | Shortcut::WindowManager
+            | Shortcut::StackNext
+            | Shortcut::StackPrevious
             | Shortcut::Minimal => false,
             Shortcut::Calendar => calendar_open,
             Shortcut::Search | Shortcut::Music | Shortcut::Clipboard | Shortcut::Gifs => {
@@ -179,6 +182,7 @@ pub struct Notch {
     pub width: f32,
     pub height: f32,
 
+    pub(super) arranger: Entity<super::arrange::Manager>,
     compact_size: (f32, f32),
     hovered: bool,
     floating_hover: bool,
@@ -870,7 +874,9 @@ impl Notch {
             },
         )
         .detach();
+        let arranger = cx.new(|cx| super::arrange::Manager::new(appearance.clone(), cx));
         let mut notch = Self {
+            arranger,
             palette: style.0,
             theme_transition: super::palette::ThemeTransition::new(style.0),
             width,
@@ -1016,6 +1022,15 @@ impl Notch {
                 .update(cx, |v, w, cx| v.capture_registered(key, w, cx))
                 .unwrap_or(false)
         {
+            return;
+        }
+        if matches!(
+            key,
+            Shortcut::WindowManager | Shortcut::StackNext | Shortcut::StackPrevious
+        ) {
+            if self.appearance.read(cx).arranger.enabled {
+                self.arranger.update(cx, |m, cx| m.shortcut(key, cx));
+            }
             return;
         }
         if key == Shortcut::Meter {
@@ -1655,7 +1670,7 @@ impl Notch {
             .opacity(opacity)
             .cursor_pointer()
             .hover(|d| d.bg(rgb(theme.hover)))
-            .child(svg().path(icon).size(px(17.)).text_color(rgb(theme.ink())))
+            .child(theme.icon(icon, 17.))
             .on_press(cx.listener(move |this, _, _, cx| this.switch_page(direction, cx)))
     }
 
@@ -2557,7 +2572,10 @@ impl Notch {
                     crate::windows::window::cursor_in_client_bounds(window, bounds)
                 }));
         // Moving the notch shows its resting size, so the panel can't open under the pointer.
-        let hovered = hovered && !self.repositioning();
+        let hovered = hovered
+            && !self.repositioning()
+            && !crate::windows::arrange::moving()
+            && !self.arranger.read(cx).showing();
         if hovered {
             self.keyboard_open = false;
         }

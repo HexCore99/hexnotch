@@ -33,8 +33,6 @@ fn preview(layout: MusicLayout) -> Div {
             .size(px(diameter))
             .bg(rgb(0xffdfab))
     };
-    let icon =
-        |path: &'static str, size, color| svg().path(path).size(px(size)).text_color(rgb(color));
     let details = div()
         .flex_1()
         .min_w_0()
@@ -57,7 +55,7 @@ fn preview(layout: MusicLayout) -> Div {
         .flex()
         .items_center()
         .gap(px(6.))
-        .child(icon("previous.svg", 10., 0xffffff))
+        .child(settings_icon("previous.svg", 10.))
         .child(
             div()
                 .size(px(19.))
@@ -65,13 +63,9 @@ fn preview(layout: MusicLayout) -> Div {
                 .items_center()
                 .justify_center()
                 .when(!classic, |d| d.bg(rgb(0xffffff)).rounded_full())
-                .child(icon(
-                    "play.svg",
-                    12.,
-                    if classic { 0xffffff } else { 0x211934 },
-                )),
+                .child(crate::icons::colored("play.svg", 12., !classic)),
         )
-        .child(icon("next.svg", 10., 0xffffff));
+        .child(settings_icon("next.svg", 10.));
     let bar = |width| {
         div()
             .h(px(3.))
@@ -145,7 +139,7 @@ fn preview(layout: MusicLayout) -> Div {
                             .flex()
                             .gap(px(5.))
                             .items_center()
-                            .child(icon("volume-high.svg", 12., 0xffffff))
+                            .child(settings_icon("volume-high.svg", 12.))
                             .child(bar(28.).w(px(48.))),
                     ),
             )

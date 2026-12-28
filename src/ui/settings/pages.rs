@@ -271,10 +271,8 @@ impl Pages {
                         .items_center()
                         .justify_center()
                         .child(
-                            svg()
-                                .path(page_icon(page))
-                                .size(px(16.))
-                                .text_color(rgb(if visible { ACCENT } else { MUTED_TEXT })),
+                            super::settings_icon(page_icon(page), 16.)
+                                .when(!visible, |i| i.opacity(0.55)),
                         ),
                 )
             })
