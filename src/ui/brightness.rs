@@ -72,13 +72,7 @@ pub(super) fn brightness_bar(
         .flex()
         .items_center()
         .gap(px(10.))
-        .child(
-            svg()
-                .path("brightness.svg")
-                .size(px(18.))
-                .flex_none()
-                .text_color(rgb(theme.ink())),
-        )
+        .child(theme.icon("brightness.svg", 18.).flex_none())
         .when(frame.display != "Brightness", |row| {
             row.child(
                 div()

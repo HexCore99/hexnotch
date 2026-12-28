@@ -375,8 +375,7 @@ impl Notch {
             .child(
                 secondary_button(theme, "pomodoro-prompt-skip", true)
                     .flex_none()
-                    .text_size(px(18.0))
-                    .child("×")
+                    .child(theme.icon("x.svg", 13.))
                     .on_press(cx.listener(|notch, _, _, cx| {
                         notch.pomodoro_action(Action::SkipPrompt, cx);
                     })),
@@ -424,16 +423,14 @@ impl Notch {
             .cursor_pointer()
             .bg(rgba(0x87839632))
             .hover(|d| d.bg(rgba(0x87839666)))
-            .child(
-                svg()
-                    .path(if chart {
-                        "timer.svg"
-                    } else {
-                        "focus-chart.svg"
-                    })
-                    .size(px(17.))
-                    .text_color(rgb(theme.ink())),
-            )
+            .child(theme.icon(
+                if chart {
+                    "timer.svg"
+                } else {
+                    "focus-chart.svg"
+                },
+                17.,
+            ))
             .on_press(cx.listener(|notch, _, _, cx| {
                 notch.pomodoro.chart = !notch.pomodoro.chart;
                 notch.pomodoro.selected_day = None;
@@ -478,6 +475,7 @@ impl Notch {
             .child(
                 secondary_button(theme, "pomodoro-reset", self.pomodoro.in_cycle())
                     .text_size(px(19.0))
+                    .text_color(rgb(theme.accent()))
                     .child("↺")
                     .on_press(cx.listener(|notch, _, _, cx| {
                         if notch.pomodoro.in_cycle() {
@@ -584,12 +582,7 @@ impl Notch {
                                 .text_size(px(12.))
                                 .cursor_pointer()
                                 .hover(|d| d.bg(rgba(0x80809055)))
-                                .child(
-                                    svg()
-                                        .path("arrow-left.svg")
-                                        .size(px(14.))
-                                        .text_color(rgb(theme.ink())),
-                                )
+                                .child(theme.icon("arrow-left.svg", 14.))
                                 .child("Week")
                                 .on_press(cx.listener(|this, _, _, cx| {
                                     this.pomodoro.selected_day = None;
@@ -925,11 +918,7 @@ fn secondary_button(
 }
 
 fn picker_icon(theme: crate::ui::palette::Palette, path: &'static str) -> Svg {
-    svg()
-        .path(path)
-        .size(px(12.0))
-        .flex_none()
-        .text_color(rgb(theme.muted()))
+    theme.icon(path, 12.0).flex_none()
 }
 
 fn picker_row(

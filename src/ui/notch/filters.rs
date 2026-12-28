@@ -157,12 +157,7 @@ pub(super) fn empty(theme: Palette, icon: &'static str, label: &'static str) -> 
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        svg()
-                            .path(icon)
-                            .size(px(16.))
-                            .text_color(rgb(theme.muted())),
-                    ),
+                    .child(theme.icon(icon, 16.)),
             )
             .child(label)
         })

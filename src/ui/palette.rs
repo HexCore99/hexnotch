@@ -92,6 +92,9 @@ impl Palette {
     pub fn light(self) -> bool {
         brightness(self.base) >= 112
     }
+    pub fn icon(self, path: &'static str, size: f32) -> gpui::Svg {
+        crate::icons::colored(path, size, self.light())
+    }
     pub fn ink(self) -> u32 {
         if self.light() { 0x181922 } else { 0xffffff }
     }
@@ -232,6 +235,32 @@ mod tests {
         assert_eq!(strip.accent(), palette.accent());
         assert_eq!(strip.card, palette.card);
         assert_eq!(palette, Palette::from(Background::Glass));
+    }
+
+    #[test]
+    fn navigation_icons_stay_readable_across_themes() {
+        use crate::{appearance::NotchPage, icons};
+
+        for (theme, label) in Background::THEMES {
+            let p = Palette::from(theme);
+            let icons = NotchPage::DEFAULT_ORDER
+                .into_iter()
+                .map(icons::page_icon)
+                .chain([
+                    "calendar.svg",
+                    "bell.svg",
+                    "tiles.svg",
+                    "settings.svg",
+                    "arrow-left.svg",
+                    "arrow-right.svg",
+                ]);
+            for path in icons {
+                let tint = icons::color(path, p.light());
+                for bg in [p.base, p.card, p.control, p.hover, p.selected] {
+                    assert!(contrast(tint, bg) >= 3., "{label} {path} on {bg:06x}");
+                }
+            }
+        }
     }
 
     #[test]

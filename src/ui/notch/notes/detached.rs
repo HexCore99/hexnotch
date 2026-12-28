@@ -117,12 +117,7 @@ impl Notch {
             .gap(px(12.))
             .text_color(rgb(theme.ink()))
             .text_size(px(13.))
-            .child(
-                svg()
-                    .path("open-external.svg")
-                    .size(px(22.))
-                    .text_color(rgb(theme.accent())),
-            )
+            .child(theme.icon("open-external.svg", 22.))
             .child("Notes is open in a separate window")
             .child(
                 div()
@@ -172,12 +167,7 @@ impl Render for EditorWindow {
             .h(px(34.))
             .items_center()
             .gap(px(8.))
-            .child(
-                svg()
-                    .path("notes.svg")
-                    .size(px(18.))
-                    .text_color(rgb(theme.accent())),
-            )
+            .child(theme.icon("notes.svg", 18.))
             .child(
                 div()
                     .flex_1()
@@ -196,12 +186,7 @@ impl Render for EditorWindow {
                     } else {
                         "Keep Notes above other apps"
                     }))
-                    .child(
-                        svg()
-                            .path("menu-pin.svg")
-                            .size(px(15.))
-                            .text_color(rgb(if pinned { theme.accent() } else { theme.ink() })),
-                    )
+                    .child(theme.icon("menu-pin.svg", 15.))
                     .on_press(cx.listener(|view, _, window, cx| {
                         match crate::windows::window::pin_notes_window(window, !view.pinned) {
                             Ok(()) => {

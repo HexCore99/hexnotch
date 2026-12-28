@@ -454,6 +454,7 @@ pub enum MusicLayout {
 pub struct AppearanceSettings {
     pub meter: crate::windows::meter::Options,
     pub meter_font_file: Option<PathBuf>,
+    pub arranger: crate::tiling::Options,
     pub meter_games: crate::windows::meter::GameRules,
     pub page_heights: std::collections::BTreeMap<NotchPage, u32>,
     pub popups: Popups,
@@ -512,6 +513,7 @@ impl Default for AppearanceSettings {
         Self {
             meter: Default::default(),
             meter_font_file: None,
+            arranger: Default::default(),
             meter_games: Default::default(),
             background: Background::Black,
             minimal_color: None,
@@ -674,6 +676,7 @@ impl AppearanceSettings {
                 settings.layout.open_corners = 0;
             }
         }
+        settings.arranger.validate();
         settings.minimal_color = settings.minimal_color.filter(|color| *color <= 0xffffff);
         settings.minimal_opacity = settings.minimal_opacity.min(100);
         settings.notch_position = settings.notch_position.min(MAX_NOTCH_POSITION);
@@ -936,6 +939,7 @@ mod tests {
         let defaults = AppearanceSettings {
             meter: Default::default(),
             meter_font_file: None,
+            arranger: Default::default(),
             meter_games: Default::default(),
             background: Background::Black,
             minimal_color: None,
@@ -1265,6 +1269,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let directory = temp.path().join("wi-notch");
         let settings = AppearanceSettings {
+            arranger: Default::default(),
             meter_games: crate::windows::meter::GameRules {
                 included: vec![PathBuf::from(r"D:\Arcade\game.exe")],
                 excluded: vec![PathBuf::from(r"D:\Arcade\setup.exe")],

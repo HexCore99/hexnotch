@@ -56,6 +56,9 @@ fn title(action: Command) -> &'static str {
         Command::Meter => "Toggle FPS meter",
         Command::MeterInclude => "Mark current app as a game",
         Command::MeterExclude => "Never show for current app",
+        Command::WindowManager => "Window Manager",
+        Command::StackNext => "Next window in stack",
+        Command::StackPrevious => "Previous window in stack",
         Command::Minimal => "Toggle minimal mode",
     }
 }
@@ -184,6 +187,7 @@ impl SettingsView {
                             .text_size(px(16.))
                             .when(binding.is_some(), |d| {
                                 d.tooltip(super::tip("Clear this shortcut."))
+                                    .text_color(rgb(crate::icons::red(false)))
                                     .cursor_pointer()
                                     .hover(|d| d.bg(rgb(CONTROL_HOVER)))
                                     .child("×")

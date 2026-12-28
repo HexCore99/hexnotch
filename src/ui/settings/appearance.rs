@@ -660,9 +660,9 @@ impl AppearancePage {
                             .justify_center()
                             .rounded_md()
                             .text_size(px(17.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(ACCENT))
                             .cursor_pointer()
-                            .hover(|d| d.bg(rgb(LINE)).text_color(rgb(ACCENT)))
+                            .hover(|d| d.bg(rgb(LINE)))
                             .child("↺")
                             .on_press(cx.listener(move |this, _, _, cx| {
                                 this.apply(|s| reset(s, rows), cx)

@@ -26,13 +26,7 @@ fn option(icon: &'static str, label: impl IntoElement) -> Div {
         .flex()
         .items_center()
         .gap(px(11.))
-        .child(
-            svg()
-                .path(icon)
-                .size(px(16.))
-                .flex_none()
-                .text_color(rgb(super::ACCENT)),
-        )
+        .child(super::settings_icon(icon, 16.).flex_none())
         .child(label)
 }
 

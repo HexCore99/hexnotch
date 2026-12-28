@@ -122,13 +122,7 @@ impl PrayerPage {
                     .text_color(rgb(ACCENT))
                     .child(options[selected].0),
             )
-            .child(
-                svg()
-                    .path("chevron-down.svg")
-                    .size(px(12.0))
-                    .flex_none()
-                    .text_color(rgb(if open { ACCENT } else { MUTED_TEXT })),
-            )
+            .child(super::settings_icon("chevron-down.svg", 12.0).flex_none())
             .on_press(cx.listener(move |page, _, _, cx| {
                 page.toggle_picker(picker, selected, count, cx);
             }));

@@ -52,7 +52,11 @@ impl DisplayPage {
                     button
                         .cursor_pointer()
                         .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                        .child(if self.monitor_list_open { "▴" } else { "▾" })
+                        .child(
+                            div()
+                                .text_color(rgb(super::ACCENT))
+                                .child(if self.monitor_list_open { "▴" } else { "▾" }),
+                        )
                 })
                 .on_press_if(
                     monitor.is_some(),

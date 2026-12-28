@@ -279,12 +279,7 @@ impl Notch {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        svg()
-                            .path("hourglass.svg")
-                            .size(px(16.))
-                            .text_color(rgb(accent)),
-                    ),
+                    .child(theme.icon("hourglass.svg", 16.)),
             )
             .child(
                 div()
@@ -648,12 +643,7 @@ impl Notch {
                         .items_center()
                         .justify_center()
                         .hover(|button| button.bg(rgb(theme.hover)))
-                        .child(
-                            svg()
-                                .path("x.svg")
-                                .size(px(10.))
-                                .text_color(rgb(theme.muted())),
-                        )
+                        .child(theme.icon("x.svg", 10.))
                         .on_press(cx.listener(move |this, _, _, cx| {
                             this.timer.save_failed = update_settings(
                                 &this.appearance,

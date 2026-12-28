@@ -4,6 +4,53 @@ use gpui::{AssetSource, Div, SharedString, div, prelude::*, px, rgb, svg};
 
 pub(crate) const TOMATO_RED: u32 = 0xff5846;
 
+pub(crate) fn red(light: bool) -> u32 {
+    if light { 0xb02232 } else { 0xffa69b }
+}
+
+// SVGs are monochrome masks in GPUI. Keep each symbol's hue across surfaces,
+// using deeper shades on light backgrounds and brighter shades on dark ones.
+pub(crate) fn color(path: &str, light: bool) -> u32 {
+    let (day, night) = match path {
+        "music.svg" | "mic.svg" | "feedback.svg" | "quote.svg" => (0xb01862, 0xff9fce),
+        "timer.svg" | "calendar.svg" | "calendar-week.svg" | "task-late.svg" | "trash.svg"
+        | "volume-mute.svg" | "x.svg" => return red(light),
+        "shelf.svg" | "search-archive.svg" | "awake.svg" | "menu-pin.svg" | "focus-chart.svg" => {
+            (0x9e4008, 0xffad71)
+        }
+        "notes.svg" | "bell.svg" | "brightness.svg" | "search-star.svg" | "search-folder.svg"
+        | "menu-shield.svg" => (0x885500, 0xffd361),
+        "tasks.svg"
+        | "checklist.svg"
+        | "task-done.svg"
+        | "battery.svg"
+        | "search-spreadsheet.svg"
+        | "search-torrent.svg"
+        | "chevrons-up.svg"
+        | "play.svg"
+        | "pause.svg" => (0x08703d, 0x73e59d),
+        "controls.svg" | "prayer.svg" | "monitor.svg" | "search-image.svg"
+        | "menu-terminal.svg" | "open-external.svg" | "task-board.svg" => (0x006b63, 0x55e1cc),
+        "clock.svg" | "volume-low.svg" | "volume-medium.svg" | "volume-high.svg" | "wifi.svg"
+        | "display-fill.svg" | "task-open.svg" | "search-code.svg" => (0x006489, 0x65dbff),
+        "gif.svg" | "moon.svg" | "circle-half.svg" | "search-video.svg" | "easing-curve.svg"
+        | "list-bullets.svg" => (0x7924b8, 0xdcaeff),
+        "clipboard.svg" | "settings.svg" | "keyboard.svg" | "task-all.svg" | "next.svg"
+        | "previous.svg" | "screen-off.svg" => (0x4c3abf, 0xc0b6ff),
+        "hourglass.svg" => (0xa54400, 0xffbb47),
+        // Search, navigation arrows, links and other utility actions.
+        _ => (0x1456b7, 0x88c2ff),
+    };
+    if light { day } else { night }
+}
+
+pub(crate) fn colored(path: &'static str, size: f32, light: bool) -> gpui::Svg {
+    svg()
+        .path(path)
+        .size(px(size))
+        .text_color(rgb(color(path, light)))
+}
+
 pub(crate) struct Icons;
 
 impl AssetSource for Icons {
@@ -37,6 +84,7 @@ impl AssetSource for Icons {
             "notes.svg" => include_bytes!("../assets/icons/notes.svg"),
             "tasks.svg" => include_bytes!("../assets/icons/tasks.svg"),
             "clock.svg" => include_bytes!("../assets/icons/clock.svg"),
+            "tiles.svg" => include_bytes!("../assets/icons/tiles.svg"),
             "monitor.svg" => include_bytes!("../assets/icons/monitor.svg"),
             "calendar-week.svg" => include_bytes!("../assets/icons/calendar-week.svg"),
             "calendar.svg" => include_bytes!("../assets/icons/calendar.svg"),

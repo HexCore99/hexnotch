@@ -252,12 +252,7 @@ impl Notch {
                     .items_center()
                     .rounded_md()
                     .hover(|d| d.bg(rgba(theme.overlay(0x24))))
-                    .child(
-                        svg()
-                            .path("open-external.svg")
-                            .size(px(13.))
-                            .text_color(rgb(muted)),
-                    )
+                    .child(theme.icon("open-external.svg", 13.))
                     .on_press(cx.listener(|n, _, window, cx| {
                         n.task_manager.message =
                             task_manager::open_task_manager(window).err().map(|error| {
@@ -304,7 +299,9 @@ impl Notch {
                             div()
                                 .size(px(16.))
                                 .when_some(icon.clone(), |d, image| d.child(img(image).size_full()))
-                                .when(icon.is_none(), |d| d.text_color(rgb(muted)).child("▦")),
+                                .when(icon.is_none(), |d| {
+                                    d.child(theme.icon("display-fill.svg", 16.))
+                                }),
                         )
                         .child(
                             div()
@@ -342,6 +339,7 @@ impl Notch {
                                             )))
                                             .rounded_md()
                                             .bg(rgba(theme.overlay(0x14)))
+                                            .text_color(rgb(crate::icons::red(theme.light())))
                                             .cursor_pointer()
                                             .hover(|d| {
                                                 d.bg(rgb(0x853e49)).text_color(rgb(0xffffff))

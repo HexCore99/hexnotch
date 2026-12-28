@@ -7,6 +7,7 @@ enum Destination {
     Page(Page),
     Calendar,
     Notifications,
+    Windows,
     Settings,
 }
 
@@ -16,6 +17,7 @@ impl Destination {
             Self::Page(page) => crate::icons::page_icon(page),
             Self::Calendar => "calendar.svg",
             Self::Notifications => "bell.svg",
+            Self::Windows => "tiles.svg",
             Self::Settings => "settings.svg",
         }
     }
@@ -25,6 +27,7 @@ impl Destination {
             Self::Page(page) => page.label(),
             Self::Calendar => "Calendar",
             Self::Notifications => "Notifications",
+            Self::Windows => "Window Manager",
             Self::Settings => "Settings",
         }
     }
@@ -138,7 +141,15 @@ impl Notch {
         // With the dock at the bottom edge, a label below the icons would fall
         // outside the notch, so it opens upwards instead.
         let above = !settings.page_dock_at_top;
-        let destinations = destinations(settings).chain([Destination::Settings]);
+        let destinations = destinations(settings)
+            .chain(settings.arranger.enabled.then_some(Destination::Windows))
+            .chain([Destination::Settings]);
+        let button_width = if settings.arranger.enabled {
+            (settings.layout.open_width as f32 / (settings.visible_pages().count() + 4) as f32)
+                .min(28.)
+        } else {
+            28.
+        };
         div()
             .id("navigation")
             .flex()
@@ -151,13 +162,14 @@ impl Notch {
             }))
             .children(destinations.map(|dest| {
                 let selected = active == Some(dest);
+                let path = dest.icon();
                 div()
-                    .id(dest.icon())
+                    .id(path)
                     .when(dest == Destination::Page(Page::Gifs), |button| {
                         button.child(self.gif_hit_area(crate::windows::clipboard::GifArea::Icon))
                     })
                     .relative()
-                    .w(px(28.))
+                    .w(px(button_width))
                     .h(px(31.))
                     .rounded_md()
                     .flex()
@@ -165,12 +177,7 @@ impl Notch {
                     .justify_center()
                     .cursor_pointer()
                     .hover(|style| style.bg(rgba(theme.overlay(0x20))))
-                    .child(
-                        svg()
-                            .path(dest.icon())
-                            .size(px(16.))
-                            .text_color(rgb(if selected { theme.ink() } else { theme.muted() })),
-                    )
+                    .child(theme.icon(path, if selected { 18. } else { 16. }))
                     .when(selected, |button| {
                         button.child(
                             div()
@@ -178,7 +185,7 @@ impl Notch {
                                 .bottom(px(1.))
                                 .size(px(4.))
                                 .rounded_full()
-                                .bg(rgb(theme.accent())),
+                                .bg(rgb(crate::icons::color(path, theme.light()))),
                         )
                     })
                     .when(
@@ -311,6 +318,12 @@ impl Notch {
                 self.toggle_calendar(cx)
             }
             Destination::Notifications => self.toggle_notifications(cx),
+            Destination::Windows => {
+                self.keyboard_open = false;
+                self.suppress_hover = true;
+                self.set_mode(Mode::Compact, cx);
+                self.arranger.update(cx, |m, cx| m.dashboard(cx));
+            }
             Destination::Settings => self.open_settings(cx),
         }
     }
