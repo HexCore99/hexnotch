@@ -194,7 +194,9 @@ The speaker button mutes Windows output. The slider beside it changes system vol
 
 ### Pomodoro
 
-Choose a session name and start a 25-minute focus round. Pause, resume, stop, or reset the timer. Take a five-minute break between rounds and a 15-minute break after every fourth round.
+Choose a saved session or select **+ New session** at the top of the Pomodoro page. Enter a name and press **Enter** or **Save** to select it. Switching sessions during a round keeps the timer running and credits elapsed time to the previous session.
+
+Start a 25-minute focus round. Pause, resume, stop, or reset the timer. Take a five-minute break between rounds and a 15-minute break after every fourth round.
 
 Open the chart in the upper right to review seven days of focus time. Select a day to compare topics, choose **Week** to return, or click the timer icon to resume the timer view. Pauses and breaks are excluded. Older entries without a topic appear as **Unassigned**.
 

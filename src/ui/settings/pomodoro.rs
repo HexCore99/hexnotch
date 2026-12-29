@@ -7,6 +7,46 @@ use super::{
 };
 use crate::appearance::AppearanceSettings;
 
+fn session_name(names: &[String], value: &str) -> Result<String, &'static str> {
+    let name = value.trim();
+    if name.is_empty() {
+        return Err("Enter a name");
+    }
+    let key = name.to_lowercase();
+    if names.iter().any(|saved| saved.to_lowercase() == key) {
+        return Err("Name already in use");
+    }
+    Ok(name.to_owned())
+}
+
+pub(in crate::ui) fn add_session(
+    settings: &Entity<AppearanceSettings>,
+    value: &str,
+    cx: &mut App,
+) -> Result<String, &'static str> {
+    let name = session_name(&settings.read(cx).pomodoro_session_names, value)?;
+    let mut next = settings.read(cx).clone();
+    next.pomodoro_session_names.push(name.clone());
+    save(settings, next, cx)?;
+    Ok(name)
+}
+
+fn save(
+    settings: &Entity<AppearanceSettings>,
+    next: AppearanceSettings,
+    cx: &mut App,
+) -> Result<(), &'static str> {
+    next.save().map_err(|error| {
+        crate::diagnostic_error!("Failed to save Pomodoro settings: {error}");
+        "Couldn’t save changes"
+    })?;
+    settings.update(cx, |current, cx| {
+        *current = next;
+        cx.notify();
+    });
+    Ok(())
+}
+
 #[derive(Clone)]
 struct SessionDrag {
     index: usize,
@@ -50,26 +90,12 @@ impl PomodoroPage {
     }
 
     fn add(&mut self, cx: &mut Context<Self>) {
-        let name = self.input.read(cx).value().trim();
-        if name.is_empty() {
-            return;
-        }
-        let mut settings = self.settings.read(cx).clone();
-        let lower_name = name.to_lowercase();
-        if settings
-            .pomodoro_session_names
-            .iter()
-            .any(|label| label.to_lowercase() == lower_name)
-        {
-            self.error = Some("That session name is already in the list.");
-            cx.notify();
-            return;
-        }
-
-        settings.pomodoro_session_names.push(name.to_owned());
-        if self.save_settings(settings, cx) {
+        let value = self.input.read(cx).value().to_owned();
+        self.error = add_session(&self.settings, &value, cx).err();
+        if self.error.is_none() {
             self.input.update(cx, TextInput::clear);
         }
+        cx.notify();
     }
 
     fn remove(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -98,21 +124,9 @@ impl PomodoroPage {
         self.save_settings(settings, cx);
     }
 
-    fn save_settings(&mut self, settings: AppearanceSettings, cx: &mut Context<Self>) -> bool {
-        if let Err(error) = settings.save() {
-            crate::diagnostic_error!("Failed to save Pomodoro settings: {error}");
-            self.error = Some("Couldn’t save Pomodoro settings. Try again.");
-            cx.notify();
-            return false;
-        }
-
-        self.error = None;
-        self.settings.update(cx, |current, cx| {
-            *current = settings;
-            cx.notify();
-        });
+    fn save_settings(&mut self, settings: AppearanceSettings, cx: &mut Context<Self>) {
+        self.error = save(&self.settings, settings, cx).err();
         cx.notify();
-        true
     }
 
     fn session_row(index: usize, name: &str, cx: &Context<Self>) -> Stateful<Div> {
@@ -252,5 +266,18 @@ impl Render for PomodoroPage {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_name;
+
+    #[test]
+    fn session_names_are_trimmed_nonempty_and_unique() {
+        let saved = vec!["Reading".to_string()];
+        assert!(session_name(&saved, "  ").is_err());
+        assert!(session_name(&saved, "  READING ").is_err());
+        assert_eq!(session_name(&saved, "  Chapter 2  ").unwrap(), "Chapter 2");
     }
 }

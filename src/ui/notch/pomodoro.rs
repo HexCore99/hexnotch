@@ -6,21 +6,26 @@ use std::{
 
 use gpui::{prelude::*, *};
 
-use super::{Mode, Notch, PAGE_ARROW_WIDTH, Page, SettingsPage};
+use super::{Mode, Notch, PAGE_ARROW_WIDTH, Page};
 use crate::{
     appearance::AlertSound,
     icons::{TOMATO_RED, tomato},
+    ui::{
+        palette::Palette,
+        settings::{
+            pomodoro::add_session,
+            text_input::{TextChanged, TextInput},
+            tip,
+        },
+    },
     windows::audio::play_alert_sound,
 };
 
 pub(super) const PROMPT_HEIGHT: f32 = 38.0;
 const REMINDER_INTERVAL: Duration = Duration::from_secs(30);
 const ROUNDS: u8 = 4;
-const PURPLE: u32 = 0xcf8fec;
-const BREAK_GREEN: u32 = 0x83eea4;
-pub(super) const HEIGHT: f32 = 196.;
+const CHART_HEIGHT: f32 = 196.;
 const RING_SIZE: f32 = 146.0;
-const PICKER_HEIGHT: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -149,13 +154,24 @@ impl Timer {
 }
 
 #[derive(Default)]
+enum SessionView {
+    #[default]
+    Timer,
+    Picker(ScrollHandle),
+    New {
+        input: Entity<TextInput>,
+        error: Option<&'static str>,
+    },
+}
+
+#[derive(Default)]
 pub(super) struct Pomodoro {
     enabled: bool,
     timer: Timer,
     refresh: Option<Task<()>>,
     reminder: Option<Task<()>>,
     label: Option<String>,
-    menu_open: bool,
+    session_view: SessionView,
     chart: bool,
     selected_day: Option<chrono::NaiveDate>,
     history: super::focus_history::FocusHistory,
@@ -163,6 +179,20 @@ pub(super) struct Pomodoro {
 }
 
 impl Pomodoro {
+    pub(super) fn naming(&self) -> bool {
+        matches!(self.session_view, SessionView::New { .. })
+    }
+
+    pub(super) fn picking(&self) -> bool {
+        matches!(self.session_view, SessionView::Picker(_))
+    }
+
+    fn select_session(&mut self, name: String, now: Instant) {
+        self.checkpoint(now, true);
+        self.label = Some(name);
+        self.session_view = SessionView::Timer;
+    }
+
     pub(super) fn set_enabled(&mut self, enabled: bool) {
         if self.enabled == enabled {
             return;
@@ -181,7 +211,7 @@ impl Pomodoro {
         }
         self.refresh = None;
         self.reminder = None;
-        self.menu_open = false;
+        self.session_view = SessionView::Timer;
         self.chart = false;
         self.selected_day = None;
         if !self.history.failed {
@@ -225,9 +255,49 @@ impl Pomodoro {
 
 impl Notch {
     pub(super) fn close_pomodoro_menu(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.pomodoro.menu_open) {
+        if !matches!(self.pomodoro.session_view, SessionView::Timer) {
+            self.pomodoro.session_view = SessionView::Timer;
             cx.notify();
         }
+    }
+
+    fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        let input = cx.new(|cx| {
+            TextInput::new("new-pomodoro-name", "Session name", cx)
+                .vertical_padding(5.)
+                .in_notch(owner)
+        });
+        cx.subscribe(&input, |notch, _, _: &TextChanged, cx| {
+            if let SessionView::New { error, .. } = &mut notch.pomodoro.session_view {
+                *error = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.hotkeys.remember_focus();
+        window.activate_window();
+        input.update(cx, |field, cx| field.focus_field(window, cx));
+        self.pomodoro.session_view = SessionView::New { input, error: None };
+        cx.notify();
+    }
+
+    fn save_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SessionView::New { input, error } = &mut self.pomodoro.session_view else {
+            return;
+        };
+        let value = input.read(cx).value().to_owned();
+        match add_session(&self.appearance, &value, cx) {
+            Ok(name) => {
+                self.pomodoro.select_session(name, Instant::now());
+                window.blur(cx);
+            }
+            Err(message) => {
+                *error = Some(message);
+                input.update(cx, |field, cx| field.focus_field(window, cx));
+            }
+        }
+        cx.notify();
     }
 
     fn show_pomodoro_prompt(&mut self, cx: &mut Context<Self>) {
@@ -373,7 +443,8 @@ impl Notch {
                     })),
             )
             .child(
-                secondary_button(theme, "pomodoro-prompt-skip", true)
+                small_button("pomodoro-prompt-skip", theme)
+                    .size(px(35.))
                     .flex_none()
                     .child(theme.icon("x.svg", 13.))
                     .on_press(cx.listener(|notch, _, _, cx| {
@@ -398,14 +469,15 @@ impl Notch {
             .child(tomato(13.0).top(px(-1.0)))
     }
 
-    pub(super) fn pomodoro_panel(&self, now: Instant, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn pomodoro_panel(
+        &self,
+        now: Instant,
+        width: f32,
+        height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let timer = &self.pomodoro.timer;
         let remaining = timer.remaining(now);
-        let (symbol, action) = match timer.state {
-            State::Running(_) => ("Ⅱ", "Pause"),
-            State::Paused(_) => ("▶", "Resume"),
-            State::Ready | State::Idle | State::AwaitingChoice => ("▶", "Start"),
-        };
         let theme = self.palette;
         let chart = self.pomodoro.chart;
         let phase = match timer.phase {
@@ -413,16 +485,12 @@ impl Notch {
             Phase::ShortBreak => "Short break",
             Phase::LongBreak => "Long break",
         };
-        let toggle = div()
-            .id("pomodoro-view")
-            .size(px(30.))
-            .rounded_lg()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(rgba(0x87839632))
-            .hover(|d| d.bg(rgba(0x87839666)))
+        let toggle = small_button("pomodoro-view", theme)
+            .tooltip(tip(if chart {
+                "Back to timer"
+            } else {
+                "Focus history"
+            }))
             .child(theme.icon(
                 if chart {
                     "timer.svg"
@@ -434,119 +502,214 @@ impl Notch {
             .on_press(cx.listener(|notch, _, _, cx| {
                 notch.pomodoro.chart = !notch.pomodoro.chart;
                 notch.pomodoro.selected_day = None;
-                notch.pomodoro.menu_open = false;
+                notch.close_pomodoro_menu(cx);
                 cx.notify();
             }));
         let panel = div()
             .w(px((width - 2. * PAGE_ARROW_WIDTH).min(560.)))
-            .h(px(HEIGHT))
-            .flex();
-        if chart {
-            return self.focus_chart(panel, toggle, theme, cx);
-        }
-        let buttons = div()
+            .h(px(height))
             .flex()
-            .gap(px(7.0))
+            .flex_col()
+            .justify_center();
+        if chart {
+            return panel.child(self.focus_chart(
+                div().flex().h(px(CHART_HEIGHT)),
+                toggle,
+                theme,
+                cx,
+            ));
+        }
+        let circle = div()
+            .relative()
+            .size(px(RING_SIZE))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(3.))
+            .child(progress_ring(theme, timer.progress(now), px(5.), px(11.)))
+            .child(tomato(19.))
+            .child(
+                div()
+                    .text_size(px(32.))
+                    .line_height(px(37.))
+                    .child(countdown(remaining)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.muted()))
+                    .child(phase),
+            );
+        let controls = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .h(px(RING_SIZE))
+            .justify_between();
+        let controls = if let SessionView::Picker(scroll) = &self.pomodoro.session_view {
+            controls.child(self.pomodoro_picker_menu(scroll, cx))
+        } else {
+            controls
+                .child(self.pomodoro_picker_toggle(cx))
+                .child(round_summary(timer, now, theme))
+                .child(self.pomodoro_buttons(cx))
+        };
+        panel.child(self.pomodoro_header(toggle, height, cx)).child(
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(px(if width < 520. { 20. } else { 32. }))
+                .child(circle)
+                .child(controls),
+        )
+    }
+
+    fn pomodoro_header(&self, toggle: Stateful<Div>, height: f32, cx: &Context<Self>) -> Div {
+        let theme = self.palette;
+        let header = div()
+            .h(px(41.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .when(height >= RING_SIZE + 65., |d| {
+                d.border_b_1().border_color(rgba(theme.overlay(0x1c)))
+            });
+        if let SessionView::New { input, error } = &self.pomodoro.session_view {
+            return header
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .when(error.is_some(), |d| d.text_color(rgb(theme.warning())))
+                        .child(error.unwrap_or("New session")),
+                )
+                .child(div().flex_1().min_w_0().child(input.clone()))
+                .child(
+                    timer_button("save-pomodoro-name")
+                        .h(px(30.))
+                        .px(px(14.))
+                        .bg(rgb(theme.accent()))
+                        .text_color(rgb(theme.on_accent()))
+                        .text_size(px(13.))
+                        .hover(move |d| d.bg(rgb(theme.accent_hover())))
+                        .cursor_pointer()
+                        .child("Save")
+                        .on_press(cx.listener(|n, _, window, cx| n.save_session(window, cx))),
+                )
+                .child(
+                    small_button("cancel-pomodoro-name", theme)
+                        .child(theme.icon("x.svg", 14.))
+                        .tooltip(tip("Cancel"))
+                        .on_press(cx.listener(|n, _, window, cx| {
+                            n.close_pomodoro_menu(cx);
+                            window.blur(cx);
+                        })),
+                )
+                .capture_key_down(cx.listener(|n, event: &KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "enter" => n.save_session(window, cx),
+                        "escape" => {
+                            n.close_pomodoro_menu(cx);
+                            window.blur(cx);
+                        }
+                        _ => return,
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }));
+        }
+        header
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Pomodoro"),
+            )
+            .child(
+                timer_button("add-pomodoro-name")
+                    .h(px(30.))
+                    .gap(px(6.))
+                    .px(px(11.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgba(theme.accent() << 8 | 0x21))
+                    .hover(move |d| d.bg(rgb(theme.selected)))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .relative()
+                            .top(px(-1.))
+                            .text_color(rgb(theme.accent()))
+                            .text_size(px(16.))
+                            .child("+"),
+                    )
+                    .child("New session")
+                    .on_press(cx.listener(|n, _, window, cx| n.new_session(window, cx))),
+            )
+            .child(toggle)
+    }
+
+    fn pomodoro_buttons(&self, cx: &Context<Self>) -> Div {
+        let theme = self.palette;
+        let timer = &self.pomodoro.timer;
+        let (symbol, action) = match timer.state {
+            State::Running(_) => ("pause.svg", "Pause"),
+            State::Paused(_) => ("play.svg", "Resume"),
+            _ if timer.phase == Phase::Focus => ("play.svg", "Start focus"),
+            _ => ("play.svg", "Start break"),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(7.))
             .child(
                 timer_button("pomodoro-start-pause")
-                    .when(self.pomodoro.menu_open, |d| d.justify_start().pl(px(18.)))
                     .flex_1()
-                    .gap(px(6.0))
+                    .gap(px(8.))
+                    .h(px(38.))
+                    .rounded(px(10.))
                     .bg(rgb(theme.accent()))
                     .text_color(rgb(theme.on_accent()))
                     .cursor_pointer()
-                    .hover(|button| button.bg(rgb(theme.accent_hover())))
-                    .text_size(px(13.0))
-                    .child(div().text_size(px(10.0)).child(symbol))
+                    .hover(move |d| d.bg(rgb(theme.accent_hover())))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(theme.icon(symbol, 13.).text_color(rgb(theme.on_accent())))
                     .child(action)
-                    .on_press(cx.listener(|notch, _, _, cx| {
-                        notch.pomodoro_action(Action::Toggle, cx);
-                    })),
+                    .on_press(cx.listener(|n, _, _, cx| n.pomodoro_action(Action::Toggle, cx))),
             )
-            .child(
-                secondary_button(theme, "pomodoro-stop", self.pomodoro.in_cycle())
-                    .child(div().size(px(9.0)).bg(rgb(theme.ink())))
-                    .on_press(cx.listener(|notch, _, _, cx| {
-                        if notch.pomodoro.in_cycle() {
-                            notch.pomodoro_action(Action::Stop, cx);
-                        }
-                    })),
-            )
-            .child(
-                secondary_button(theme, "pomodoro-reset", self.pomodoro.in_cycle())
-                    .text_size(px(19.0))
-                    .text_color(rgb(theme.accent()))
-                    .child("↺")
-                    .on_press(cx.listener(|notch, _, _, cx| {
-                        if notch.pomodoro.in_cycle() {
-                            notch.pomodoro_action(Action::Reset, cx);
-                        }
-                    })),
-            );
-        panel
-            .items_center()
-            .gap(px(25.))
-            .child(
-                div()
-                    .relative()
-                    .size(px(RING_SIZE))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(3.))
-                    .child(progress_ring(theme, timer.progress(now), px(5.), px(11.)))
-                    .child(tomato(19.))
-                    .child(
-                        div()
-                            .text_size(px(32.))
-                            .line_height(px(37.))
-                            .child(countdown(remaining)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.muted()))
-                            .child(phase),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h(px(164.))
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_size(px(21.)).child("Pomodoro"))
-                            .child(toggle),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.muted()))
-                            .child(format!("Round {} of {}", timer.round(), ROUNDS))
-                            .child(focus_rounds(timer, now)),
-                    )
-                    .child(
-                        self.pomodoro_picker_toggle(cx)
-                            .when(self.pomodoro.menu_open, |d| d.opacity(0.48)),
-                    )
-                    .child(buttons.when(self.pomodoro.menu_open, |d| d.opacity(0.48)))
-                    .when(self.pomodoro.menu_open, |d| {
-                        d.child(self.pomodoro_picker_menu(cx))
-                    }),
-            )
+            .when(self.pomodoro.in_cycle(), |d| {
+                d.child(
+                    small_button("pomodoro-reset", theme)
+                        .size(px(38.))
+                        .tooltip(tip("Reset this timer"))
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .text_color(rgb(theme.accent()))
+                                .child("↺"),
+                        )
+                        .on_press(cx.listener(|n, _, _, cx| n.pomodoro_action(Action::Reset, cx))),
+                )
+                .child(
+                    small_button("pomodoro-stop", theme)
+                        .size(px(38.))
+                        .tooltip(tip("Stop and clear all rounds"))
+                        .child(
+                            div()
+                                .size(px(11.))
+                                .rounded(px(2.))
+                                .bg(rgb(crate::icons::red(theme.light()))),
+                        )
+                        .on_press(cx.listener(|n, _, _, cx| n.pomodoro_action(Action::Stop, cx))),
+                )
+            })
     }
 
     fn focus_chart(
@@ -752,133 +915,119 @@ impl Notch {
         let selected = self.pomodoro.label.as_ref().or_else(|| names.first());
         div()
             .id("pomodoro-picker-toggle")
-            .w_full()
-            .min_w(px(0.0))
-            .h(px(PICKER_HEIGHT))
-            .px(px(7.0))
+            .h(px(36.))
+            .px(px(10.))
+            .rounded(px(9.))
+            .gap(px(9.))
             .flex()
             .items_center()
-            .gap(px(5.0))
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.control))
-            .text_color(rgb(theme.ink()))
-            .hover(|button| button.bg(rgb(theme.hover)))
-            .cursor_pointer()
-            .text_size(px(13.0))
-            .line_height(px(16.0))
-            .child(picker_icon(theme, "list-bullets.svg"))
+            .bg(rgb(theme.card))
+            .text_size(px(16.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(theme.icon("list-bullets.svg", 17.).flex_none())
             .child(
-                div().flex_1().min_w(px(0.0)).truncate().child(
-                    selected
-                        .cloned()
-                        .unwrap_or_else(|| "Choose session".to_owned()),
-                ),
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(selected.cloned().unwrap_or_else(|| "Unassigned".to_owned())),
             )
-            .child(picker_icon(theme, "chevron-down.svg"))
-            .on_press(cx.listener(|notch, _, _, cx| {
-                notch.pomodoro.menu_open = true;
-                cx.notify();
-            }))
+            .when(!self.pomodoro.naming(), |d| {
+                d.hover(move |d| d.bg(rgb(theme.hover)))
+                    .cursor_pointer()
+                    .when(!names.is_empty(), |d| {
+                        d.child(theme.icon("chevron-down.svg", 14.).flex_none())
+                    })
+                    .on_press(cx.listener(|n, _, window, cx| {
+                        let names = &n.appearance.read(cx).pomodoro_session_names;
+                        if names.is_empty() {
+                            n.new_session(window, cx);
+                            return;
+                        }
+                        let scroll = ScrollHandle::new();
+                        if let Some(i) = names
+                            .iter()
+                            .position(|name| Some(name) == n.pomodoro.label.as_ref())
+                        {
+                            scroll.scroll_to_item(i);
+                        }
+                        n.pomodoro.session_view = SessionView::Picker(scroll);
+                        cx.notify();
+                    }))
+            })
     }
 
-    fn pomodoro_picker_menu(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn pomodoro_picker_menu(&self, scroll: &ScrollHandle, cx: &Context<Self>) -> Stateful<Div> {
         let theme = self.palette;
         let names = &self.appearance.read(cx).pomodoro_session_names;
         let selected = self.pomodoro.label.as_ref().or_else(|| names.first());
         div()
             .id("pomodoro-picker-menu")
-            .absolute()
-            .top(px(36.0))
-            .right(px(0.0))
-            .w(px(148.0))
-            .h(px(128.0))
-            .shadow_lg()
+            .h_full()
             .flex()
             .flex_col()
-            .rounded_md()
-            .overflow_hidden()
-            .occlude()
-            .bg(rgb(theme.control))
-            .text_color(rgb(theme.ink()))
-            .border_1()
-            .border_color(rgb(theme.border))
-            .text_size(px(13.0))
-            .line_height(px(16.0))
-            .on_mouse_down_out(cx.listener(|notch, _, _, cx| notch.close_pomodoro_menu(cx)))
+            .rounded(px(10.))
+            .bg(rgb(theme.card))
+            .p(px(4.))
+            .text_size(px(13.))
+            .on_mouse_down_out(cx.listener(|n, _, _, cx| {
+                if n.pomodoro.picking() {
+                    n.close_pomodoro_menu(cx);
+                }
+            }))
             .child(
                 div()
-                    .h(px(26.0))
+                    .h(px(26.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pl(px(8.0))
-                    .pr(px(3.0))
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
+                    .pl(px(8.))
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.muted()))
+                    .child("Sessions")
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .child(picker_icon(theme, "list-bullets.svg"))
-                            .child("Sessions"),
-                    )
-                    .child(
-                        div()
-                            .id("close-pomodoro-picker")
-                            .size(px(20.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|button| button.bg(rgb(theme.hover)))
-                            .child(picker_icon(theme, "x.svg"))
-                            .on_press(cx.listener(|notch, _, _, cx| {
-                                notch.close_pomodoro_menu(cx);
-                            })),
+                        small_button("close-pomodoro-picker", theme)
+                            .size(px(24.))
+                            .child(theme.icon("x.svg", 12.))
+                            .on_press(cx.listener(|n, _, _, cx| n.close_pomodoro_menu(cx))),
                     ),
             )
-            .child(
+            .child(crate::ui::scrollbar::with_scroll_handle(
+                theme,
+                "pomodoro-sessions-scroll",
                 div()
                     .id("pomodoro-picker-names")
+                    .track_scroll(scroll)
                     .flex_1()
-                    .min_h(px(0.0))
+                    .min_w_0()
+                    .h_full()
                     .overflow_y_scroll()
-                    .when(names.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .p(px(8.0))
-                                .text_color(rgb(theme.muted()))
-                                .child("No saved sessions"),
-                        )
-                    })
                     .children(names.iter().enumerate().map(|(index, name)| {
-                        let row = picker_row(theme, index, name)
-                            .when(Some(name) == selected, |row| {
-                                row.text_color(rgb(theme.accent()))
-                            });
-                        let name = name.clone();
-                        row.on_press(cx.listener(move |notch, _, _, cx| {
-                            notch.pomodoro.checkpoint(Instant::now(), true);
-                            notch.pomodoro.label = Some(name.clone());
-                            notch.close_pomodoro_menu(cx);
-                        }))
+                        let active = Some(name) == selected;
+                        let label = name.clone();
+                        div()
+                            .id(("pomodoro-name", index))
+                            .h(px(28.))
+                            .px(px(9.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .when(active, |d| {
+                                d.bg(rgb(theme.selected)).font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .hover(move |d| d.bg(rgb(theme.hover)))
+                            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                            .when(active, |d| d.child(theme.icon("task-done.svg", 14.)))
+                            .on_press(cx.listener(move |n, _, _, cx| {
+                                n.pomodoro.select_session(label.clone(), Instant::now());
+                                cx.notify();
+                            }))
                     })),
-            )
-            .child(
-                picker_row(theme, "add-pomodoro-name", "+ Add")
-                    .h(px(26.0))
-                    .border_t_1()
-                    .border_color(rgb(theme.border))
-                    .on_press(cx.listener(|notch, _, _, cx| {
-                        notch.close_pomodoro_menu(cx);
-                        notch.open_settings_page(Some(SettingsPage::Pomodoro), cx);
-                    })),
-            )
+                scroll,
+            ))
     }
 }
 
@@ -900,106 +1049,74 @@ fn timer_button(id: &'static str) -> Stateful<Div> {
         .rounded_lg()
 }
 
-fn secondary_button(
-    theme: crate::ui::palette::Palette,
-    id: &'static str,
-    enabled: bool,
-) -> Stateful<Div> {
+fn small_button(id: &'static str, theme: Palette) -> Stateful<Div> {
     timer_button(id)
-        .w(px(35.0))
+        .size(px(30.))
         .bg(rgb(theme.control))
-        .text_color(rgb(theme.ink()))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(theme.hover)))
-        })
-        .when(!enabled, |button| button.opacity(0.45))
-}
-
-fn picker_icon(theme: crate::ui::palette::Palette, path: &'static str) -> Svg {
-    theme.icon(path, 12.0).flex_none()
-}
-
-fn picker_row(
-    theme: crate::ui::palette::Palette,
-    id: impl Into<ElementId>,
-    label: &str,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(23.0))
-        .px(px(8.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .hover(|style| style.bg(rgb(theme.hover)))
         .cursor_pointer()
-        .child(div().min_w(px(0.0)).truncate().child(label.to_owned()))
+        .hover(move |d| d.bg(rgb(theme.hover)))
 }
 
-fn focus_rounds(timer: &Timer, now: Instant) -> Div {
-    let mut row = div().flex().flex_none().items_center().gap(px(1.0));
-    for round in 1..=ROUNDS {
-        let complete = round <= timer.completed_rounds;
-        let color = if complete {
-            0x8e60a8
-        } else if round == timer.round() {
-            PURPLE
+fn round_summary(timer: &Timer, now: Instant, theme: Palette) -> Div {
+    let long_break = timer.phase == Phase::LongBreak;
+    let round = if long_break { ROUNDS } else { timer.round() };
+    let next = match timer.phase {
+        Phase::Focus if round == ROUNDS => "Next · 15 min break",
+        Phase::Focus => "Next · 5 min break",
+        _ => "Next · 25 min focus",
+    };
+    let mut progress = div().flex().items_center().gap(px(5.));
+    let green = crate::icons::color("task-done.svg", theme.light());
+    for i in 1..=ROUNDS {
+        let finished = long_break || i <= timer.completed_rounds;
+        let current = timer.phase == Phase::Focus && i == round;
+        progress = progress.child(div().flex_1().h(px(6.)).rounded_full().bg(rgb(if finished {
+            green
+        } else if current {
+            theme.accent()
         } else {
-            0x68656d
-        };
-        row = row.child(
-            div()
-                .size(px(8.0))
-                .rounded_full()
-                .border_1()
-                .border_color(rgb(color))
-                .when(complete, |dot| dot.bg(rgb(color))),
-        );
-        if round < ROUNDS {
-            row = row.child(break_connector(timer.break_progress(round, now)));
+            theme.border
+        })));
+        if i < ROUNDS {
+            let fraction = if long_break {
+                1.
+            } else {
+                timer.break_progress(i, now)
+            };
+            progress = progress.child(
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(rgb(theme.border))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .w(relative(fraction))
+                            .bg(rgb(green)),
+                    ),
+            );
         }
     }
-    row
-}
-
-fn break_connector(progress: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| {
-            let at = |x, y| bounds.origin + point(px(x), px(y));
-            let mut connector = PathBuilder::fill();
-            connector.move_to(at(0.0, 0.0));
-            connector.curve_to(at(10.0, 0.0), at(5.0, 3.5));
-            connector.line_to(at(10.0, 6.0));
-            connector.curve_to(at(0.0, 6.0), at(5.0, 2.5));
-            connector.close();
-            if let Ok(path) = connector.build() {
-                if progress >= 1.0 {
-                    window.paint_path(path, rgb(BREAK_GREEN));
-                } else if progress > 0.0 {
-                    window.paint_path(path.clone(), rgb(0x68656d));
-                    let fill_bounds = Bounds::new(
-                        bounds.origin,
-                        size(bounds.size.width * progress, bounds.size.height),
-                    );
-                    window.with_content_mask(
-                        Some(ContentMask {
-                            bounds: fill_bounds,
-                        }),
-                        |window| {
-                            window.paint_path(path, rgb(BREAK_GREEN));
-                        },
-                    );
-                } else {
-                    window.paint_path(path, rgb(0x68656d));
-                }
-            }
-        },
-    )
-    .w(px(10.0))
-    .h(px(6.0))
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("Round {round} of {ROUNDS}")),
+                )
+                .child(div().text_color(rgb(theme.muted())).child(next)),
+        )
+        .child(progress)
 }
 
 fn progress_ring(
@@ -1123,6 +1240,36 @@ mod tests {
                 .sum::<u64>(),
             7
         );
+    }
+
+    #[test]
+    fn selecting_a_new_session_keeps_the_timer_and_splits_focus_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pom = super::Pomodoro {
+            history: super::super::focus_history::FocusHistory::load(Some(
+                dir.path().join("usage.json"),
+            )),
+            label: Some("Reading".into()),
+            focus_remaining: Some(1500),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        pom.timer.apply(Action::Toggle, now);
+        let running = pom.timer.state;
+        pom.select_session("Writing".into(), now + Duration::from_secs(10));
+        assert_eq!(pom.timer.state, running);
+        pom.checkpoint(now + Duration::from_secs(17), true);
+        let today = chrono::Local::now().date_naive();
+        let seconds = |name: &str| {
+            pom.history
+                .week(today)
+                .iter()
+                .flat_map(|(day, _)| pom.history.topics(*day))
+                .filter_map(|(topic, s)| (topic == name).then_some(s))
+                .sum::<u64>()
+        };
+        assert_eq!(seconds("Reading"), 10);
+        assert_eq!(seconds("Writing"), 7);
     }
 
     #[test]
