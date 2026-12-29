@@ -3,12 +3,13 @@ use super::motion::PressFeedback;
 use super::slider::{Drag, SliderPage};
 use super::{save_error, update_settings};
 use crate::appearance::{AmbientStyle, AppearanceSettings, Background, CENTERED_NOTCH, Layout};
+use crate::notch_geometry::Edge;
 use gpui::{prelude::*, *};
 use std::time::Instant;
 
 const ROWS: [(&str, u32, u32); 7] = [
-    ("Width", 150, 320),
-    ("Height", 30, 54),
+    ("Length", 150, 320),
+    ("Thickness", 30, 54),
     ("Width", 480, crate::notch_geometry::MAX_OPEN_WIDTH),
     (
         "Height",
@@ -17,7 +18,7 @@ const ROWS: [(&str, u32, u32); 7] = [
     ),
     ("Corner radius", 0, 28),
     ("Corner radius", 0, 48),
-    ("Gap from top", 0, 24),
+    ("Gap from edge", 0, 24),
 ];
 
 pub(super) fn parse_color(input: &str) -> Option<u32> {
@@ -199,39 +200,56 @@ impl SliderPage for AppearancePage {
     }
 }
 
-fn preview(l: Layout, gap: u32, theme: Background, open: bool, ambient: AmbientStyle) -> Div {
+fn preview(
+    l: Layout,
+    gap: u32,
+    theme: Background,
+    open: bool,
+    ambient: AmbientStyle,
+    edge: Edge,
+) -> Div {
     let (w, h, r, scale) = if open {
         (l.open_width, l.open_height, l.open_corners, 0.15)
     } else {
         (l.closed_width, l.closed_height, l.closed_corners, 0.48)
     };
+    let vertical = edge.vertical();
+    let scale = if vertical && !open {
+        (68. / w as f32).min(scale)
+    } else {
+        scale
+    };
+    let (width, height) = if open { (w, h) } else { edge.axes((w, h)) };
     let radius = px(r as f32 * scale);
+    let inset = px(if l.floating {
+        6. + gap.min(24) as f32 * 0.5
+    } else {
+        0.
+    });
     div()
         .flex_1()
         .h_full()
         .flex()
-        .flex_col()
         .items_center()
-        .pt(px(if l.floating {
-            6. + gap.min(24) as f32 * 0.5
-        } else {
-            0.
-        }))
+        .when(!vertical, |d| d.flex_col())
+        .when(matches!(edge, Edge::Right | Edge::Bottom), |d| {
+            d.justify_end()
+        })
+        .when(vertical, |d| d.px(inset))
+        .when(!vertical, |d| d.py(inset))
         .child(
             div()
-                .w(px(w as f32 * scale))
-                .h(px(h as f32 * scale))
+                .w(px(width as f32 * scale))
+                .h(px(height as f32 * scale))
                 .flex()
                 .items_center()
-                .rounded_b(radius)
                 .relative()
-                .when(l.floating, |d| d.rounded_t(radius))
+                .map(|d| crate::ui::notch::round_notch(d, radius, edge, l.floating))
                 .when(!l.floating, |d| {
                     d.child(
-                        crate::ui::notch::shoulders(12. * scale, theme.into())
-                            .top(px(0.))
-                            .left(px(0.))
-                            .w_full(),
+                        crate::ui::notch::shoulders(12. * scale, theme.into(), edge)
+                            .top_0()
+                            .left_0(),
                     )
                 })
                 .bg(rgba(crate::ui::palette::Palette::from(theme).fill()))
@@ -253,7 +271,14 @@ fn preview(l: Layout, gap: u32, theme: Background, open: bool, ambient: AmbientS
                             ),
                     )
                 })
-                .when(!open, |d| {
+                .when(!open && vertical, |d| {
+                    d.flex_col()
+                        .justify_center()
+                        .text_size(px((27. * scale).min(10.)))
+                        .child("12")
+                        .child("08")
+                })
+                .when(!open && !vertical, |d| {
                     d.justify_center()
                         .child("12:08")
                         .when(ambient != AmbientStyle::None, |d| {
@@ -318,29 +343,36 @@ impl AppearancePage {
             (0xff94c7, "Pink"),
             (0x9b88f8, "Violet"),
         ];
+        let edge = self.appearance.read(cx).notch_edge;
         let preview = div()
             .w(px(94.))
             .h(px(32.))
             .rounded_md()
             .bg(rgb(0x41496a))
             .flex()
-            .justify_center()
-            .items_start()
+            .items_center()
+            .when(!edge.vertical(), |d| d.flex_col())
+            .when(matches!(edge, Edge::Right | Edge::Bottom), |d| {
+                d.justify_end()
+            })
+            .when(floating, |d| d.p(px(5.)))
             .child(
                 div()
                     .relative()
-                    .mt(px(if floating { 5. } else { 0. }))
-                    .w(px(64.))
-                    .h(px(8.))
-                    .rounded_b(px(4.))
-                    .when(floating, |d| d.rounded_t(px(4.)))
+                    .when(edge.vertical(), |d| d.w(px(5.)).h(px(19.)))
+                    .when(!edge.vertical(), |d| d.w(px(64.)).h(px(8.)))
+                    .map(|d| crate::ui::notch::round_notch(d, px(4.), edge, floating))
                     .bg(rgba(palette.fill()))
                     .when(!floating, |d| {
                         d.child(
-                            crate::ui::notch::shoulders(8., palette)
-                                .top_0()
-                                .left_0()
-                                .w_full(),
+                            crate::ui::notch::shoulders(
+                                if edge.vertical() { 4. } else { 8. },
+                                palette,
+                                edge,
+                            )
+                            .top_0()
+                            .left_0()
+                            .w_full(),
                         )
                     }),
             );
@@ -561,6 +593,47 @@ impl AppearancePage {
             )
     }
 
+    fn edge_picker(edge: Edge, cx: &Context<Self>) -> Div {
+        super::setting_row(
+            div().child("Screen edge"),
+            div()
+                .flex()
+                .gap(px(3.))
+                .rounded_lg()
+                .bg(rgb(super::CONTROL_BACKGROUND))
+                .p(px(3.))
+                .children(
+                    [
+                        (Edge::Top, "Top"),
+                        (Edge::Bottom, "Bottom"),
+                        (Edge::Left, "Left"),
+                        (Edge::Right, "Right"),
+                    ]
+                    .map(|(choice, label)| {
+                        let selected = choice == edge;
+                        div()
+                            .id(label)
+                            .w(px(65.))
+                            .h(px(30.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .rounded_md()
+                            .text_size(px(13.))
+                            .text_color(rgb(if selected { 0xffffff } else { MUTED }))
+                            .when(selected, |d| d.bg(rgb(0x324b69)))
+                            .when(!selected, |d| d.hover(|d| d.bg(rgb(super::CONTROL_HOVER))))
+                            .child(label)
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                this.apply(|s| s.notch_edge = choice, cx)
+                            }))
+                    }),
+                ),
+        )
+        .h(px(54.))
+    }
+
     fn notch_position(position: u32, cx: &Context<Self>) -> Div {
         let moved = position != CENTERED_NOTCH;
         super::setting_row(
@@ -704,35 +777,45 @@ impl Render for AppearancePage {
         let v = values(layout, gap);
         super::page_stack()
             .child(Self::track_drag(cx))
-            .child(
-                div()
-                    .flex()
-                    .h(px(90.))
-                    .flex_none()
-                    .rounded_lg()
-                    .overflow_hidden()
-                    .bg(linear_gradient(
-                        125.,
-                        linear_color_stop(rgb(0x41496a), 0.),
-                        linear_color_stop(rgb(0x254753), 1.),
-                    ))
-                    .children([(false, "Closed"), (true, "Open")].map(|(open, label)| {
-                        div()
-                            .flex_1()
-                            .relative()
-                            .flex()
-                            .justify_center()
-                            .child(preview(layout, gap, theme, open, s.ambient))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .bottom(px(6.))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(0xe1e2ec))
-                                    .child(label),
-                            )
-                    })),
-            )
+            .child(div().flex().h(px(90.)).flex_none().gap(px(8.)).children(
+                [(false, "Closed"), (true, "Open")].map(|(open, label)| {
+                    div()
+                        .flex_1()
+                        .relative()
+                        .flex()
+                        .rounded_lg()
+                        .overflow_hidden()
+                        .bg(linear_gradient(
+                            125.,
+                            linear_color_stop(rgb(0x41496a), 0.),
+                            linear_color_stop(rgb(0x254753), 1.),
+                        ))
+                        .justify_center()
+                        .child(preview(layout, gap, theme, open, s.ambient, s.notch_edge))
+                        .child(
+                            div()
+                                .absolute()
+                                .when(s.notch_edge == Edge::Bottom, |d| d.top(px(6.)))
+                                .when(s.notch_edge != Edge::Bottom, |d| d.bottom(px(6.)))
+                                .text_size(px(11.))
+                                .text_color(rgb(0xe1e2ec))
+                                .child(label),
+                        )
+                }),
+            ))
+            .child(super::setting_group(
+                "Position",
+                [
+                    Self::edge_picker(s.notch_edge, cx),
+                    Self::notch_position(s.notch_position, cx),
+                ]
+                .into_iter()
+                .chain(
+                    layout
+                        .floating
+                        .then(|| div().p(px(12.)).child(Self::control(6, gap, cx))),
+                ),
+            ))
             .child(
                 div()
                     .flex()
@@ -761,14 +844,6 @@ impl Render for AppearancePage {
                     .child(Self::column("Closed notch", CLOSED, &v, cx))
                     .child(Self::column("Open notch", OPEN, &v, cx)),
             )
-            .child(super::setting_group(
-                "Position",
-                std::iter::once(Self::notch_position(s.notch_position, cx)).chain(
-                    layout
-                        .floating
-                        .then(|| div().p(px(12.)).child(Self::control(6, gap, cx))),
-                ),
-            ))
             .when(self.save_failed, |d| d.child(save_error()))
     }
 }

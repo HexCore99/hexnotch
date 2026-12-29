@@ -23,6 +23,7 @@ pub struct Monitor {
     pub device: String,
     device_path: Option<String>,
     pub bounds: Bounds<Pixels>,
+    pub work_area: Bounds<Pixels>,
     pub scale: f32,
     pub primary: bool,
 }
@@ -115,7 +116,15 @@ fn read_monitor(index: u32, handle: HMONITOR) -> Option<Monitor> {
         GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).ok()?;
     }
     let scale = dpi_x as f32 / USER_DEFAULT_SCREEN_DPI as f32;
-    let rect = info.monitorInfo.rcMonitor;
+    let logical = |rect: RECT| {
+        Bounds::new(
+            point(px(rect.left as f32 / scale), px(rect.top as f32 / scale)),
+            size(
+                px((rect.right - rect.left) as f32 / scale),
+                px((rect.bottom - rect.top) as f32 / scale),
+            ),
+        )
+    };
     let device = String::from_utf16_lossy(&info.szDevice);
     Some(Monitor {
         index,
@@ -126,13 +135,8 @@ fn read_monitor(index: u32, handle: HMONITOR) -> Option<Monitor> {
             .trim_end_matches('\0')
             .trim_start_matches(r"\\.\")
             .to_owned(),
-        bounds: Bounds::new(
-            point(px(rect.left as f32 / scale), px(rect.top as f32 / scale)),
-            size(
-                px((rect.right - rect.left) as f32 / scale),
-                px((rect.bottom - rect.top) as f32 / scale),
-            ),
-        ),
+        bounds: logical(info.monitorInfo.rcMonitor),
+        work_area: logical(info.monitorInfo.rcWork),
         scale,
         primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
     })
@@ -172,6 +176,7 @@ mod tests {
             device: "DISPLAY2".into(),
             device_path: Some("monitor-path-b".into()),
             bounds: Bounds::new(point(px(-1280.0), px(0.0)), size(px(1280.0), px(720.0))),
+            work_area: Bounds::default(),
             scale: 1.5,
             primary: false,
         };
@@ -220,6 +225,7 @@ mod tests {
             device: "DISPLAY1".into(),
             device_path: Some("monitor-path-a".into()),
             bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0))),
+            work_area: Bounds::default(),
             scale: 1.0,
             primary: true,
         };

@@ -470,7 +470,8 @@ pub struct AppearanceSettings {
     pub clipboard: ClipboardSettings,
     pub notification_sounds: NotificationSounds,
     pub top_gap: u32,
-    /// Where the notch's center sits along the top edge, in thousandths of the usable width.
+    pub notch_edge: crate::notch_geometry::Edge,
+    /// Position in thousandths of the travel along the selected edge.
     pub notch_position: u32,
     #[serde(default)]
     pub brightness_display: Option<String>,
@@ -527,6 +528,7 @@ impl Default for AppearanceSettings {
             clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
             top_gap: 1,
+            notch_edge: Default::default(),
             notch_position: CENTERED_NOTCH,
             page_heights: Default::default(),
             brightness_display: None,
@@ -579,13 +581,25 @@ impl AppearanceSettings {
         }
     }
 
-    /// The notch's position along the top edge: 0 at the far left, 1 at the far right.
+    /// The notch's position along the edge, from left to right or top to bottom.
     pub fn position(&self) -> f32 {
         self.notch_position.min(MAX_NOTCH_POSITION) as f32 / MAX_NOTCH_POSITION as f32
     }
 
-    /// The resting notch's width including attached shoulders, which sets how
-    /// far it can move along the top edge.
+    /// The existing dock preference selects the attached or opposite edge.
+    pub fn dock_edge(&self) -> crate::notch_geometry::Edge {
+        use crate::notch_geometry::Edge::*;
+        match (self.notch_edge, self.page_dock_at_top) {
+            (edge, true) => edge,
+            (Top, false) => Bottom,
+            (Bottom, false) => Top,
+            (Left, false) => Right,
+            (Right, false) => Left,
+        }
+    }
+
+    /// The resting notch's length including attached shoulders, which sets how
+    /// far it can move along the selected edge.
     pub fn resting_span(&self) -> f32 {
         let shoulders = if self.layout.floating { 0. } else { 24. };
         self.layout.closed_width as f32 + shoulders
@@ -801,6 +815,32 @@ mod tests {
     }
 
     #[test]
+    fn edge_migration_and_dock_direction() -> io::Result<()> {
+        use crate::notch_geometry::Edge::*;
+        let dir = tempfile::tempdir()?;
+        for json in [
+            r#"{"notch_position":100}"#,
+            r#"{"notch_edge":"unknown","notch_position":100}"#,
+        ] {
+            fs::write(dir.path().join("settings.json"), json)?;
+            let settings = AppearanceSettings::load_from(dir.path());
+            assert_eq!(settings.notch_edge, Top);
+            assert_eq!(settings.notch_position, 100);
+        }
+        for (edge, opposite) in [(Top, Bottom), (Bottom, Top), (Left, Right), (Right, Left)] {
+            let mut settings = AppearanceSettings {
+                notch_edge: edge,
+                ..Default::default()
+            };
+            settings.save_to(dir.path())?;
+            assert_eq!(AppearanceSettings::load_from(dir.path()).dock_edge(), edge);
+            settings.page_dock_at_top = false;
+            assert_eq!(settings.dock_edge(), opposite);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn notch_position_defaults_to_center_clamps_and_survives_restart() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         fs::write(dir.path().join("settings.json"), r#"{"top_gap":0}"#)?;
@@ -953,6 +993,7 @@ mod tests {
             clipboard: ClipboardSettings::default(),
             notification_sounds: NotificationSounds::default(),
             top_gap: 1,
+            notch_edge: Default::default(),
             notch_position: CENTERED_NOTCH,
             page_heights: Default::default(),
             brightness_display: None,
@@ -1310,6 +1351,7 @@ mod tests {
                 ..Default::default()
             },
             top_gap: 125,
+            notch_edge: crate::notch_geometry::Edge::Right,
             notch_position: 240,
             page_heights: Default::default(),
             brightness_display: Some("DISPLAY1".into()),

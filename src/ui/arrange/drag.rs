@@ -7,12 +7,46 @@ pub(super) const COLS: usize = 5;
 pub(super) const TOP: f32 = 36.;
 pub(super) const HEIGHT: f32 = 52.;
 pub(super) const SWAP: f32 = 130.;
-pub(super) fn left(screen: &Screen, settings: &AppearanceSettings) -> f32 {
-    let bounds = screen.monitor.bounds;
-    let center = f32::from(
-        notch_center(bounds, settings.resting_span(), settings.position()) - bounds.origin.x,
+pub(super) const PICKER_HEIGHT: f32 = 184.;
+
+pub(super) fn panel_origin(
+    screen: &Screen,
+    settings: &AppearanceSettings,
+    height: f32,
+) -> Point<Pixels> {
+    let area = screen.monitor.work_area;
+    let edge = settings.notch_edge;
+    let center = notch_center(
+        edge.screen(area),
+        settings.resting_span(),
+        settings.position(),
     );
-    (center - WIDTH / 2.).clamp(0., (f32::from(bounds.size.width) - WIDTH).max(0.))
+    let panel = size(px(WIDTH), px(height));
+    edge.origin(
+        area,
+        panel,
+        edge.dimensions(panel).height,
+        settings.gap(),
+        center,
+    ) - screen.monitor.bounds.origin
+}
+
+fn over_notch(screen: &Screen, settings: &AppearanceSettings, cursor: Point<Pixels>) -> bool {
+    let edge = settings.notch_edge;
+    let area = screen.monitor.work_area;
+    let center = notch_center(
+        edge.screen(area),
+        settings.resting_span(),
+        settings.position(),
+    );
+    let reach = settings.resting_span().max(180.) + 48.;
+    let depth = 78. + settings.gap() as f32;
+    let local = Bounds::new(
+        point(center - edge.screen(area).origin.x - px(reach / 2.), px(0.)),
+        size(px(reach), px(depth)),
+    );
+    let hit = edge.on_surface(area.size, local);
+    hit.contains(&(cursor + screen.monitor.bounds.origin - area.origin))
 }
 
 pub(super) struct Drag {
@@ -205,24 +239,24 @@ impl Manager {
             return;
         };
         let a = self.settings.read(cx);
-        let origin = left(&screen, a);
+        let origin = panel_origin(&screen, a, PICKER_HEIGHT);
         let scale = screen.scale();
-        let x = (px - screen.bounds.x) as f32 / scale - origin;
-        let y = (py - screen.bounds.y) as f32 / scale - a.gap() as f32;
+        let cursor = point(
+            gpui::px((px - screen.bounds.x) as f32 / scale),
+            gpui::px((py - screen.bounds.y) as f32 / scale),
+        );
+        let x = f32::from(cursor.x - origin.x);
+        let y = f32::from(cursor.y - origin.y);
         let id = screen.name();
         if d.screen != id {
             d.screen.clear();
             d.selected = None;
             d.guard.scroll(false);
-            let center = f32::from(
-                notch_center(screen.monitor.bounds, a.resting_span(), a.position())
-                    - screen.monitor.bounds.origin.x,
-            ) - origin;
-            let reach = a.resting_span().max(180.) / 2. + 24.;
+            let hit = over_notch(&screen, a, cursor);
             if self.view == View::Preview {
                 self.hide(cx)
             }
-            if y > 78. || (x - center).abs() > reach {
+            if !hit {
                 return;
             }
             self.scan(cx);
@@ -252,7 +286,7 @@ impl Manager {
             || (d.selected.is_some()
                 && d.changed
                 && d.previous == Some((x.round() as i32, y.round() as i32)));
-        if !lock && (!(-20. ..WIDTH + 20.).contains(&x) || y > 210.) {
+        if !lock && (!(-20. ..WIDTH + 20.).contains(&x) || !(-20. ..210.).contains(&y)) {
             d.screen.clear();
             d.selected = None;
             d.guard.scroll(false);
@@ -343,8 +377,9 @@ impl Manager {
                 return false;
             };
             let a = self.settings.read(cx);
-            let x = (px - s.bounds.x) as f32 / s.scale() - left(s, a);
-            let y = (py - s.bounds.y) as f32 / s.scale() - a.gap() as f32;
+            let origin = panel_origin(s, a, PICKER_HEIGHT);
+            let x = (px - s.bounds.x) as f32 / s.scale() - f32::from(origin.x);
+            let y = (py - s.bounds.y) as f32 / s.scale() - f32::from(origin.y);
             s.bounds.contains(px, py)
                 && (native::shift()
                     || d.changed && d.previous == Some((x.round() as i32, y.round() as i32))

@@ -58,6 +58,8 @@ impl AssetSource for Icons {
         let bytes: &[u8] = match path {
             "hexnotch-window.png" => include_bytes!("../assets/icons/hexnotch-window.png"),
             "focus-chart.svg" => include_bytes!("../assets/icons/focus-chart.svg"),
+            "arrow-up.svg" => include_bytes!("../assets/icons/arrow-up.svg"),
+            "arrow-down.svg" => include_bytes!("../assets/icons/arrow-down.svg"),
             "arrow-left.svg" => include_bytes!("../assets/icons/arrow-left.svg"),
             "arrow-right.svg" => include_bytes!("../assets/icons/arrow-right.svg"),
             "menu-pin.svg" => include_bytes!("../assets/icons/menu-pin.svg"),

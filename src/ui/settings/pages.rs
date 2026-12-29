@@ -411,7 +411,25 @@ impl Pages {
 impl Render for Pages {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings.read(cx);
-        let dock_at_top = settings.page_dock_at_top;
+        let attached = settings.page_dock_at_top;
+        let (label, help) = match settings.notch_edge {
+            crate::notch_geometry::Edge::Top => (
+                "Page dock at top",
+                "Turn off to place the dock at the bottom and the date and time at the top.",
+            ),
+            crate::notch_geometry::Edge::Bottom => (
+                "Page dock at bottom",
+                "Turn off to place the dock at the top and the date and time at the bottom.",
+            ),
+            crate::notch_geometry::Edge::Left => (
+                "Page dock on left",
+                "Turn off to place the page icons on the right.",
+            ),
+            crate::notch_geometry::Edge::Right => (
+                "Page dock on right",
+                "Turn off to place the page icons on the left.",
+            ),
+        };
         let (shown, hidden): (Vec<_>, Vec<_>) = settings
             .page_order
             .into_iter()
@@ -423,15 +441,33 @@ impl Render for Pages {
         };
         self.last_frame = Instant::now();
         super::page_stack()
-            .child(setting_group("Navigation", [setting_row(
-                div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).py(px(10.))
-                    .child("Page dock at top")
-                    .child(div().text_size(px(11.)).text_color(rgb(MUTED_TEXT))
-                        .child("Turn off to place the dock at the bottom and the date and time at the top.")),
-                setting_switch("page-dock-at-top", dock_at_top).on_press(cx.listener(|this, _, _, cx| {
-                    this.change(|settings| settings.page_dock_at_top = !settings.page_dock_at_top, cx);
-                })),
-            )]))
+            .child(setting_group(
+                "Navigation",
+                [setting_row(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .py(px(10.))
+                        .child(label)
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(MUTED_TEXT))
+                                .child(help),
+                        ),
+                    setting_switch("page-dock-at-top", attached).on_press(cx.listener(
+                        |this, _, _, cx| {
+                            this.change(
+                                |settings| settings.page_dock_at_top = !settings.page_dock_at_top,
+                                cx,
+                            );
+                        },
+                    )),
+                )],
+            ))
             .child(Self::track_drag(cx))
             .child(Self::track_move(cx))
             .when(!shown.is_empty(), |d| {

@@ -1,5 +1,83 @@
 use gpui::{Bounds, Pixels, Point, point, px, size};
 
+/// The shell uses coordinates along the edge and inward from it.
+/// The contents always use upright screen axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Edge {
+    Bottom,
+    Left,
+    Right,
+    #[default]
+    #[serde(other)]
+    Top,
+}
+
+impl Edge {
+    pub fn vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    pub fn axes<T>(self, pair: (T, T)) -> (T, T) {
+        if self.vertical() {
+            (pair.1, pair.0)
+        } else {
+            pair
+        }
+    }
+
+    pub fn dimensions(self, s: gpui::Size<Pixels>) -> gpui::Size<Pixels> {
+        let (w, h) = self.axes((s.width, s.height));
+        size(w, h)
+    }
+
+    /// Keep positions increasing left to right or top to bottom, even on
+    /// negative-origin displays.
+    pub fn screen(self, area: Bounds<Pixels>) -> Bounds<Pixels> {
+        let (x, y) = self.axes((area.origin.x, area.origin.y));
+        Bounds::new(point(x, y), self.dimensions(area.size))
+    }
+
+    pub fn surface_point(self, surface: gpui::Size<Pixels>, local: Point<Pixels>) -> Point<Pixels> {
+        match self {
+            Self::Top => local,
+            Self::Bottom => point(local.x, surface.height - local.y),
+            Self::Left => point(local.y, local.x),
+            Self::Right => point(surface.width - local.y, local.x),
+        }
+    }
+
+    pub fn on_surface(self, surface: gpui::Size<Pixels>, local: Bounds<Pixels>) -> Bounds<Pixels> {
+        let mut origin = local.origin;
+        if matches!(self, Self::Bottom | Self::Right) {
+            origin.y += local.size.height;
+        }
+        Bounds::new(
+            self.surface_point(surface, origin),
+            self.dimensions(local.size),
+        )
+    }
+
+    pub fn origin(
+        self,
+        area: Bounds<Pixels>,
+        surface: gpui::Size<Pixels>,
+        depth: Pixels,
+        gap: u32,
+        center: Pixels,
+    ) -> Point<Pixels> {
+        let screen = self.screen(area);
+        let axes = self.dimensions(surface);
+        let local = notch_origin_for_height(screen, axes.width, depth, gap, center);
+        let inward = if matches!(self, Self::Bottom | Self::Right) {
+            screen.origin.y + screen.size.height - axes.height - (local.y - screen.origin.y)
+        } else {
+            local.y
+        };
+        let (x, y) = self.axes((local.x, inward));
+        point(x, y)
+    }
+}
+
 pub const HEADER_HEIGHT: f32 = 35.;
 pub const FOOTER_HEIGHT: f32 = 30.;
 pub const CHROME_HEIGHT: f32 = HEADER_HEIGHT + FOOTER_HEIGHT;
@@ -35,17 +113,16 @@ pub fn max_top_gap(screen_height: Pixels) -> u32 {
     (f32::from(screen_height) - clearance).max(0.0) as u32
 }
 
-/// Where the notch window sits on its display: its distance from the top edge,
-/// the horizontal center it is placed around, and an optional guide (in
-/// surface coordinates) marking where a move began, kept visible while it lasts.
+/// Placement along the selected edge, with an optional drag guide in client coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Anchor {
-    pub top_gap: u32,
+    pub edge: Edge,
+    pub gap: u32,
     pub center: Pixels,
     pub guide: Option<Bounds<Pixels>>,
 }
 
-/// The notch and the window that holds it, in screen coordinates.
+/// The notch and the window that holds it, in edge-aligned screen coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub screen: Bounds<Pixels>,
@@ -99,6 +176,7 @@ pub fn anchored_left(surface_width: Pixels, width: Pixels, shift: f32) -> Pixels
     ((surface_width - width) / 2.0 + px(shift)).clamp(px(0.0), (surface_width - width).max(px(0.0)))
 }
 
+#[cfg(test)]
 pub fn notch_origin(
     screen: Bounds<Pixels>,
     width: Pixels,
@@ -156,6 +234,46 @@ mod tests {
         assert_eq!(attached.size, size(px(80.0), px(8.0)));
         let moved = resting_hover_bounds(px(892.0), (160.0, 30.0), (160.0, 30.0), false, -200.0);
         assert_eq!(moved.origin.x, px(154.0));
+    }
+
+    #[test]
+    fn every_edge_keeps_its_gap_during_expansion_and_clears_the_taskbar() {
+        let area = Bounds::new(point(px(-1920.), px(-200.)), size(px(1920.), px(1032.)));
+        let surface = size(px(952.), px(510.));
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let screen = edge.screen(area);
+            let span = edge.dimensions(surface).width;
+            for position in [0., 0.5, 1.] {
+                let center = notch_center(screen, 184., position);
+                let shift = Placement {
+                    screen,
+                    window_center: center,
+                    notch_center: center,
+                }
+                .shift(span);
+                for (length, depth) in [(64., 8.), (160., 30.), edge.axes((565., 420.))] {
+                    let origin = edge.origin(area, surface, px(depth), 10, center);
+                    let local = Bounds::new(
+                        point(anchored_left(span, px(length), shift), px(0.)),
+                        size(px(length), px(depth)),
+                    );
+                    let body = edge.on_surface(surface, local);
+                    let start = origin + body.origin;
+                    let end = start + point(body.size.width, body.size.height);
+                    assert!(start.x >= px(-1920.) && end.x <= px(0.));
+                    assert!(start.y >= px(-200.) && end.y <= px(832.));
+                    match edge {
+                        Edge::Top => assert_eq!(start.y, px(-190.)),
+                        Edge::Bottom => assert_eq!(end.y, px(822.)),
+                        Edge::Left => assert_eq!(start.x, px(-1910.)),
+                        Edge::Right => assert_eq!(end.x, px(-10.)),
+                    }
+                    if length == 160. {
+                        assert_eq!(edge.axes((start.x, start.y)).0 + px(80.), center);
+                    }
+                }
+            }
+        }
     }
 
     fn centered(screen: Bounds<Pixels>) -> Pixels {

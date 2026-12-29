@@ -1,4 +1,4 @@
-use super::drag::{COLS, HEIGHT, SWAP, TILE, TOP, WIDTH, left};
+use super::drag::{COLS, HEIGHT, PICKER_HEIGHT, SWAP, TILE, TOP, WIDTH, panel_origin};
 use super::*;
 use crate::ui::button::PressFeedback;
 
@@ -56,8 +56,9 @@ impl Manager {
         let a = self.settings.read(cx);
         let scale = screen.scale();
         let height = view.height();
-        let x = screen.bounds.x + (left(&screen, a) * scale).round() as i32;
-        let y = screen.bounds.y + (a.gap() as f32 * scale).round() as i32;
+        let origin = panel_origin(&screen, a, height);
+        let x = screen.bounds.x + (f32::from(origin.x) * scale).round() as i32;
+        let y = screen.bounds.y + (f32::from(origin.y) * scale).round() as i32;
         let rect = if preview {
             screen.bounds
         } else {
@@ -299,13 +300,14 @@ fn preview(m: &Manager, d: &Drag, p: Palette, cx: &App) -> Div {
         }
         root = root.child(desktop);
     }
+    let origin = panel_origin(s, a, PICKER_HEIGHT);
     let mut picker = div()
         .absolute()
-        .top(px(a.gap() as f32))
-        .left(px(left(s, a)))
+        .top(origin.y)
+        .left(origin.x)
         .w(px(WIDTH))
-        .h(px(184.))
-        .rounded_b(px(22.))
+        .h(px(PICKER_HEIGHT))
+        .map(|d| crate::ui::notch::round_notch(d, px(22.), a.notch_edge, a.layout.floating))
         .bg(rgba(p.fill()))
         .shadow_lg()
         .child(
@@ -661,7 +663,8 @@ impl Render for Panel {
         self.thumbnails.clear();
         let entity = self.manager.clone();
         let m = entity.read(cx);
-        let p = Palette::from(m.settings.read(cx).background);
+        let settings = m.settings.read(cx);
+        let p = Palette::from(settings.background);
         if m.view == View::Preview {
             return m
                 .drag
@@ -698,7 +701,14 @@ impl Render for Panel {
             .h(px(m.view.height()))
             .flex_none()
             .overflow_hidden()
-            .rounded_b(px(22.))
+            .map(|d| {
+                crate::ui::notch::round_notch(
+                    d,
+                    px(22.),
+                    settings.notch_edge,
+                    settings.layout.floating,
+                )
+            })
             .bg(rgba(p.fill()))
             .text_color(rgb(p.ink()))
             .text_size(px(13.))

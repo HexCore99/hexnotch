@@ -126,7 +126,7 @@ impl Notch {
         if !matches!(event, DropEvent::Entered) {
             let inside = crate::windows::window::cursor_in_client_bounds(
                 window,
-                self.visible_bounds(window.viewport_size().width),
+                self.visible_bounds(window.viewport_size()),
             );
             self.track_hover(inside, std::time::Instant::now(), cx);
         }
