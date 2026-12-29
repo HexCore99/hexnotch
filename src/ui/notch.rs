@@ -1263,8 +1263,7 @@ impl Notch {
         }
     }
 
-    // Span and depth along the attached edge. The meter stays readable
-    // left to right even when the clock normally runs down a side edge.
+    // Convert the meter's upright screen dimensions to span and depth along the edge.
     fn resting_size(&self, minimal: bool) -> (f32, f32) {
         if let Some(strip) = &self.meter_strip {
             self.edge.axes(strip.size)
@@ -2098,10 +2097,16 @@ impl Notch {
             .meter
             .sync_with_rules(settings.meter, &settings.meter_games, monitor.as_ref())
             .map(|values| {
-                let available = monitor
-                    .as_ref()
-                    .map_or(MAX_OPEN_WIDTH as f32, |m| m.work_area.size.width.into());
-                MeterStrip::new(settings.meter, values, settings.layout, available)
+                let available = monitor.as_ref().map_or(MAX_OPEN_WIDTH as f32, |m| {
+                    f32::from(self.edge.dimensions(m.work_area.size).width) - 24.
+                });
+                MeterStrip::new(
+                    settings.meter,
+                    values,
+                    settings.layout,
+                    self.edge,
+                    available,
+                )
             });
         // Compare displayed text so sub-digit changes don't invalidate the notch.
         if strip != self.meter_strip {
@@ -2593,15 +2598,23 @@ impl Notch {
             }
             _ => None,
         };
-        let floating = self.appearance.read(cx).layout.floating;
+        let settings = self.appearance.read(cx);
+        let floating = settings.layout.floating;
         // The settled floating notch already has a native region matching its
         // visible size. A second logical-coordinate check can reject a real
         // Windows hit if the backend still has stale display or DPI geometry.
-        // When opening would shrink a wide meter away from the pointer,
+        // When opening would shrink a long meter away from the pointer,
         // only start a hover inside the future panel to avoid a resize loop.
-        let wide_meter = self.meter_strip.is_some()
-            && resting_size.is_some_and(|size| edge.axes(size).0 > page_width + side_width);
-        let native_resting_hover = floating && !wide_meter && self.resting_notch_settled();
+        let panel_span = if vertical {
+            self.selection
+                .page
+                .map_or(settings.layout.open_height, |p| settings.page_height(p)) as f32
+        } else {
+            page_width
+        };
+        let long_meter =
+            self.meter_strip.is_some() && resting_size.is_some_and(|size| size.0 > panel_span);
+        let native_resting_hover = floating && !long_meter && self.resting_notch_settled();
         let native_hit = floating && crate::windows::window::cursor_on_window(window);
         let gap_hover = floating && !native_hit && self.floating_gap_hover(window, cx);
         if floating {
@@ -2642,11 +2655,7 @@ impl Notch {
             && (native_resting_hover
                 || gap_hover
                 || resting_size.is_none_or(|(width, height)| {
-                    let (width, height) = if wide_meter {
-                        edge.axes((page_width + side_width, edge.axes((width, height)).1))
-                    } else {
-                        (width, height)
-                    };
+                    let width = if long_meter { panel_span } else { width };
                     // Include the visible shoulders, while keeping the resting target during resize.
                     let surface_width = edge.dimensions(surface).width;
                     let bounds = resting_hover_bounds(
@@ -2988,8 +2997,8 @@ impl Notch {
             page_width
         };
         let closed_width = edge.axes(self.compact_size).0;
-        // The meter may be as wide as the open panel or wider. Use height
-        // so the panel fades in consistently for any number of readings.
+        // The meter can be longer than the panel. Measure expansion inward
+        // from the docked edge so the fade works for any number of readings.
         let transitioning_meter = meter_size.is_some() || (switching_panels && !alert_prompt);
         let expansion = if let Some(strip) = &self.meter_strip
             && transitioning_meter
@@ -2999,7 +3008,10 @@ impl Notch {
             } else {
                 EXPANDED_SIZE.1.min(screen_height)
             };
-            ((self.height - strip.size.1) / (open_height - strip.size.1).max(1.)).clamp(0., 1.)
+            let depth = edge.axes((self.width, self.height)).1;
+            let closed = edge.axes(strip.size).1;
+            let open = edge.axes((page_width + side_width, open_height)).1;
+            ((depth - closed) / (open - closed).max(1.)).clamp(0., 1.)
         } else {
             ((self.width - closed_width) / (full_width + side_width - closed_width).max(1.0))
                 .clamp(0.0, 1.0)
@@ -3281,8 +3293,9 @@ impl Notch {
             && transitioning_meter
             && !show_navigation
         {
-            let opacity =
-                ((width / strip.size.0 - 0.75) * 4.).clamp(0., 1.) * (1. - expansion * 1.8).max(0.);
+            let span = f32::from(edge.dimensions(bounds.size).width);
+            let opacity = ((span / edge.axes(strip.size).0 - 0.75) * 4.).clamp(0., 1.)
+                * (1. - expansion * 1.8).max(0.);
             return notch
                 .justify_center()
                 .child(strip.render(theme).opacity(opacity * clock_opacity))
