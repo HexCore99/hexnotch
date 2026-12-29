@@ -514,9 +514,6 @@ fn needs_raise(hwnd: HWND, visible: RECT) -> bool {
             break;
         }
         current = above;
-        if super::arrange::is_panel(above) {
-            return false;
-        }
         if !unsafe { IsWindowVisible(above) }.as_bool()
             || unsafe { IsIconic(above) }.as_bool()
             || unsafe { GetWindow(above, GW_OWNER) }.ok() == Some(hwnd)

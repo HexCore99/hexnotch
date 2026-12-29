@@ -36,9 +36,6 @@ pub enum Action {
     MeterExclude,
     Minimal,
     Gifs,
-    WindowManager,
-    StackNext,
-    StackPrevious,
 }
 
 pub enum Event {
@@ -74,9 +71,6 @@ impl Drop for EscapeWatch {
 unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && message.0 as u32 == WM_KEYDOWN {
         let key = unsafe { &*(data.0 as *const KBDLLHOOKSTRUCT) };
-        if key.vkCode == u32::from(VK_ESCAPE.0) {
-            super::arrange::escape();
-        }
         if key.vkCode == u32::from(VK_ESCAPE.0)
             && ![VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
                 .iter()
@@ -96,7 +90,7 @@ unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) ->
     // away from the focused application or installing a global Escape hotkey.
     unsafe { CallNextHookEx(None, code, message, data) }
 }
-pub const ACTIONS: [Action; 16] = [
+pub const ACTIONS: [Action; 13] = [
     Action::Expand,
     Action::Shrink,
     Action::Next,
@@ -110,9 +104,6 @@ pub const ACTIONS: [Action; 16] = [
     Action::MeterExclude,
     Action::Minimal,
     Action::Gifs,
-    Action::WindowManager,
-    Action::StackNext,
-    Action::StackPrevious,
 ];
 pub type Bindings = [Option<Chord>; ACTIONS.len()];
 // Older settings contain fewer entries. New actions keep their defaults.
@@ -164,9 +155,6 @@ pub fn default_bindings() -> Bindings {
         | Action::Meter
         | Action::MeterInclude
         | Action::MeterExclude
-        | Action::WindowManager
-        | Action::StackNext
-        | Action::StackPrevious
         | Action::Minimal => None,
     })
 }

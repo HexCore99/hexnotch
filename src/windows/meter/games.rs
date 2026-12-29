@@ -82,7 +82,7 @@ pub fn foreground_executable() -> Option<PathBuf> {
         .filter(|path| is_executable(path))
 }
 
-pub(in crate::windows) fn fullscreen(hwnd: HWND) -> bool {
+pub(super) fn fullscreen(hwnd: HWND) -> bool {
     let mut rect = RECT::default();
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -107,7 +107,7 @@ pub(in crate::windows) fn fullscreen(hwnd: HWND) -> bool {
 }
 
 #[derive(PartialEq, Eq, Debug)]
-pub(in crate::windows) enum Match {
+pub(super) enum Match {
     Excluded,
     Game,
     Candidate,
@@ -115,7 +115,7 @@ pub(in crate::windows) enum Match {
 }
 
 #[derive(Default)]
-pub(in crate::windows) struct Detector {
+pub(super) struct Detector {
     library: Library,
     scan: Option<Receiver<Library>>,
     last_scan: Option<Instant>,
@@ -124,11 +124,6 @@ pub(in crate::windows) struct Detector {
 }
 
 impl Detector {
-    pub fn classify_path(&mut self, path: &Path, rules: &GameRules) -> Match {
-        self.refresh_library();
-        classify(&path_key(path), true, rules, &self.library)
-    }
-
     pub fn classify(&mut self, pid: u32, games: bool, rules: &GameRules) -> Match {
         if games {
             self.refresh_library();

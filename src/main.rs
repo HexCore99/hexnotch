@@ -4,7 +4,6 @@ mod icons;
 mod notch_geometry;
 mod prayer;
 mod telemetry;
-mod tiling;
 mod ui;
 mod update;
 mod windows;
