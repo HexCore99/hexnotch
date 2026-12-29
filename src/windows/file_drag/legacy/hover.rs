@@ -162,6 +162,12 @@ unsafe extern "system" fn mouse_hook(code: i32, message: WPARAM, data: LPARAM) -
                 return;
             }
             let at = unsafe { (*(data.0 as *const MSLLHOOKSTRUCT)).pt };
+            if crate::windows::arrange::moving() {
+                if tracker.gesture.finish() {
+                    let _ = tracker.events.try_send(DropEvent::Left);
+                }
+                return;
+            }
             let inside = unsafe { WindowFromPoint(at) } == tracker.hwnd;
             let held = message_id != WM_LBUTTONUP
                 && (message_id == WM_LBUTTONDOWN

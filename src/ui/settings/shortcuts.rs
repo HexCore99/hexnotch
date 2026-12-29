@@ -56,6 +56,9 @@ fn title(action: Command) -> &'static str {
         Command::Meter => "Toggle FPS meter",
         Command::MeterInclude => "Mark current app as a game",
         Command::MeterExclude => "Never show for current app",
+        Command::WindowManager => "Window Manager",
+        Command::StackNext => "Next window in stack",
+        Command::StackPrevious => "Previous window in stack",
         Command::Minimal => "Toggle minimal mode",
     }
 }

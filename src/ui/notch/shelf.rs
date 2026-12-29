@@ -123,6 +123,11 @@ fn load_file_icon(path: &Path, metadata: &fs::Metadata) -> FileIcon {
 
 impl Notch {
     pub(super) fn shelf_drop(&mut self, event: DropEvent, window: &Window, cx: &mut Context<Self>) {
+        // A queued elevated hover can race the native move-start callback.
+        if crate::windows::arrange::moving() && !matches!(event, DropEvent::Dropped(_)) {
+            self.finish_shelf_intake(false, cx);
+            return;
+        }
         if !matches!(event, DropEvent::Entered) {
             let inside = crate::windows::window::cursor_in_client_bounds(
                 window,

@@ -7,6 +7,7 @@ enum Destination {
     Page(Page),
     Calendar,
     Notifications,
+    Windows,
     Settings,
 }
 
@@ -16,6 +17,7 @@ impl Destination {
             Self::Page(page) => crate::icons::page_icon(page),
             Self::Calendar => "calendar.svg",
             Self::Notifications => "bell.svg",
+            Self::Windows => "tiles.svg",
             Self::Settings => "settings.svg",
         }
     }
@@ -25,6 +27,7 @@ impl Destination {
             Self::Page(page) => page.label(),
             Self::Calendar => "Calendar",
             Self::Notifications => "Notifications",
+            Self::Windows => "Window Manager",
             Self::Settings => "Settings",
         }
     }
@@ -140,8 +143,10 @@ impl Notch {
         let dock = settings.dock_edge();
         let above = dock == Edge::Bottom;
         let vertical = dock.vertical();
-        let destinations = destinations(settings).chain([Destination::Settings]);
-        let count = settings.visible_pages().count() + 3;
+        let destinations = destinations(settings)
+            .chain(settings.arranger.enabled.then_some(Destination::Windows))
+            .chain([Destination::Settings]);
+        let count = settings.visible_pages().count() + 3 + usize::from(settings.arranger.enabled);
         // Fill each column from top to bottom, keeping all destinations visible
         // even at the minimum panel height.
         let columns = if vertical && count > 9 { 2 } else { 1 };
@@ -351,6 +356,12 @@ impl Notch {
                 self.toggle_calendar(cx)
             }
             Destination::Notifications => self.toggle_notifications(cx),
+            Destination::Windows => {
+                self.keyboard_open = false;
+                self.suppress_hover = true;
+                self.set_mode(Mode::Compact, cx);
+                self.arranger.update(cx, |m, cx| m.dashboard(cx));
+            }
             Destination::Settings => self.open_settings(cx),
         }
     }

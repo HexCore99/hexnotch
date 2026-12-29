@@ -1,5 +1,6 @@
 mod animation;
 mod appearance;
+mod arrange;
 mod changelog;
 mod clipboard;
 mod color;
@@ -64,6 +65,7 @@ pub(super) enum Page {
     Gifs,
     Search,
     Meter,
+    Windows,
     Pomodoro,
     PrayerTimes,
     Notifications,
@@ -87,6 +89,7 @@ impl Page {
             Self::Pomodoro => "Pomodoro",
             Self::Shortcuts => "Shortcuts",
             Self::Search => "Search",
+            Self::Windows => "Window Manager",
             Self::Meter => "FPS meter",
             Self::Update => "Updates",
             Self::Feedback => "Feedback",
@@ -105,6 +108,9 @@ impl Page {
             Self::Music => "Choose how album art and playback controls appear in the notch.",
             Self::Gifs => "Connect KLIPY to search for GIFs and browse trending reactions.",
             Self::Clipboard => "Choose how many items to keep and whether to save them on this PC.",
+            Self::Windows => {
+                "Drag a window toward the notch to preview a layout. Release to place it."
+            }
             Self::Meter => "Missing FPS or GPU readings? Try running HexNotch as administrator.",
             Self::Search => "Search includes subfolders. Installed apps are always searchable.",
             Self::PrayerTimes => "Choose your city and when to receive prayer reminders.",
@@ -139,6 +145,7 @@ pub struct SettingsView {
     pomodoro_page: Entity<PomodoroPage>,
     shortcuts: shortcuts::Shortcuts,
     meter_page: Entity<meter::MeterPage>,
+    windows_page: Entity<arrange::WindowPage>,
     administrator: Entity<permissions::Administrator>,
     search_page: Entity<search::SearchPage>,
     update_page: Entity<UpdatePage>,
@@ -220,6 +227,9 @@ impl SettingsView {
                         clipboard_page: cx
                             .new(|_| clipboard::ClipboardPage::new(appearance.clone())),
                         prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
+                        windows_page: cx.new(|cx| {
+                            arrange::WindowPage::new(appearance.clone(), notch.clone(), cx)
+                        }),
                         meter_page: cx.new(|cx| {
                             meter::MeterPage::new(
                                 appearance.clone(),
@@ -302,6 +312,7 @@ impl Render for SettingsView {
             Page::PrayerTimes => self.prayer_page.clone().into_any_element(),
             Page::Pomodoro => self.pomodoro_page.clone().into_any_element(),
             Page::Shortcuts => self.shortcuts_panel(cx).into_any_element(),
+            Page::Windows => self.windows_page.clone().into_any_element(),
             Page::Meter => page_stack()
                 .child(self.administrator.clone())
                 .child(self.shortcuts_panel(cx))
