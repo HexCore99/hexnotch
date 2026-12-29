@@ -294,6 +294,10 @@ impl TextInput {
         &self.value
     }
 
+    pub(in crate::ui) fn has_focus(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     pub(in crate::ui) fn focus_field(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
     }

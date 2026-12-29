@@ -208,6 +208,8 @@ Open **Tasks** to manage your to-do list or switch to a Kanban board with **To D
 
 Open **Calendar** from the notch date or calendar icon. Browse month or week views, select a day to see its agenda, and create or complete tasks. Priority-colored dots mark dates with tasks. **Today** returns to the current date. Dated tasks stay synchronized between the two views.
 
+In builds with Google sign-in enabled, choose **Connect Google Calendar** to see events alongside tasks. Select calendars, use **New event** to add a meeting, or open an event to edit it. **New task** always saves locally. Pending event changes sync automatically when the connection returns. See [Google Calendar setup, storage and disconnect](docs/google-calendar.md).
+
 ### Notes
 
 Create multiple notes with editable titles and automatic local saving. Switch between Markdown (with preview and syntax-highlighted code) and rich text (headings, bold, italic, strikethrough, lists and checklists). Undo and redo edits, close a draft and reopen it later, or open and save Markdown and plain-text files.
@@ -307,6 +309,7 @@ Paste `%LOCALAPPDATA%\wi-notch` into File Explorer to open the data folder.
 | --- | --- |
 | `settings.json` | Preferences, page order, shortcuts, search locations, recent apps, and favorites |
 | `tasks.json` | Shared Tasks and Calendar records, including priorities and due dates |
+| `google-calendar.sqlite` | Google calendar cache, queued edits and Windows-protected refresh token |
 | `calendar-tasks.json` | Legacy calendar tasks (retained for migration) |
 | `notes.json` | Notes and closed drafts |
 | `pomodoro-focus.json` | Daily focus totals and session topics |

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod appearance;
+mod google;
 mod icons;
 mod notch_geometry;
 mod prayer;

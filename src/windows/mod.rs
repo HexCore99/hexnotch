@@ -1,6 +1,7 @@
 pub mod app_icons;
 pub mod arrange;
 pub mod audio;
+pub mod calendar_credentials;
 pub mod clipboard;
 pub mod controls;
 pub mod display;

@@ -397,7 +397,7 @@ fn task_surface(p: Palette) -> Rgba {
     }
 }
 
-fn button(id: impl Into<ElementId>, p: Palette, selected: bool) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, p: Palette, selected: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -984,6 +984,9 @@ impl Notch {
         let p = self.palette;
         let t = &self.tasks;
         let date = calendar.selected(today);
+        if self.google.showing() {
+            return self.google_panel(body, cx);
+        }
         let editing = t.composing && calendar.editing;
         let range = calendar.visible_range(today);
         let mut markers = Markers::new();
@@ -998,6 +1001,7 @@ impl Notch {
                 }
             }
         }
+        let events = self.google_rows(date, &range, &mut markers, cx);
         // Keep the order stable under the pointer when a checkbox changes.
         let list = div()
             .id("calendar-agenda")
@@ -1005,14 +1009,16 @@ impl Notch {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&t.agenda_scroll)
-            .when(entries.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted()))
-                        .child("No tasks for this day"),
-                )
+            .when(entries.is_empty() && events.is_empty(), |d| {
+                d.child(div().text_size(px(12.)).text_color(rgb(p.muted())).child(
+                    if self.google.connected() {
+                        "No events or tasks for this day"
+                    } else {
+                        "No tasks for this day"
+                    },
+                ))
             })
+            .children(events)
             .children(entries.into_iter().map(|item| self.agenda_row(item, cx)));
         div()
             .relative()
@@ -1039,6 +1045,8 @@ impl Notch {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icon(p, "calendar.svg").size(px(15.)))
                     .child("Calendar")
+                    .child(div().flex_1())
+                    .child(self.google_header(cx))
                     .when_some(t.error, |d, error| {
                         d.child(div().text_color(rgb(p.warning())).child(error))
                     }),
@@ -1058,30 +1066,38 @@ impl Notch {
             )
             .child(list)
             .child(
-                div().flex().justify_start().child(
-                    button("calendar-new", p, true)
-                        .h(px(27.))
-                        .border_1()
-                        .border_color(rgb(p.accent()))
-                        .rounded(px(9.))
-                        .child(if t.composing {
-                            "Resume draft"
-                        } else {
-                            "+  New task"
-                        })
-                        .on_press(cx.listener(move |n, _, window, cx| {
-                            n.tasks.close();
-                            if let Some(cal) = &mut n.calendar {
-                                cal.editing = true;
-                            }
-                            if !n.tasks.composing {
-                                n.tasks.composing = true;
-                                n.tasks.due = Some(date);
-                            }
-                            n.tasks.title.update(cx, |t, cx| t.focus_field(window, cx));
-                            cx.notify();
-                        })),
-                ),
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(px(6.))
+                    .justify_start()
+                    .child(
+                        button("calendar-new", p, true)
+                            .h(px(27.))
+                            .border_1()
+                            .border_color(rgb(p.accent()))
+                            .rounded(px(9.))
+                            .child(if t.composing {
+                                "Resume draft"
+                            } else {
+                                "+  New task"
+                            })
+                            .on_press(cx.listener(move |n, _, window, cx| {
+                                n.tasks.close();
+                                if let Some(cal) = &mut n.calendar {
+                                    cal.editing = true;
+                                }
+                                if !n.tasks.composing {
+                                    n.tasks.composing = true;
+                                    n.tasks.due = Some(date);
+                                }
+                                n.tasks.title.update(cx, |t, cx| t.focus_field(window, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.google.can_add(), |d| {
+                        d.child(self.new_event_button(date, cx))
+                    }),
             )
             .when(editing, |d| {
                 d.child(self.task_popup(today, body.width, body.height, cx))

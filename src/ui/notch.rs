@@ -5,6 +5,7 @@ mod filters;
 mod flyout;
 mod focus_history;
 mod gifs;
+mod google;
 mod navigation;
 mod notes;
 mod panorama;
@@ -237,6 +238,7 @@ pub struct Notch {
     clipboard: Clipboard,
     gifs: gifs::Picker,
     tasks: tasks::TaskPanel,
+    google: google::Panel,
     notes: notes::Notes,
     screen_time: screen_time::ScreenTime,
     flyout: Option<flyout::Flight>,
@@ -938,6 +940,7 @@ impl Notch {
             clipboard,
             gifs: gifs::Picker::new(cx),
             tasks: tasks::TaskPanel::new(cx),
+            google: google::Panel::new(cx),
             notes: notes::Notes::new(cx),
             screen_time: screen_time::ScreenTime::default(),
             flyout: None,
@@ -2839,10 +2842,11 @@ impl Notch {
         } else {
             None
         };
-        let today = prayer.map_or_else(
-            || Local::now().date_naive(),
-            |(schedule, now)| now.with_timezone(&schedule.city.zone).date_naive(),
-        );
+        let calendar_today = Local::now().date_naive();
+        self.google.watch(self.calendar, calendar_today);
+        let today = prayer.map_or(calendar_today, |(schedule, now)| {
+            now.with_timezone(&schedule.city.zone).date_naive()
+        });
         let volume_stretch = volume_hud.and(volume).map_or(0.0, |frame| frame.stretch);
         if (self.width, self.height) != current_size || self.volume_stretch != volume_stretch {
             self.volume_stretch = volume_stretch;
@@ -3314,7 +3318,7 @@ impl Notch {
                 notch.child(
                     self.calendar_panel(
                         calendar,
-                        today,
+                        calendar_today,
                         size(page_width - 2. * PAGE_ARROW_WIDTH, calendar_height),
                         cx,
                     )
