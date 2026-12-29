@@ -249,7 +249,6 @@ mod tests {
                 .chain([
                     "calendar.svg",
                     "bell.svg",
-                    "tiles.svg",
                     "settings.svg",
                     "arrow-left.svg",
                     "arrow-right.svg",

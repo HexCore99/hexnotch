@@ -1,6 +1,6 @@
 pub(crate) mod fonts;
 mod frames;
-pub(super) mod games;
+mod games;
 mod overlay;
 mod positioning;
 mod sensors;

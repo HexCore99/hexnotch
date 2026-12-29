@@ -86,7 +86,6 @@ impl AssetSource for Icons {
             "notes.svg" => include_bytes!("../assets/icons/notes.svg"),
             "tasks.svg" => include_bytes!("../assets/icons/tasks.svg"),
             "clock.svg" => include_bytes!("../assets/icons/clock.svg"),
-            "tiles.svg" => include_bytes!("../assets/icons/tiles.svg"),
             "monitor.svg" => include_bytes!("../assets/icons/monitor.svg"),
             "calendar-week.svg" => include_bytes!("../assets/icons/calendar-week.svg"),
             "calendar.svg" => include_bytes!("../assets/icons/calendar.svg"),

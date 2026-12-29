@@ -1,5 +1,4 @@
 pub mod app_icons;
-pub mod arrange;
 pub mod audio;
 pub mod clipboard;
 pub mod controls;
