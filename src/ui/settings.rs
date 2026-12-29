@@ -13,7 +13,7 @@ mod music;
 mod notifications;
 mod pages;
 mod permissions;
-mod pomodoro;
+pub(super) mod pomodoro;
 mod popups;
 mod prayer;
 mod search;

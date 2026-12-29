@@ -846,6 +846,7 @@ impl Notch {
                 if this
                     .update_in(cx, |n, window, cx| match key {
                         KeyEvent::Shortcut(key) => n.shortcut(key, window, cx),
+                        KeyEvent::Escape if n.pomodoro.picking() => n.close_pomodoro_menu(cx),
                         KeyEvent::Escape => n.dismiss_notch(window, cx),
                     })
                     .is_err()
@@ -1608,6 +1609,7 @@ impl Notch {
     }
 
     fn toggle_calendar(&mut self, cx: &mut Context<Self>) {
+        self.close_pomodoro_menu(cx);
         let outgoing_calendar = self.calendar.take();
         self.closing_panel = outgoing_calendar.map(|calendar| ClosingPanel {
             mode: self.mode,
@@ -2585,6 +2587,7 @@ impl Notch {
         let was_hovered = self.hovered;
         self.track_hover(
             self.keyboard_open
+                || (self.pomodoro.naming() && window.is_window_active())
                 || self.gifs.hold_open()
                 || self.clipboard.paste_task.is_some()
                 || self.height_preview.is_some()
@@ -2618,6 +2621,7 @@ impl Notch {
         self.hotkeys.set_escape_enabled(
             self.mode
                 .closes_with_shortcut(Shortcut::Shrink, self.calendar.is_some())
+                && !self.pomodoro.naming()
                 && (window_hovered || window.is_window_active() || self.keyboard_open)
                 && self.shelf.incoming.is_none()
                 && !self.shelf.dragging
@@ -2812,10 +2816,9 @@ impl Notch {
         .filter(|page| settings.page_visible(*page) || self.height_preview == Some(*page));
         let prayer_inset =
             (page_height(Page::PrayerTimes) - crate::notch_geometry::PANEL_HEIGHT).max(0.) * 0.5;
-        let pomodoro_inset = (page_height(Page::Pomodoro) - pomodoro::HEIGHT).max(0.) * 0.5;
+        let pomodoro_height = page_height(Page::Pomodoro);
         let inset_for = |page| match page {
             Page::PrayerTimes => prayer_inset,
-            Page::Pomodoro => pomodoro_inset,
             _ => 0.,
         };
         let top_inset = visible_page
@@ -3328,9 +3331,9 @@ impl Notch {
                                 d.child(prayer_times::panel(schedule, time, theme))
                             })
                             .into_any_element(),
-                        Page::Pomodoro => {
-                            self.pomodoro_panel(now, page_width, cx).into_any_element()
-                        }
+                        Page::Pomodoro => self
+                            .pomodoro_panel(now, page_width, pomodoro_height, cx)
+                            .into_any_element(),
                         Page::Timer => self
                             .timer_panel(now, page_width, timer_height, cx)
                             .into_any_element(),
