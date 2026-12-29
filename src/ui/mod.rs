@@ -5,6 +5,7 @@ mod button;
 mod calendar;
 pub mod clock;
 mod klipy_key;
+mod meter_strip;
 mod music_player;
 pub mod notch;
 mod note_format;

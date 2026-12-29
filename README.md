@@ -222,6 +222,8 @@ The **FPS meter** tile enables or disables the performance overlay. Its settings
 
 ### FPS meter
 
+Turn on **Settings → FPS meter → Show on notch** to replace the clock or minimal strip with your readings while tracking. Select **Any foreground app** to see them outside games. Under **Readings**, switch items on or off and drag them into left-to-right order. Turn off **Show on notch** to return to the separate overlay with its saved layout and position.
+
 Monitor FPS, average FPS, 1% lows, frame time, CPU, GPU, RAM and VRAM with configurable readings, typography and colors. Frame measurements depend on a supported foreground application and frame tracing; unsupported or unavailable readings are shown as a dash. See [performance meter sensors](#performance-meter-sensors) for temperature and power requirements.
 
 ### Timer

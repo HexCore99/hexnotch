@@ -303,9 +303,9 @@ impl Render for SettingsView {
             Page::Pomodoro => self.pomodoro_page.clone().into_any_element(),
             Page::Shortcuts => self.shortcuts_panel(cx).into_any_element(),
             Page::Meter => page_stack()
-                .child(self.administrator.clone())
-                .child(self.shortcuts_panel(cx))
                 .child(self.meter_page.clone())
+                .child(self.shortcuts_panel(cx))
+                .child(self.administrator.clone())
                 .into_any_element(),
             Page::Search => self.search_page.clone().into_any_element(),
             Page::Update => self.update_page.clone().into_any_element(),

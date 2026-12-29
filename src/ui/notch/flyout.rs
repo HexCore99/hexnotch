@@ -228,11 +228,7 @@ impl Notch {
         // Once the source has disappeared, return directly to the resting notch
         // even if the user entered Search from a full-height page.
         if open && t == 1. {
-            flight.source = self.edge.axes(if self.always_minimal {
-                COLLAPSED_SIZE
-            } else {
-                self.compact_size
-            });
+            flight.source = self.edge.axes(self.resting_size(self.always_minimal));
         }
         self.flyout = Some(flight);
         let surface = flight.surface(edge, surface, screen);
@@ -277,7 +273,7 @@ impl Notch {
                 .input
                 .update(cx, |input, cx| input.focus_field(window, cx));
         }
-        if t < 0.10 && !edge.vertical() && flight.source == self.compact_size {
+        if t < 0.10 && !edge.vertical() && flight.source == self.resting_size(false) {
             root = root.child(
                 div()
                     .absolute()
@@ -291,7 +287,11 @@ impl Notch {
                     .font_weight(FontWeight(600.))
                     .text_color(rgb(theme.ink()))
                     .opacity(1. - ease(t, 0., 0.10))
-                    .child(self.clock.clone()),
+                    .child(if let Some(strip) = &self.meter_strip {
+                        strip.render(theme).into_any_element()
+                    } else {
+                        self.clock.clone().into_any_element()
+                    }),
             );
         }
         let opacity = ease(t, 0.85, 1.);

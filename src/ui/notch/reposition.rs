@@ -211,11 +211,7 @@ impl Notch {
         let surface_width = self.edge.dimensions(surface).width;
         let press = self.reposition.filter(|press| press.moving)?;
         let placement = self.placement.get()?;
-        let (width, height) = if self.always_minimal {
-            COLLAPSED_SIZE
-        } else {
-            self.compact_size
-        };
+        let (width, height) = self.resting_size(self.always_minimal);
         let center = notch_center(placement.screen, settings.resting_span(), press.origin);
         let left = center - placement.surface_left(surface_width) - px(width / 2.0);
         (left >= px(0.0) && left + px(width) <= surface_width).then(|| {

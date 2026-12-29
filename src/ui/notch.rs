@@ -30,6 +30,7 @@ use std::{
 use super::animation::{PAGE_SWITCH_DURATION, PageDirection, PageSwitch, SizeAnimation};
 use super::brightness::{BrightnessFeedback, brightness_bar};
 use super::calendar::Calendar;
+use super::meter_strip::MeterStrip;
 use super::music_player::MusicPlayer;
 use super::notifications::{
     MAX_LIST_HEIGHT, Notifications, PREVIEW_HEIGHT, TOOLBAR_HEIGHT, render_artwork,
@@ -241,6 +242,7 @@ pub struct Notch {
     search: search::Search,
     controls: controls::Panel,
     meter: crate::windows::meter::Meter,
+    meter_strip: Option<MeterStrip>,
     fps_unavailable: Entity<bool>,
     task_manager: task_manager::TaskManager,
     list_images: ListImages,
@@ -384,11 +386,7 @@ impl Notch {
                 this.reposition = None;
                 this.edge = settings.notch_edge;
                 if matches!(this.mode, Mode::Compact | Mode::Collapsed) && this.flyout.is_none() {
-                    let (w, h) = if this.mode == Mode::Collapsed {
-                        COLLAPSED_SIZE
-                    } else {
-                        this.compact_size
-                    };
+                    let (w, h) = this.resting_size(this.mode == Mode::Collapsed);
                     this.target_size = this.edge.axes((w, h));
                     (this.width, this.height) = this.target_size;
                     this.animation = None;
@@ -965,6 +963,7 @@ impl Notch {
             search: search::Search::new(cx),
             controls: Default::default(),
             meter: Default::default(),
+            meter_strip: None,
             fps_unavailable: cx.new(|_| false),
             task_manager: task_manager::TaskManager::default(),
             list_images: ListImages::default(),
@@ -1264,21 +1263,29 @@ impl Notch {
         }
     }
 
+    // Span and depth along the attached edge. The meter stays readable
+    // left to right even when the clock normally runs down a side edge.
+    fn resting_size(&self, minimal: bool) -> (f32, f32) {
+        if let Some(strip) = &self.meter_strip {
+            self.edge.axes(strip.size)
+        } else if minimal {
+            COLLAPSED_SIZE
+        } else {
+            self.compact_size
+        }
+    }
+
     fn floating_gap_hover(&self, window: &Window, cx: &App) -> bool {
         let settings = self.appearance.read(cx);
         if !settings.layout.floating || settings.gap() == 0 || self.flyout.is_some() {
             return false;
         }
         let width = match self.mode {
-            Mode::Collapsed => COLLAPSED_SIZE.0,
-            Mode::Compact => self.compact_size.0,
+            Mode::Collapsed | Mode::Compact => self.resting_size(self.mode == Mode::Collapsed).0,
             Mode::Expanded(_) | Mode::Notifications => {
                 // Keep the hover bridge the same width as the notch that opened.
-                if settings.always_minimal || self.last_resting_minimal {
-                    COLLAPSED_SIZE.0
-                } else {
-                    self.compact_size.0
-                }
+                self.resting_size(settings.always_minimal || self.last_resting_minimal)
+                    .0
             }
             Mode::Preview(_) => return false,
         };
@@ -1287,8 +1294,7 @@ impl Notch {
 
     fn resting_notch_settled(&self) -> bool {
         let resting_size = match self.mode {
-            Mode::Collapsed => COLLAPSED_SIZE,
-            Mode::Compact => self.compact_size,
+            Mode::Collapsed | Mode::Compact => self.resting_size(self.mode == Mode::Collapsed),
             _ => return false,
         };
         let resting_size = self.edge.axes(resting_size);
@@ -1559,6 +1565,7 @@ impl Notch {
 
     fn should_read_peak(&self, cx: &App) -> bool {
         self.mode == Mode::Compact
+            && self.meter_strip.is_none()
             && self.playback_started.is_some()
             && self.appearance.read(cx).sync_visualizer
     }
@@ -2072,7 +2079,7 @@ impl Notch {
         }
     }
 
-    fn sync_meter(&mut self, cx: &mut App) {
+    fn sync_meter(&mut self, cx: &mut Context<Self>) {
         if let Some(position) = self.meter.take_position()
             && let Err(err) = super::settings::update_settings(
                 &self.appearance,
@@ -2083,12 +2090,26 @@ impl Notch {
             crate::diagnostic_error!("Failed to save FPS meter position: {err}");
         }
         let settings = self.appearance.read(cx);
-        if !settings.meter.enabled && !self.meter.active() {
+        if !settings.meter.enabled && !self.meter.active() && self.meter_strip.is_none() {
             return;
         }
         let monitor = self.placement_monitor(settings).cloned();
-        self.meter
-            .sync_with_rules(settings.meter, &settings.meter_games, monitor.as_ref());
+        let strip = self
+            .meter
+            .sync_with_rules(settings.meter, &settings.meter_games, monitor.as_ref())
+            .map(|values| {
+                let available = monitor
+                    .as_ref()
+                    .map_or(MAX_OPEN_WIDTH as f32, |m| m.work_area.size.width.into());
+                MeterStrip::new(settings.meter, values, settings.layout, available)
+            });
+        // Compare displayed text so sub-digit changes don't invalidate the notch.
+        if strip != self.meter_strip {
+            self.meter_strip = strip;
+            if matches!(self.mode, Mode::Compact | Mode::Collapsed) && self.flyout.is_none() {
+                cx.notify();
+            }
+        }
         let unavailable = self.meter.unavailable();
         if *self.fps_unavailable.read(cx) != unavailable {
             self.fps_unavailable.update(cx, |status, cx| {
@@ -2566,16 +2587,21 @@ impl Notch {
         let panel_top = header_height + prompt_height;
         let reserved = panel_top + footer_height;
         let resting_size = match self.mode {
-            Mode::Compact => Some(self.compact_size),
-            Mode::Collapsed if alert_prompt => Some(self.compact_size),
-            Mode::Collapsed => Some(COLLAPSED_SIZE),
+            Mode::Compact | Mode::Collapsed if alert_prompt => Some(self.compact_size),
+            Mode::Compact | Mode::Collapsed => {
+                Some(self.resting_size(self.mode == Mode::Collapsed))
+            }
             _ => None,
         };
         let floating = self.appearance.read(cx).layout.floating;
         // The settled floating notch already has a native region matching its
         // visible size. A second logical-coordinate check can reject a real
         // Windows hit if the backend still has stale display or DPI geometry.
-        let native_resting_hover = floating && self.resting_notch_settled();
+        // When opening would shrink a wide meter away from the pointer,
+        // only start a hover inside the future panel to avoid a resize loop.
+        let wide_meter = self.meter_strip.is_some()
+            && resting_size.is_some_and(|size| edge.axes(size).0 > page_width + side_width);
+        let native_resting_hover = floating && !wide_meter && self.resting_notch_settled();
         let native_hit = floating && crate::windows::window::cursor_on_window(window);
         let gap_hover = floating && !native_hit && self.floating_gap_hover(window, cx);
         if floating {
@@ -2616,6 +2642,11 @@ impl Notch {
             && (native_resting_hover
                 || gap_hover
                 || resting_size.is_none_or(|(width, height)| {
+                    let (width, height) = if wide_meter {
+                        edge.axes((page_width + side_width, edge.axes((width, height)).1))
+                    } else {
+                        (width, height)
+                    };
                     // Include the visible shoulders, while keeping the resting target during resize.
                     let surface_width = edge.dimensions(surface).width;
                     let bounds = resting_hover_bounds(
@@ -2772,6 +2803,14 @@ impl Notch {
                     && update_banner.is_none()
                     && matches!(self.mode, Mode::Compact | Mode::Collapsed)
             });
+        let meter_size = self.meter_strip.as_ref().map(|s| s.size).filter(|_| {
+            matches!(self.mode, Mode::Compact | Mode::Collapsed)
+                && !calendar_open
+                && !alert_prompt
+                && standalone_reminder.is_none()
+                && update_banner.is_none()
+                && volume_hud.is_none()
+        });
         let target = if calendar_open {
             (page_width, CHROME_HEIGHT + calendar_height)
         } else if standalone_reminder.is_some() || update_banner.is_some() {
@@ -2817,7 +2856,9 @@ impl Notch {
                 (target.1 + extra_height + prompt_height).min(screen_height),
             )
         };
-        let target = if matches!(self.mode, Mode::Expanded(_) | Mode::Notifications) {
+        let target = if let Some(size) = meter_size {
+            size
+        } else if matches!(self.mode, Mode::Expanded(_) | Mode::Notifications) {
             (
                 target.0 + side_width,
                 if vertical {
@@ -2947,9 +2988,22 @@ impl Notch {
             page_width
         };
         let closed_width = edge.axes(self.compact_size).0;
-        let expansion = ((self.width - closed_width)
-            / (full_width + side_width - closed_width).max(1.0))
-        .clamp(0.0, 1.0);
+        // The meter may be as wide as the open panel or wider. Use height
+        // so the panel fades in consistently for any number of readings.
+        let transitioning_meter = meter_size.is_some() || (switching_panels && !alert_prompt);
+        let expansion = if let Some(strip) = &self.meter_strip
+            && transitioning_meter
+        {
+            let open_height = if shown_mode == Mode::Expanded(None) {
+                CHROME_HEIGHT
+            } else {
+                EXPANDED_SIZE.1.min(screen_height)
+            };
+            ((self.height - strip.size.1) / (open_height - strip.size.1).max(1.)).clamp(0., 1.)
+        } else {
+            ((self.width - closed_width) / (full_width + side_width - closed_width).max(1.0))
+                .clamp(0.0, 1.0)
+        };
         let list_height = self
             .notifications
             .list_height()
@@ -2997,6 +3051,7 @@ impl Notch {
             .playback_started
             .filter(|_| {
                 self.mode == Mode::Compact
+                    && self.meter_strip.is_none()
                     && !calendar_open
                     && standalone_reminder.is_none()
                     && volume_hud.is_none()
@@ -3208,6 +3263,31 @@ impl Notch {
 
         let show_navigation =
             matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications) && player_opacity > 0.;
+        let fading_preview = self
+            .shown_preview
+            .as_ref()
+            .filter(|_| preview_opacity > 0.)
+            .map(|preview| {
+                self.notifications
+                    .preview(theme, &preview.toast, None::<fn(ToastKey, &mut App)>)
+                    .absolute()
+                    .top(px(0.0))
+                    .left((bounds.size.width - preview.size.width) / 2.0)
+                    .w(preview.size.width)
+                    .h(preview.size.height)
+                    .opacity(preview_opacity)
+            });
+        if let Some(strip) = &self.meter_strip
+            && transitioning_meter
+            && !show_navigation
+        {
+            let opacity =
+                ((width / strip.size.0 - 0.75) * 4.).clamp(0., 1.) * (1. - expansion * 1.8).max(0.);
+            return notch
+                .justify_center()
+                .child(strip.render(theme).opacity(opacity * clock_opacity))
+                .children(fading_preview);
+        }
         if vertical && !show_navigation && !alert_prompt && self.shown_preview.is_none() {
             let opacity = ((width - COLLAPSED_SIZE.1) / (self.compact_size.1 - COLLAPSED_SIZE.1))
                 .clamp(0., 1.)
@@ -3647,22 +3727,6 @@ impl Notch {
                         .occlude(),
                 )
             })
-            .when_some(
-                self.shown_preview
-                    .as_ref()
-                    .filter(|_| preview_opacity > 0.0),
-                |notch, preview| {
-                    notch.child(
-                        self.notifications
-                            .preview(theme, &preview.toast, None::<fn(ToastKey, &mut App)>)
-                            .absolute()
-                            .top(px(0.0))
-                            .left((bounds.size.width - preview.size.width) / 2.0)
-                            .w(preview.size.width)
-                            .h(preview.size.height)
-                            .opacity(preview_opacity),
-                    )
-                },
-            )
+            .children(fading_preview)
     }
 }
