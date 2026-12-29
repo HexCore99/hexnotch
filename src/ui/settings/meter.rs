@@ -14,6 +14,7 @@ use crate::{
 use std::path::PathBuf;
 use std::time::Instant;
 const ROW: f32 = 36.;
+const READINGS_HEIGHT: f32 = ROW * LABELS.len() as f32;
 
 pub(super) fn tip_callout(icon: &'static str, text: &'static str) -> Div {
     div()
@@ -408,9 +409,14 @@ impl MeterPage {
             o,
             &sample.map(Some),
             layout,
-            f32::from(window.viewport_size().width) - 296.,
+            edge,
+            if edge.vertical() {
+                READINGS_HEIGHT - 64.
+            } else {
+                f32::from(window.viewport_size().width) - 296.
+            },
         );
-        let radius = px((layout.closed_corners as f32).min(strip.size.1 / 2.));
+        let radius = px((layout.closed_corners as f32).min(edge.axes(strip.size).1 / 2.));
         let body = round_notch(
             strip.render(theme).relative().bg(rgba(theme.fill())),
             radius,
@@ -421,7 +427,9 @@ impl MeterPage {
             d.child(shoulders(12., theme, edge).top_0().left_0())
         });
         div()
-            .h(px(if layout.floating || edge.vertical() {
+            .h(px(if edge.vertical() {
+                READINGS_HEIGHT - 24.
+            } else if layout.floating {
                 114.
             } else {
                 94.
@@ -856,7 +864,7 @@ impl Render for MeterPage {
         let readings = div()
             .relative()
             .flex_none()
-            .h(px(ROW * LABELS.len() as f32))
+            .h(px(READINGS_HEIGHT))
             .overflow_hidden()
             .rounded_xl()
             .bg(rgb(super::SURFACE))
@@ -1012,8 +1020,9 @@ impl Render for MeterPage {
                 .child(section_title(name))
                 .child(items)
         };
-        let preview_at_top =
-            self.settings.read(cx).notch_edge != crate::notch_geometry::Edge::Bottom;
+        let edge = self.settings.read(cx).notch_edge;
+        let side_preview = o.on_notch && edge.vertical();
+        let preview_at_top = edge != crate::notch_geometry::Edge::Bottom;
         let preview = div()
             .rounded_xl()
             .overflow_hidden()
@@ -1029,18 +1038,36 @@ impl Render for MeterPage {
                 d.child(
                     div()
                         .absolute()
-                        .left(px(12.))
+                        .when(!edge.vertical(), |d| d.left(px(12.)))
+                        .when(edge.vertical(), |d| {
+                            d.left(px(12.)).right(px(12.)).text_center()
+                        })
                         .when(preview_at_top, |d| d.bottom(px(8.)))
                         .when(!preview_at_top, |d| d.top(px(8.)))
                         .text_color(rgb(0xe5e5e8))
                         .text_size(px(11.))
-                        .child(if o.games {
+                        .child(if o.games && !side_preview {
                             "Notch preview · Choose Any foreground app to see it outside games."
                         } else {
                             "Notch preview"
                         }),
                 )
             });
+        // Keep the preview beside the switches so the list stays in place
+        // as readings are added or removed.
+        let (preview, readings) = if side_preview {
+            let preview = preview.w(px(128.)).h(px(READINGS_HEIGHT)).flex_none();
+            let readings = readings.flex_1().min_w_0();
+            let row = div().flex().gap(px(10.));
+            let row = if edge == crate::notch_geometry::Edge::Left {
+                row.child(preview).child(readings)
+            } else {
+                row.child(readings).child(preview)
+            };
+            (None, row)
+        } else {
+            (Some(preview), readings)
+        };
         page_stack()
             .child(Self::track_drag(cx))
             .child(Self::track_motion(cx))
@@ -1052,7 +1079,8 @@ impl Render for MeterPage {
                 }))
             })
             .child(header)
-            .child(preview)
+            .children(preview)
+            .when(side_preview && o.games, |d| d.child(note("Choose Any foreground app to see the meter outside games.")))
             .when(!o.on_notch, |d| d.child(Self::colors(
                 &self.picker,
                 "Label color",
@@ -1069,7 +1097,11 @@ impl Render for MeterPage {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .when(o.on_notch, |d| d.child(note("Drag readings or groups to set their order from left to right.")))
+                    .when(o.on_notch, |d| d.child(note(if edge.vertical() {
+                        "Drag readings or groups to set their order from top to bottom."
+                    } else {
+                        "Drag readings or groups to set their order from left to right."
+                    })))
                     .child(div().rounded_xl().bg(rgb(super::SURFACE)).child(grouping))
                     .when(o.grouped, |d| d.child(groups))
                     .child(readings)
