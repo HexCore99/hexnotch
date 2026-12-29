@@ -99,7 +99,7 @@ impl Page {
     fn description(self) -> &'static str {
         match self {
             Self::General => "Set startup, idle behavior and music playback preferences.",
-            Self::Appearance => "Preview the notch and adjust its theme, shape and size.",
+            Self::Appearance => "Choose a screen edge and adjust the notch theme, shape and size.",
             Self::Pages => "Drag a page to reorder it. Use its switch to show or hide it.",
             Self::Display => "Choose a monitor or let the notch follow your pointer.",
             Self::Animation => "Choose how the notch moves and when it opens or closes.",

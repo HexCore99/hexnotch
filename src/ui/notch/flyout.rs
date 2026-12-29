@@ -17,6 +17,7 @@ fn mix(a: f32, b: f32, x: f32) -> f32 {
 #[derive(Clone, Copy)]
 pub(super) struct Flight {
     progress: f32,
+    destination_shift: f32,
     last: Instant,
     opening: bool,
     source: (f32, f32),
@@ -51,7 +52,7 @@ impl Flight {
         let room = ((f32::from(surface) - self.source.0 - 24.) / 2.).max(0.);
         mix(
             notch.clamp(-room, room),
-            0.,
+            self.destination_shift,
             ease(self.progress, 0., TURN_END),
         )
     }
@@ -72,6 +73,50 @@ impl Flight {
             ),
             size(w, px(top + height - y)),
         )
+    }
+
+    // Reach from a side edge to centered Search only while the flyout is active.
+    pub(super) fn surface(
+        self,
+        edge: Edge,
+        mut surface: Size<Pixels>,
+        screen: Size<Pixels>,
+    ) -> Size<Pixels> {
+        if edge.vertical() {
+            surface.width = (screen.width + px(self.panel.0)) / 2.;
+        }
+        surface
+    }
+
+    // Describe the ribbon along the selected edge. Search itself stays upright.
+    fn local(mut self, edge: Edge, surface: Size<Pixels>) -> Self {
+        let (width, height, top) = self.panel;
+        self.source = edge.axes(self.source);
+        self.panel = match edge {
+            Edge::Top => self.panel,
+            Edge::Bottom => (
+                width,
+                height,
+                (f32::from(surface.height) - top - height).max(0.),
+            ),
+            Edge::Left | Edge::Right => {
+                // Keep the input still as results change height.
+                self.destination_shift = top + (height - f32::from(surface.height)) / 2.;
+                (height, width, f32::from(surface.width) - width)
+            }
+        };
+        self
+    }
+
+    pub(super) fn client_bounds(
+        self,
+        edge: Edge,
+        surface: Size<Pixels>,
+        shift: f32,
+    ) -> Bounds<Pixels> {
+        let local = self.local(edge, surface);
+        let span = edge.dimensions(surface).width;
+        edge.on_surface(surface, local.bounds(span, shift))
     }
 
     fn advance(&mut self, now: Instant, open: bool, duration: u32, reduced: bool) {
@@ -113,8 +158,8 @@ impl Notch {
         let reduced = !settings.flyout_search_animation || cx.reduce_motion();
         let screen = self
             .placement_monitor(settings)
-            .map_or(window.viewport_size(), |m| m.bounds.size);
-        let surface = Self::surface_size(self.compact_size.1, screen, true);
+            .map_or(window.viewport_size(), |m| m.work_area.size);
+        let surface = Self::surface_size(self.compact_size.1, screen, true, self.edge);
         let width = (layout.open_width as f32)
             .max(680.)
             .min(f32::from(surface.width));
@@ -127,10 +172,15 @@ impl Notch {
         let limit = (available - top - 24.).clamp(1., MAX_HEIGHT);
         let target = self.search.flyout_height().map(|h| h.min(limit));
         let initial = target.unwrap_or(360_f32.min(limit));
-        let shift = self.shift(surface.width);
-        let previous = self.flyout.map(|f| f.bounds(surface.width, shift));
+        let edge = self.edge;
+        let span = edge.dimensions(surface).width;
+        let shift = self.shift(span);
+        let previous = self
+            .flyout
+            .map(|f| f.client_bounds(edge, f.surface(edge, surface, screen), shift));
         let mut flight = self.flyout.unwrap_or(Flight {
             progress: 0.,
+            destination_shift: 0.,
             opening: true,
             last: now,
             source: (self.width, self.height),
@@ -178,14 +228,15 @@ impl Notch {
         // Once the source has disappeared, return directly to the resting notch
         // even if the user entered Search from a full-height page.
         if open && t == 1. {
-            flight.source = if self.always_minimal {
+            flight.source = self.edge.axes(if self.always_minimal {
                 COLLAPSED_SIZE
             } else {
                 self.compact_size
-            };
+            });
         }
         self.flyout = Some(flight);
-        if previous != Some(flight.bounds(surface.width, shift)) {
+        let surface = flight.surface(edge, surface, screen);
+        if previous != Some(flight.client_bounds(edge, surface, shift)) {
             self.sync_placement(window, cx);
         }
         if !open || t < 1. || resizing {
@@ -196,11 +247,12 @@ impl Notch {
         self.sync_search(cx);
         self.list_images.begin_frame(Some(Page::Search), window);
         let theme = self.palette;
-        let center = flight.center_shift(surface.width, shift);
+        let local = flight.local(edge, surface);
+        let center = local.center_shift(span, shift);
         let mut root = div().relative().size_full();
-        let mut clip = width;
+        let mut clip = local.panel.0;
         if t < 1. {
-            let mut ribbon = Ribbon::new(flight, layout);
+            let mut ribbon = Ribbon::new(local, layout);
             ribbon.center = center;
             // Reveal a fixed-size layout inside the narrowest part of the expanding ribbon.
             // Keep the input mounted so typing works from the first frame.
@@ -213,7 +265,7 @@ impl Notch {
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), window, _| {
-                        ribbon.paint(bounds, theme.fill(), window);
+                        ribbon.paint(bounds, edge, theme.fill(), window);
                     },
                 )
                 .absolute()
@@ -225,11 +277,12 @@ impl Notch {
                 .input
                 .update(cx, |input, cx| input.focus_field(window, cx));
         }
-        if t < 0.10 && flight.source == self.compact_size {
+        if t < 0.10 && !edge.vertical() && flight.source == self.compact_size {
             root = root.child(
                 div()
                     .absolute()
                     .left(px(center))
+                    .when(edge == Edge::Bottom, |d| d.bottom_0())
                     .w_full()
                     .h(px(flight.source.1))
                     .flex()
@@ -242,12 +295,19 @@ impl Notch {
             );
         }
         let opacity = ease(t, 0.85, 1.);
+        let frame = edge.on_surface(
+            surface,
+            Bounds::new(
+                point(anchored_left(span, px(clip), center), px(local.panel.2)),
+                size(px(clip), px(local.panel.1)),
+            ),
+        );
         let panel = div()
             .absolute()
-            .top(px(top))
-            .left(anchored_left(surface.width, px(clip), center))
-            .w(px(clip))
-            .h(px(height))
+            .top(frame.origin.y)
+            .left(frame.origin.x)
+            .w(frame.size.width)
+            .h(frame.size.height)
             .flex()
             .flex_col()
             .items_center()
@@ -341,17 +401,25 @@ impl Ribbon {
         )
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, color: u32, window: &mut Window) {
-        let center = bounds.origin + point(bounds.size.width / 2. + px(self.center), px(0.));
+    fn paint(&self, bounds: Bounds<Pixels>, edge: Edge, color: u32, window: &mut Window) {
+        let center = point(
+            edge.dimensions(bounds.size).width / 2. + px(self.center),
+            px(0.),
+        );
+        let project = |p| bounds.origin + edge.surface_point(bounds.size, center + p);
         let mut path = PathBuilder::fill();
         let [a, b] = self.radii;
-        path.move_to(center + self.edge(0., -1., a));
+        path.move_to(project(self.edge(0., -1., a)));
         for side in [1., -1.] {
             let rev = side < 0.;
             let (r, s) = if rev { (b, a) } else { (a, b) };
             let mut vertex = |y: f32, inset: f32| {
                 let v = y / self.height;
-                path.line_to(center + self.edge(if rev { 1. - v } else { v }, side, inset));
+                path.line_to(project(self.edge(
+                    if rev { 1. - v } else { v },
+                    side,
+                    inset,
+                )));
             };
             for i in 0..=8 {
                 let (sin, cos) = (FRAC_PI_2 * i as f32 / 8.).sin_cos();
@@ -380,11 +448,27 @@ mod tests {
     fn flight(progress: f32) -> Flight {
         Flight {
             progress,
+            destination_shift: 0.,
             last: Instant::now(),
             opening: true,
             source: (160., 30.),
             panel: (505., 211., 259.),
             resize: (211., 211., Instant::now()),
+        }
+    }
+
+    #[test]
+    fn search_input_stays_at_the_same_height_on_every_edge() {
+        use super::{Edge, size};
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let mut f = flight(1.);
+            let surface = size(px(1024.), px(950.));
+            for height in [211., 480., 602.] {
+                f.panel.1 = height;
+                let bounds = f.client_bounds(edge, surface, 200.);
+                assert_eq!(bounds.origin.y, px(259.));
+                assert_eq!(bounds.size, size(px(505.), px(height)));
+            }
         }
     }
 

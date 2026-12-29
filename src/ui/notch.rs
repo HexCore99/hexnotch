@@ -41,8 +41,8 @@ use super::updates::{Updates, claim_notice};
 use super::volume::{VOLUME_HUD_SIZE, VolumeFeedback, volume_bar};
 use crate::appearance::{AlertSound, AmbientStyle, AppearanceSettings, NotchPage as Page};
 use crate::notch_geometry::{
-    CHROME_HEIGHT, COLLAPSED_SIZE, EXPANDED_SIZE, FOOTER_HEIGHT, HEADER_HEIGHT, MAX_OPEN_HEIGHT,
-    MAX_OPEN_WIDTH, Placement, anchored_left, notch_center, resting_hover_bounds,
+    CHROME_HEIGHT, COLLAPSED_SIZE, EXPANDED_SIZE, Edge, FOOTER_HEIGHT, HEADER_HEIGHT,
+    MAX_OPEN_HEIGHT, MAX_OPEN_WIDTH, Placement, anchored_left, notch_center, resting_hover_bounds,
 };
 use crate::prayer::{PrayerCalculation, PrayerReminder, PrayerReminders, Schedule, city};
 use crate::ui::clock::Clock;
@@ -66,6 +66,7 @@ use semver::Version;
 use shelf::Shelf;
 
 const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(150);
+const SIDE_DOCK: f32 = 60.;
 const PAGE_ARROW_WIDTH: f32 = 24.0;
 
 use crate::windows::popups::{Status, Watch};
@@ -183,6 +184,7 @@ pub struct Notch {
     pub height: f32,
 
     pub(super) arranger: Entity<super::arrange::Manager>,
+    edge: Edge,
     compact_size: (f32, f32),
     hovered: bool,
     floating_hover: bool,
@@ -349,10 +351,18 @@ impl Notch {
         .size(px(0.0))
     }
 
-    pub fn surface_size(compact_height: f32, screen: Size<Pixels>, flyout: bool) -> Size<Pixels> {
+    pub fn surface_size(
+        compact_height: f32,
+        screen: Size<Pixels>,
+        flyout: bool,
+        edge: Edge,
+    ) -> Size<Pixels> {
         let compact_height = compact_height.max(CHROME_HEIGHT);
         size(
-            px(MAX_OPEN_WIDTH as f32 + SURFACE_PADDING).min(screen.width),
+            px(MAX_OPEN_WIDTH as f32
+                + SURFACE_PADDING
+                + if edge.vertical() { SIDE_DOCK } else { 0. })
+            .min(screen.width),
             px(compact_height + TOOLBAR_HEIGHT + MAX_LIST_HEIGHT + PROMPT_HEIGHT)
                 .max(px(MAX_OPEN_HEIGHT as f32 + PROMPT_HEIGHT + SURFACE_PADDING))
                 .max(if flyout {
@@ -374,6 +384,20 @@ impl Notch {
     ) -> Self {
         cx.observe_in(&appearance, window, |this, appearance, window, cx| {
             let settings = appearance.read(cx);
+            if this.edge != settings.notch_edge {
+                this.reposition = None;
+                this.edge = settings.notch_edge;
+                if matches!(this.mode, Mode::Compact | Mode::Collapsed) && this.flyout.is_none() {
+                    let (w, h) = if this.mode == Mode::Collapsed {
+                        COLLAPSED_SIZE
+                    } else {
+                        this.compact_size
+                    };
+                    this.target_size = this.edge.axes((w, h));
+                    (this.width, this.height) = this.target_size;
+                    this.animation = None;
+                }
+            }
             this.compact_size = (
                 settings.layout.closed_width as f32,
                 settings.layout.closed_height as f32,
@@ -512,7 +536,7 @@ impl Notch {
                             notch.appearance.read(cx).layout.floating && notch.flyout.is_none();
                         let hit = floating
                             && (crate::windows::window::cursor_on_window(window)
-                                || notch.floating_top_gap_hover(window, cx));
+                                || notch.floating_gap_hover(window, cx));
                         let hover_changed =
                             std::mem::replace(&mut notch.floating_hover, hit) != hit;
                         // If the pointer remains over the resting notch, recover
@@ -722,12 +746,14 @@ impl Notch {
             settings.prayer_reminders,
             Utc::now(),
         );
+        let edge = settings.notch_edge;
         let compact_size = (width, height);
         let (mode, (width, height)) = if always_minimal {
             (Mode::Collapsed, COLLAPSED_SIZE)
         } else {
             (Mode::Compact, compact_size)
         };
+        let (width, height) = edge.axes((width, height));
         let clock = cx.new(Clock::new);
         let updates = cx.new(Updates::new);
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
@@ -737,7 +763,7 @@ impl Notch {
             });
         }
         cx.observe(&clock, |this, _, cx| {
-            if this.calendar.is_some() {
+            if this.calendar.is_some() || (this.edge.vertical() && this.mode == Mode::Compact) {
                 cx.notify();
             }
         })
@@ -883,6 +909,7 @@ impl Notch {
             width,
             height,
             compact_size,
+            edge,
             hovered: false,
             floating_hover: false,
             last_resting_minimal: always_minimal,
@@ -1252,7 +1279,7 @@ impl Notch {
         }
     }
 
-    fn floating_top_gap_hover(&self, window: &Window, cx: &App) -> bool {
+    fn floating_gap_hover(&self, window: &Window, cx: &App) -> bool {
         let settings = self.appearance.read(cx);
         if !settings.layout.floating || settings.gap() == 0 || self.flyout.is_some() {
             return false;
@@ -1270,7 +1297,7 @@ impl Notch {
             }
             Mode::Preview(_) => return false,
         };
-        crate::windows::window::cursor_in_notch_top_gap(window, width)
+        crate::windows::window::cursor_in_notch_gap(window, width, self.edge)
     }
 
     fn resting_notch_settled(&self) -> bool {
@@ -1279,6 +1306,7 @@ impl Notch {
             Mode::Compact => self.compact_size,
             _ => return false,
         };
+        let resting_size = self.edge.axes(resting_size);
         self.animation.is_none()
             && self.target_size == resting_size
             && (self.width, self.height) == resting_size
@@ -1650,18 +1678,26 @@ impl Notch {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let left = matches!(direction, PageDirection::Left);
-        let icon = if left {
-            "arrow-left.svg"
-        } else {
-            "arrow-right.svg"
+        let dock = self.appearance.read(cx).dock_edge();
+        let icon = match (self.edge.vertical(), left) {
+            (false, true) => "arrow-left.svg",
+            (false, false) => "arrow-right.svg",
+            (true, true) => "arrow-up.svg",
+            (true, false) => "arrow-down.svg",
         };
+        let bottom = self.flyout.is_none() && dock == Edge::Bottom;
+        let adjacent = self.flyout.is_none()
+            && ((left && dock == Edge::Left) || (!left && dock == Edge::Right));
+        let inset = px(14. + if adjacent { SIDE_DOCK } else { 0. });
+        let margin = px((HEADER_HEIGHT - 24.) / 2.);
         let theme = self.palette;
         div()
             .id(icon)
             .absolute()
-            .top(px((HEADER_HEIGHT - 24.) / 2.))
-            .when(left, |d| d.left(px(14.)))
-            .when(!left, |d| d.right(px(14.)))
+            .when(!bottom, |d| d.top(margin))
+            .when(bottom, |d| d.bottom(margin))
+            .when(left, |d| d.left(inset))
+            .when(!left, |d| d.right(inset))
             .w(px(34.))
             .h(px(24.))
             .flex()
@@ -2093,18 +2129,22 @@ impl Notch {
         let Some(monitor) = self.placement_monitor(settings) else {
             return;
         };
-        let surface = Self::surface_size(
+        let mut surface = Self::surface_size(
             self.compact_size.1,
-            monitor.bounds.size,
+            monitor.work_area.size,
             settings.flyout_search || self.flyout.is_some(),
+            self.edge,
         );
-        let screen = monitor.bounds;
+        let edge = self.edge;
+        if let Some(flight) = self.flyout {
+            surface = flight.surface(edge, surface, monitor.work_area.size);
+        }
+        let screen = edge.screen(monitor.work_area);
         let notch = notch_center(
             screen,
             settings.resting_span(),
             self.notch_position(settings),
         );
-        // Search always opens in the middle of the screen, wherever the notch rests.
         let window_center = if self.flyout.is_some() {
             screen.origin.x + screen.size.width / 2.0
         } else {
@@ -2115,21 +2155,21 @@ impl Notch {
             window_center,
             notch_center: notch,
         }));
-        // While the notch moves, the surface spans the display so the start guide always shows.
-        let surface = if self.repositioning() {
-            size(screen.size.width, surface.height)
-        } else {
-            surface
-        };
+        if self.repositioning() {
+            let mut axes = edge.dimensions(surface);
+            axes.width = screen.size.width;
+            surface = edge.dimensions(axes);
+        }
         if let Err(error) = crate::windows::window::place_notch(
             window,
             cx,
             surface,
-            self.visible_bounds(surface.width),
+            self.visible_bounds(surface),
             crate::notch_geometry::Anchor {
-                top_gap: settings.gap(),
+                edge,
+                gap: settings.gap(),
                 center: window_center,
-                guide: self.start_guide(surface.width, settings),
+                guide: self.start_guide(surface, settings),
             },
             self.shoulder(settings),
             monitor,
@@ -2145,7 +2185,9 @@ impl Notch {
         // Fade the strip color with the last part of its size transition.
         // Every settled clock, popup and expanded panel keeps the main theme.
         let fade_end = (self.compact_size.1 + COLLAPSED_SIZE.1) / 2.;
-        let amount = ((fade_end - self.height) / (fade_end - COLLAPSED_SIZE.1)).clamp(0., 1.);
+        let amount = ((fade_end - self.edge.axes((self.width, self.height)).1)
+            / (fade_end - COLLAPSED_SIZE.1))
+            .clamp(0., 1.);
         self.palette
             .with_minimal_color(minimal_color, opacity, amount)
     }
@@ -2154,7 +2196,7 @@ impl Notch {
         if s.layout.floating || self.flyout.is_some() {
             0.
         } else {
-            12_f32.min(self.height)
+            12_f32.min(self.height).min(self.width)
         }
     }
 
@@ -2165,18 +2207,26 @@ impl Notch {
             .map_or(0.0, |placement| placement.shift(surface_width))
     }
 
-    fn visible_bounds(&self, surface_width: Pixels) -> Bounds<Pixels> {
+    fn visible_bounds(&self, surface: Size<Pixels>) -> Bounds<Pixels> {
         if let Some(flight) = &self.flyout {
-            return flight.bounds(surface_width, self.shift(surface_width));
+            let span = self.edge.dimensions(surface).width;
+            return flight.client_bounds(self.edge, surface, self.shift(span));
         }
-        let width = self.width + self.volume_stretch.abs();
-        let width = px(width).min(surface_width);
-        let left = anchored_left(
-            surface_width,
-            width,
-            self.shift(surface_width) + self.volume_stretch / 2.0,
-        );
-        Bounds::new(point(left, px(0.0)), size(width, px(self.height)))
+        let axes = self.edge.dimensions(surface);
+        let (span, depth) = self
+            .edge
+            .axes((self.width + self.volume_stretch.abs(), self.height));
+        let span = px(span).min(axes.width);
+        let stretch = if self.edge.vertical() {
+            0.
+        } else {
+            self.volume_stretch / 2.
+        };
+        let left = anchored_left(axes.width, span, self.shift(axes.width) + stretch);
+        self.edge.on_surface(
+            surface,
+            Bounds::new(point(left, px(0.)), size(span, px(depth).min(axes.height))),
+        )
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -2251,27 +2301,40 @@ impl Notch {
     }
 }
 
-pub(super) fn shoulders(radius: f32, theme: super::palette::Palette) -> impl IntoElement + Styled {
+pub(super) fn round_notch<T: Styled>(body: T, radius: Pixels, edge: Edge, floating: bool) -> T {
+    if floating {
+        return body.rounded(radius);
+    }
+    match edge {
+        Edge::Top => body.rounded_b(radius),
+        Edge::Bottom => body.rounded_t(radius),
+        Edge::Left => body.rounded_r(radius),
+        Edge::Right => body.rounded_l(radius),
+    }
+}
+
+pub(super) fn shoulders(
+    radius: f32,
+    theme: super::palette::Palette,
+    edge: Edge,
+) -> impl IntoElement + Styled {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             for side in [-1., 1.] {
-                let origin = if side < 0. {
-                    bounds.origin
-                } else {
-                    bounds.origin + point(bounds.size.width, px(0.))
+                let span = edge.dimensions(bounds.size).width;
+                let start = if side < 0. { px(0.) } else { span };
+                let at = |along, depth| {
+                    bounds.origin + edge.surface_point(bounds.size, point(start + along, depth))
                 };
                 let mut path = PathBuilder::fill();
-                path.move_to(origin);
+                path.move_to(at(px(0.), px(0.)));
                 for step in 0..=24 {
                     let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 24.;
-                    path.line_to(
-                        origin
-                            + point(
-                                px(side * radius * (1. - angle.sin())),
-                                px(radius * (1. - angle.cos())),
-                            ),
-                    );
+                    path.line_to(at(
+                        px(side * radius * (1. - angle.sin())),
+                        px(radius * (1. - angle.cos())),
+                    ));
                 }
                 path.close();
                 if let Ok(path) = path.build() {
@@ -2281,7 +2344,7 @@ pub(super) fn shoulders(radius: f32, theme: super::palette::Palette) -> impl Int
         },
     )
     .absolute()
-    .h(px(radius))
+    .size_full()
 }
 
 impl Render for Notch {
@@ -2307,22 +2370,24 @@ impl Render for Notch {
         let body = self.render_notch(window, cx);
         let settings = self.appearance.read(cx);
         let radius = self.shoulder(settings);
-        let surface_width = window.viewport_size().width;
-        let bounds = self.visible_bounds(surface_width);
+        let surface = window.viewport_size();
+        let bounds = self.visible_bounds(surface);
         div()
             .relative()
             .size_full()
-            .children(self.start_outline(surface_width, settings))
+            .children(self.start_outline(surface, settings))
             .child(body)
             .when(radius > 0., |root| {
                 root.child(
                     shoulders(
                         radius,
                         self.surface_palette(settings.minimal_color, settings.minimal_opacity),
+                        self.edge,
                     )
                     .left(bounds.origin.x)
-                    .top(px(0.))
-                    .w(bounds.size.width),
+                    .top(bounds.origin.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height),
                 )
             })
     }
@@ -2484,13 +2549,19 @@ impl Notch {
         let settings = self.appearance.read(cx);
         let screen = self
             .placement_monitor(settings)
-            .map(|monitor| monitor.bounds.size)
+            .map(|monitor| monitor.work_area.size)
             .unwrap_or_else(|| window.viewport_size());
         // Lay out against the window as it is. It spans the display while the notch moves,
         // and the resize lands a frame after the request.
-        let surface_width = window.viewport_size().width;
-        let page_width = f32::from(screen.width).min(settings.layout.open_width as f32);
-        let dock_at_top = settings.page_dock_at_top;
+        let surface = window.viewport_size();
+        let edge = self.edge;
+        let vertical = edge.vertical();
+        let dock = settings.dock_edge();
+        let dock_at_top = dock == Edge::Top;
+        let side_width = if vertical { SIDE_DOCK } else { 0. };
+        let page_width = (f32::from(screen.width) - side_width)
+            .max(1.)
+            .min(settings.layout.open_width as f32);
         let gif_banner = matches!(self.mode, Mode::Compact | Mode::Collapsed)
             .then_some(self.gifs.notice)
             .flatten();
@@ -2521,7 +2592,7 @@ impl Notch {
         // Windows hit if the backend still has stale display or DPI geometry.
         let native_resting_hover = floating && self.resting_notch_settled();
         let native_hit = floating && crate::windows::window::cursor_on_window(window);
-        let gap_hover = floating && !native_hit && self.floating_top_gap_hover(window, cx);
+        let gap_hover = floating && !native_hit && self.floating_gap_hover(window, cx);
         if floating {
             self.floating_hover = native_hit || gap_hover;
         }
@@ -2533,10 +2604,7 @@ impl Notch {
                 Mode::Expanded(Some(Page::FileShelf | Page::Clipboard | Page::Gifs))
             )
         {
-            crate::windows::window::cursor_in_client_bounds(
-                window,
-                self.visible_bounds(surface_width),
-            )
+            crate::windows::window::cursor_in_client_bounds(window, self.visible_bounds(surface))
         } else if floating {
             native_hit
         } else {
@@ -2564,14 +2632,18 @@ impl Notch {
                 || gap_hover
                 || resting_size.is_none_or(|(width, height)| {
                     // Include the visible shoulders, while keeping the resting target during resize.
+                    let surface_width = edge.dimensions(surface).width;
                     let bounds = resting_hover_bounds(
                         surface_width,
                         (width, height),
-                        (self.width, self.height),
+                        edge.axes((self.width, self.height)),
                         floating,
                         self.shift(surface_width),
                     );
-                    crate::windows::window::cursor_in_client_bounds(window, bounds)
+                    crate::windows::window::cursor_in_client_bounds(
+                        window,
+                        edge.on_surface(surface, bounds),
+                    )
                 }));
         // Moving the notch shows its resting size, so the panel can't open under the pointer.
         let hovered = hovered
@@ -2763,14 +2835,34 @@ impl Notch {
                 (target.1 + extra_height + prompt_height).min(screen_height),
             )
         };
+        let target = if matches!(self.mode, Mode::Expanded(_) | Mode::Notifications) {
+            (
+                target.0 + side_width,
+                if vertical {
+                    target.1.max(EXPANDED_SIZE.1).min(screen_height)
+                } else {
+                    target.1
+                },
+            )
+        } else if !alert_prompt
+            && standalone_reminder.is_none()
+            && update_banner.is_none()
+            && volume_hud.is_none()
+            && matches!(self.mode, Mode::Compact | Mode::Collapsed)
+        {
+            edge.axes(target)
+        } else {
+            target
+        };
         let current_size = (self.width, self.height);
         if reduced {
             self.animation = None;
             self.target_size = target;
             (self.width, self.height) = target;
         } else if target != self.target_size {
-            let expanding =
-                target.1 > self.height || (target.1 == self.height && target.0 > self.width);
+            let (span, depth) = edge.axes(current_size);
+            let (next_span, next_depth) = edge.axes(target);
+            let expanding = (next_depth, next_span) > (depth, span);
             let duration =
                 Duration::from_millis(settings.animation.notch_duration_ms(expanding).into());
             self.target_size = target;
@@ -2848,7 +2940,7 @@ impl Notch {
             self.volume_stretch = volume_stretch;
             self.sync_placement(window, cx);
         }
-        let bounds = self.visible_bounds(surface_width);
+        let bounds = self.visible_bounds(surface);
         let width = f32::from(bounds.size.width);
         // Keep the last preview layout while the shell shrinks around it.
         let closing_preview = matches!(self.mode, Mode::Compact | Mode::Collapsed)
@@ -2872,8 +2964,9 @@ impl Notch {
         } else {
             page_width
         };
-        let expansion = ((self.width - self.compact_size.0)
-            / (full_width - self.compact_size.0).max(1.0))
+        let closed_width = edge.axes(self.compact_size).0;
+        let expansion = ((self.width - closed_width)
+            / (full_width + side_width - closed_width).max(1.0))
         .clamp(0.0, 1.0);
         let list_height = self
             .notifications
@@ -2926,7 +3019,7 @@ impl Notch {
                     && standalone_reminder.is_none()
                     && volume_hud.is_none()
                     && date_opacity == 0.0
-                    && self.width >= self.compact_size.0 - 1.0
+                    && self.width >= closed_width - 1.0
             })
             .map(|started| {
                 let elapsed = now.saturating_duration_since(started);
@@ -2966,7 +3059,7 @@ impl Notch {
 
         let radius = px((layout.closed_corners as f32 * (1. - expansion)
             + layout.open_corners as f32 * expansion)
-            .min(self.height / 2.));
+            .min(self.height.min(self.width) / 2.));
         let music_opacity = if !page_body_visible {
             0.
         } else if let Some(layers) = &page_transition {
@@ -2982,7 +3075,7 @@ impl Notch {
         let panorama = self.panorama.render(
             music_opacity,
             radius,
-            layout.floating,
+            (edge, layout.floating),
             theme.light(),
             window,
             cx,
@@ -3013,8 +3106,7 @@ impl Notch {
             .bg(rgba(
                 self.surface_palette(minimal_color, minimal_opacity).fill(),
             ))
-            .rounded_b(radius)
-            .when(layout.floating, |n| n.rounded_t(radius))
+            .map(|n| round_notch(n, radius, edge, layout.floating))
             .text_color(rgb(theme.ink()))
             .font_weight(FontWeight(600.0))
             .children(panorama);
@@ -3096,7 +3188,10 @@ impl Notch {
             );
         }
 
-        if self.mode == Mode::Collapsed && self.height <= COLLAPSED_SIZE.1 && !alert_prompt {
+        if self.mode == Mode::Collapsed
+            && edge.axes((self.width, self.height)).1 <= COLLAPSED_SIZE.1
+            && !alert_prompt
+        {
             return notch;
         }
 
@@ -3129,6 +3224,69 @@ impl Notch {
             );
         }
 
+        let show_navigation =
+            matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications) && player_opacity > 0.;
+        if vertical && !show_navigation && !alert_prompt && self.shown_preview.is_none() {
+            let opacity = ((width - COLLAPSED_SIZE.1) / (self.compact_size.1 - COLLAPSED_SIZE.1))
+                .clamp(0., 1.)
+                * (1. - expansion * 1.8).max(0.);
+            let time = Local::now();
+            let mut clock = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(1.))
+                .text_size(px(16.))
+                .child(time.format("%I").to_string())
+                .child(div().w(px(12.)).h(px(1.)).bg(rgb(theme.muted())))
+                .child(time.format("%M").to_string())
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(rgb(theme.muted()))
+                        .child(time.format("%p").to_string()),
+                );
+            if self.timer.running() || self.pomodoro.in_cycle() {
+                clock = clock.child(
+                    if self.timer.running() {
+                        self.compact_timer(now)
+                    } else {
+                        self.compact_pomodoro(now)
+                    }
+                    .absolute()
+                    .top(px(-32.)),
+                );
+            } else if ambient != AmbientStyle::None && opacity > 0. {
+                let start = previous_mark
+                    .filter(|(style, _)| *style == ambient)
+                    .map_or(now, |(_, start)| start);
+                self.ambient = Some((ambient, start));
+                clock = clock.child(div().absolute().top(px(-30.)).child(super::ambient::mark(
+                    ambient,
+                    theme,
+                    20.,
+                    Some(start),
+                    already_animating,
+                )));
+            }
+            return notch
+                .justify_center()
+                .child(
+                    clock
+                        .relative()
+                        .opacity(opacity)
+                        .when_some(wave, |d, frame| {
+                            d.child(
+                                frame
+                                    .bars(theme.ink())
+                                    .absolute()
+                                    .bottom(px(-28.))
+                                    .h(px(18.)),
+                            )
+                        }),
+                );
+        }
+
         let header_opacity = if self.height < self.compact_size.1 && !alert_prompt {
             ((self.height - COLLAPSED_SIZE.1) / (self.compact_size.1 - COLLAPSED_SIZE.1))
                 .clamp(0.0, 1.0)
@@ -3143,11 +3301,14 @@ impl Notch {
             .flex()
             .items_center()
             .opacity(header_opacity * clock_opacity);
-        let show_navigation =
-            matches!(shown_mode, Mode::Expanded(_) | Mode::Notifications) && player_opacity > 0.;
         let header = if show_navigation {
             header
-                .w(px(page_width - 104.))
+                .w(px(if vertical {
+                    SIDE_DOCK
+                } else {
+                    page_width - 104.
+                }))
+                .when(vertical, |d| d.h_full())
                 .justify_center()
                 .opacity(player_opacity * clock_opacity)
                 .child(self.navigation(cx))
@@ -3288,10 +3449,20 @@ impl Notch {
                 footer.child(label).child(time)
             }
         });
-        // Swap the two chrome rows without changing the space reserved for page content.
+        // Side docks sit beside the page, with the status row above the content.
         // Compact clocks and alert-only panels retain their existing header.
         let (header, bottom) = if !dock_at_top {
             match bottom {
+                Some(status) if vertical => (
+                    status,
+                    Some(
+                        header
+                            .absolute()
+                            .top_0()
+                            .when(dock == Edge::Left, |d| d.left_0())
+                            .when(dock == Edge::Right, |d| d.right_0()),
+                    ),
+                ),
                 Some(status) => (status, Some(header.absolute().bottom(px(0.)).left(px(52.)))),
                 None => (header, None),
             }
@@ -3299,6 +3470,12 @@ impl Notch {
             (header, bottom)
         };
         notch
+            .when(show_navigation && dock == Edge::Left, |d| {
+                d.pl(px(SIDE_DOCK))
+            })
+            .when(show_navigation && dock == Edge::Right, |d| {
+                d.pr(px(SIDE_DOCK))
+            })
             .child(header)
             .when(alert_prompt, |notch| {
                 notch.child(if timer_prompt {
@@ -3398,8 +3575,8 @@ impl Notch {
                         stack = stack.child(
                             body(layer.page)
                                 .absolute()
-                                .top(px(inset))
-                                .left(px(layer.x))
+                                .top(px(inset + if vertical { layer.x } else { 0. }))
+                                .left(px(if vertical { 0. } else { layer.x }))
                                 .opacity(layer.opacity * player_opacity)
                                 .child(panel(layer.page)),
                         );

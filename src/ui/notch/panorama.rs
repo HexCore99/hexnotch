@@ -33,7 +33,7 @@ impl Panorama {
         &mut self,
         opacity: f32,
         radius: Pixels,
-        floating: bool,
+        shape: (Edge, bool),
         light: bool,
         window: &mut Window,
         cx: &mut Context<Notch>,
@@ -69,16 +69,14 @@ impl Panorama {
                 .inset_0()
                 .size_full()
                 .object_fit(ObjectFit::Cover)
-                .rounded_b(radius)
-                .when(floating, |d| d.rounded_t(radius))
+                .map(|d| round_notch(d, radius, shape.0, shape.1))
                 .opacity(alpha)
         };
         Some(
             div()
                 .absolute()
                 .inset_0()
-                .rounded_b(radius)
-                .when(floating, |d| d.rounded_t(radius))
+                .map(|d| round_notch(d, radius, shape.0, shape.1))
                 .bg(rgb(backdrop))
                 .opacity(opacity * strength)
                 .when_some(self.previous.clone(), |d, old| {

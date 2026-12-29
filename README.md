@@ -4,7 +4,7 @@
 
 **HexNotch (formerly WiNotch)** is a customizable desktop notch for Windows.
 
-Hover at the top of your display to search apps and files, control music, manage to-dos, write notes, pick GIFs, revisit clipboard history, and access Windows controls. Open the bell for notifications or toggle the FPS meter from Control Center. Move away and the notch shrinks back to a clock or a minimal strip.
+Hover over the notch on your chosen screen edge to search apps and files, control music, manage to-dos, write notes, pick GIFs, revisit clipboard history, and access Windows controls. Open the bell for notifications or toggle the FPS meter from Control Center. Move away and the notch shrinks back to a clock or a minimal strip.
 
 ## What you can do
 
@@ -85,7 +85,7 @@ This source targets **Windows 11 x64** and **Windows 10 22H2 x64 (build 19045)**
 
 1. Download **HexNotch-Setup-x64.exe** from a compatible [release](https://github.com/HexCore99/hexnotch/releases/latest) or use the supplied test installer. Both downloads are unsigned. Releases through v0.9.3 only offer the portable executable.
 2. Quit any older copies from the system tray, run Setup, then open **HexNotch** from Start. Hover over the notch to expand it.
-3. Choose a page from the bottom row or cycle through pages with the top arrows. Click the date or calendar icon for your agenda, the Tasks page for your to-dos, the bell for notifications, or the gear for Settings.
+3. Choose a page from the dock or cycle through pages with the arrows. Click the date or calendar icon for your agenda, the Tasks page for your to-dos, the bell for notifications, or the gear for Settings.
 4. Open **Settings → Pages** to arrange your tools. Set up **Search** locations and **Shortcuts** to launch them from anywhere in Windows.
 
 Click or right-click the HexNotch icon in the Windows system tray to open **Settings** or **Quit**. If the icon is hidden, expand the tray beside the Windows clock.
@@ -269,7 +269,7 @@ In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, bri
 | Section | Controls |
 | --- | --- |
 | **General** | Choose **Open on startup** where supported, **Minimize when idle** with an idle delay, **Always minimal** for a hoverable strip, and **Sync visualizer**. |
-| **Appearance** | Preview eleven themes, including Wallpaper and Glass. Choose Hanging for curved shoulders at the screen edge or Floating for an adjustable top gap. Alt+left-drag to position the notch horizontally; use Center to reset it. Set open and closed widths, heights, and corner radii independently. |
+| **Appearance** | Preview eleven themes, including Wallpaper and Glass. Choose Top, Bottom, Left or Right under Position. Bottom sits above the taskbar. Left and Right stack the clock and page dock vertically. Choose Hanging for curved shoulders or Floating for an adjustable gap. Alt+drag along the edge to move the notch, or use Center to reset it. Set open and closed widths, heights, and corner radii independently. |
 | **Timing & motion** | Choose Classic or Soft Spring animations and adjust the hover delay, close delay and popup duration. |
 | **Display** | Choose a monitor, follow the Windows primary display, or select **Follow pointer**. |
 | **Sounds** | Enable, preview, or replace the built-in sounds for Windows notifications, prayer reminders, and Pomodoro with custom WAV files. |
@@ -277,7 +277,7 @@ In **Settings → Popups**, show or hide volume, microphone mute, Caps Lock, bri
 
 ### Pages
 
-**Page dock at top** keeps page navigation above the content. Turn it off to move the dock to the bottom and show the date and time at the top.
+The page dock follows the selected screen edge. Turn off the dock placement switch in **Settings → Pages** to move it to the opposite side of the panel. On the left and right edges, the arrows and page transitions run vertically.
 
 Drag pages into your preferred order. Adjust each page’s height with its inline slider. **Reset all heights to default** restores the shared height from Appearance for visible and hidden pages. Each page has a minimum height to keep controls visible.
 

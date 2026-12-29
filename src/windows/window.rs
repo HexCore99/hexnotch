@@ -2,7 +2,7 @@ use ::windows::Win32::Foundation::{
     ERROR_SUCCESS, GetLastError, LPARAM, LRESULT, POINT, SetLastError, WPARAM,
 };
 use ::windows::Win32::Graphics::Gdi::{
-    COMPLEXREGION, ClientToScreen, CombineRgn, CreateRectRgn, CreateRectRgnIndirect, DeleteObject,
+    COMPLEXREGION, ClientToScreen, CombineRgn, CreateRectRgnIndirect, DeleteObject,
     GetMonitorInfoW, GetWindowRgnBox, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     RGN_OR, SIMPLEREGION, ScreenToClient, SetWindowRgn,
 };
@@ -37,7 +37,7 @@ use ::windows::core::{BOOL, Error};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::display::Monitor;
-use crate::notch_geometry::{Anchor, notch_origin_for_height};
+use crate::notch_geometry::{Anchor, Edge};
 
 unsafe extern "system" fn notch_window_proc(
     hwnd: HWND,
@@ -107,7 +107,7 @@ pub fn cursor_on_window(window: &gpui::Window) -> bool {
 // A floating notch can be below the point where the pointer stops at the
 // monitor edge. Limit the hover bridge to the resting notch's width,
 // leaving the actual HWND region and click-through behavior unchanged.
-pub fn cursor_in_notch_top_gap(window: &gpui::Window, width: f32) -> bool {
+pub fn cursor_in_notch_gap(window: &gpui::Window, width: f32, edge: Edge) -> bool {
     let Ok(hwnd) = window_hwnd(window) else {
         return false;
     };
@@ -127,6 +127,8 @@ pub fn cursor_in_notch_top_gap(window: &gpui::Window, width: f32) -> bool {
     visible.right += outer.left;
     visible.top += outer.top;
     visible.bottom += outer.top;
+    let visible = edge_rect(edge, visible);
+    let cursor = edge_point(edge, cursor);
     if cursor.y >= visible.top {
         return false;
     }
@@ -148,8 +150,65 @@ pub fn cursor_in_notch_top_gap(window: &gpui::Window, width: f32) -> bool {
     let width = (width * scale).round() as i32;
     // Verify that the adjacent visible notch belongs to this window. An
     // obscuring window must not activate the notch through the gap.
-    top_gap_probe(cursor, info.rcMonitor, visible, width)
+    top_gap_probe(cursor, edge_rect(edge, info.rcWork), visible, width)
+        .map(|probe| screen_point(edge, probe))
         .is_some_and(|probe| unsafe { WindowFromPoint(probe) } == hwnd)
+}
+
+// Work in coordinates along the edge and inward. RECT ends are exclusive,
+// whereas a reflected cursor still has to name the same device pixel.
+fn edge_point(edge: Edge, p: POINT) -> POINT {
+    let (x, y) = edge.axes((p.x, p.y));
+    POINT {
+        x,
+        y: if matches!(edge, Edge::Bottom | Edge::Right) {
+            !y
+        } else {
+            y
+        },
+    }
+}
+
+fn screen_point(edge: Edge, p: POINT) -> POINT {
+    let y = if matches!(edge, Edge::Bottom | Edge::Right) {
+        !p.y
+    } else {
+        p.y
+    };
+    let (x, y) = edge.axes((p.x, y));
+    POINT { x, y }
+}
+
+fn edge_rect(edge: Edge, rect: RECT) -> RECT {
+    let (left, top) = edge.axes((rect.left, rect.top));
+    let (right, bottom) = edge.axes((rect.right, rect.bottom));
+    let (top, bottom) = if matches!(edge, Edge::Bottom | Edge::Right) {
+        (-bottom, -top)
+    } else {
+        (top, bottom)
+    };
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+fn screen_rect(edge: Edge, rect: RECT) -> RECT {
+    let (top, bottom) = if matches!(edge, Edge::Bottom | Edge::Right) {
+        (-rect.bottom, -rect.top)
+    } else {
+        (rect.top, rect.bottom)
+    };
+    let (left, top) = edge.axes((rect.left, top));
+    let (right, bottom) = edge.axes((rect.right, bottom));
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
 }
 
 fn top_gap_probe(cursor: POINT, monitor: RECT, visible: RECT, width: i32) -> Option<POINT> {
@@ -174,6 +233,57 @@ fn top_gap_probe(cursor: POINT, monitor: RECT, visible: RECT, width: i32) -> Opt
         x: cursor.x,
         y: visible.top + (panel_height / 2).min((width / 16).max(1)),
     })
+}
+
+#[test]
+fn shoulder_strips_and_gap_probes_follow_the_edge() {
+    let area = RECT {
+        left: -900,
+        top: 0,
+        right: 0,
+        bottom: 752,
+    };
+    for (edge, cursor, expected) in [
+        (
+            Edge::Left,
+            POINT { x: -900, y: 376 },
+            POINT { x: -886, y: 376 },
+        ),
+        (
+            Edge::Right,
+            POINT { x: -1, y: 376 },
+            POINT { x: -15, y: 376 },
+        ),
+        (
+            Edge::Bottom,
+            POINT { x: -450, y: 751 },
+            POINT { x: -450, y: 737 },
+        ),
+    ] {
+        let screen = edge_rect(edge, area);
+        assert_eq!(screen_rect(edge, screen), area);
+        let p = edge_point(edge, cursor);
+        let strip = RECT {
+            left: p.x - 32,
+            right: p.x + 32,
+            top: screen.top + 10,
+            bottom: screen.top + 18,
+        };
+        let probe = top_gap_probe(p, screen, strip, 64).unwrap();
+        assert_eq!(screen_point(edge, probe), expected);
+        assert!(
+            top_gap_probe(
+                POINT {
+                    y: screen.top - 1,
+                    ..p
+                },
+                screen,
+                strip,
+                64
+            )
+            .is_none()
+        );
+    }
 }
 
 #[test]
@@ -482,13 +592,14 @@ pub fn place_notch(
     let new_width = device_pixels(surface.width).round() as i32 + frame_width;
     let new_height = device_pixels(surface.height).round() as i32 + frame_height;
 
-    let origin = notch_origin_for_height(
-        monitor.bounds,
-        surface.width,
-        visible.origin.y + visible.size.height,
-        anchor.top_gap,
-        anchor.center,
-    );
+    let edge = anchor.edge;
+    let depth = match edge {
+        Edge::Top => visible.origin.y + visible.size.height,
+        Edge::Bottom => surface.height - visible.origin.y,
+        Edge::Left => visible.origin.x + visible.size.width,
+        Edge::Right => surface.width - visible.origin.x,
+    };
+    let origin = edge.origin(monitor.work_area, surface, depth, anchor.gap, anchor.center);
     // SetWindowPos moves the outer window. Offset it to place the visible client area.
     let inset_x = ((client_origin.x - outer.left) as f32 * scale_ratio).round() as i32;
     let inset_y = ((client_origin.y - outer.top) as f32 * scale_ratio).round() as i32;
@@ -506,11 +617,15 @@ pub fn place_notch(
     let guide = anchor.guide.map(client_rect);
     let mut current_region = RECT::default();
     let radius = device_pixels(gpui::px(shoulder)).ceil() as i32;
-    let mut full = RECT {
-        left: region.left - radius,
-        right: region.right + radius,
-        ..region
-    };
+    let local = edge_rect(edge, region);
+    let mut full = screen_rect(
+        edge,
+        RECT {
+            left: local.left - radius,
+            right: local.right + radius,
+            ..local
+        },
+    );
     if let Some(guide) = guide {
         full = RECT {
             left: full.left.min(guide.left),
@@ -591,14 +706,16 @@ pub fn place_notch(
                         let dx = radius
                             - (((radius * radius - (radius - y) * (radius - y)) as f32).sqrt()
                                 as i32);
-                        let row = unsafe {
-                            CreateRectRgn(
-                                region.left - dx,
-                                region.top + y,
-                                region.right + dx,
-                                region.top + y + 1,
-                            )
-                        };
+                        let strip = screen_rect(
+                            edge,
+                            RECT {
+                                left: local.left - dx,
+                                top: local.top + y,
+                                right: local.right + dx,
+                                bottom: local.top + y + 1,
+                            },
+                        );
+                        let row = unsafe { CreateRectRgnIndirect(&strip) };
                         if !row.is_invalid() {
                             unsafe {
                                 let _ = CombineRgn(Some(clip), Some(clip), Some(row), RGN_OR);

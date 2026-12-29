@@ -1,4 +1,4 @@
-use super::{AppearanceSettings, Mode, Notch, Page, PageDirection};
+use super::{AppearanceSettings, Edge, Mode, Notch, Page, PageDirection};
 use crate::ui::button::PressFeedback;
 use gpui::{prelude::*, *};
 
@@ -140,18 +140,34 @@ impl Notch {
         let settings = self.appearance.read(cx);
         // With the dock at the bottom edge, a label below the icons would fall
         // outside the notch, so it opens upwards instead.
-        let above = !settings.page_dock_at_top;
+        let dock = settings.dock_edge();
+        let above = dock == Edge::Bottom;
+        let vertical = dock.vertical();
         let destinations = destinations(settings)
             .chain(settings.arranger.enabled.then_some(Destination::Windows))
             .chain([Destination::Settings]);
-        let button_width = if settings.arranger.enabled {
-            (settings.layout.open_width as f32 / (settings.visible_pages().count() + 4) as f32)
-                .min(28.)
+        let count = settings.visible_pages().count() + 3 + usize::from(settings.arranger.enabled);
+        // Fill each column from top to bottom, keeping all destinations visible
+        // even at the minimum panel height.
+        let columns = if vertical && count > 9 { 2 } else { 1 };
+        let rows = count.div_ceil(columns);
+        let button_height = if vertical {
+            ((self.height - 16.) / rows as f32).clamp(1., 29.)
         } else {
-            28.
+            31.
+        };
+        let button_width = if vertical {
+            26.
+        } else {
+            ((settings.layout.open_width as f32 - 104.) / count as f32).min(28.)
         };
         div()
             .id("navigation")
+            .when(vertical, |d| {
+                d.relative()
+                    .w(px(button_width * columns as f32))
+                    .h(px(button_height * rows as f32))
+            })
             .flex()
             .items_center()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -160,7 +176,7 @@ impl Notch {
                     cx.notify();
                 }
             }))
-            .children(destinations.map(|dest| {
+            .children(destinations.enumerate().map(|(index, dest)| {
                 let selected = active == Some(dest);
                 let path = dest.icon();
                 div()
@@ -170,7 +186,12 @@ impl Notch {
                     })
                     .relative()
                     .w(px(button_width))
-                    .h(px(31.))
+                    .h(px(button_height))
+                    .when(vertical, |d| {
+                        d.absolute()
+                            .top(px((index % rows) as f32 * button_height))
+                            .left(px((index / rows) as f32 * button_width))
+                    })
                     .rounded_md()
                     .flex()
                     .items_center()
@@ -182,7 +203,8 @@ impl Notch {
                         button.child(
                             div()
                                 .absolute()
-                                .bottom(px(1.))
+                                .when(!vertical, |d| d.bottom(px(1.)))
+                                .when(vertical, |d| d.left_0())
                                 .size(px(4.))
                                 .rounded_full()
                                 .bg(rgb(crate::icons::color(path, theme.light()))),
@@ -204,6 +226,22 @@ impl Notch {
                     )
                     .when(hinted == Some(dest), |button| {
                         let label = hint_label(theme, dest.label());
+                        if vertical {
+                            let offset = px(6.
+                                + button_width
+                                    * if dock == Edge::Left {
+                                        (columns - index / rows) as f32
+                                    } else {
+                                        (index / rows + 1) as f32
+                                    });
+                            return button.child(
+                                div()
+                                    .absolute()
+                                    .when(dock == Edge::Left, |d| d.left(offset))
+                                    .when(dock == Edge::Right, |d| d.right(offset))
+                                    .child(deferred(label).with_priority(1)),
+                            );
+                        }
                         let label = if reduce_motion {
                             label.into_any_element()
                         } else {
@@ -234,7 +272,7 @@ impl Notch {
                         };
                         button.child(
                             strip
-                                .left(px(-56.))
+                                .left(px((button_width - 140.) / 2.))
                                 .w(px(140.))
                                 .flex()
                                 .justify_center()

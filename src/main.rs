@@ -11,7 +11,7 @@ mod windows;
 
 use appearance::AppearanceSettings;
 use gpui::{prelude::*, *};
-use notch_geometry::{notch_center, notch_origin};
+use notch_geometry::notch_center;
 use ui::notch::Notch;
 use windows::display::{cursor_monitor, monitors, placement_monitor};
 
@@ -76,9 +76,15 @@ fn main() {
                 crate::diagnostic_error!("Failed to save the monitor selection: {error}");
             }
         }
-        let surface = Notch::surface_size(height, monitor.bounds.size, settings.flyout_search);
-        let center = notch_center(monitor.bounds, settings.resting_span(), settings.position());
-        let origin = notch_origin(monitor.bounds, surface.width, settings.gap(), center);
+        let edge = settings.notch_edge;
+        let area = monitor.work_area;
+        let surface = Notch::surface_size(height, area.size, settings.flyout_search, edge);
+        let center = notch_center(
+            edge.screen(area),
+            settings.resting_span(),
+            settings.position(),
+        );
+        let origin = edge.origin(area, surface, px(height), settings.gap(), center);
         let bounds = Bounds::new(origin, surface);
         let appearance = cx.new(|_| settings);
         ui::observe_wallpaper(&appearance, cx);
