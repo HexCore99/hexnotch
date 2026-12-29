@@ -387,6 +387,178 @@ impl MeterPage {
         );
         setting_group(title, rows.chain([add]))
     }
+    fn notch_preview(
+        &self,
+        o: Options,
+        sample: [f64; LABELS.len()],
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        use crate::notch_geometry::Edge;
+        use crate::ui::{
+            meter_strip::MeterStrip,
+            notch::{round_notch, shoulders},
+            palette::Palette,
+        };
+        let settings = self.settings.read(cx);
+        let theme = Palette::from(settings.background);
+        let layout = settings.layout;
+        let edge = settings.notch_edge;
+        let strip = MeterStrip::new(
+            o,
+            &sample.map(Some),
+            layout,
+            f32::from(window.viewport_size().width) - 296.,
+        );
+        let radius = px((layout.closed_corners as f32).min(strip.size.1 / 2.));
+        let body = round_notch(
+            strip.render(theme).relative().bg(rgba(theme.fill())),
+            radius,
+            edge,
+            layout.floating,
+        )
+        .when(!layout.floating, |d| {
+            d.child(shoulders(12., theme, edge).top_0().left_0())
+        });
+        div()
+            .h(px(if layout.floating || edge.vertical() {
+                114.
+            } else {
+                94.
+            }))
+            .flex()
+            .when(!edge.vertical(), |d| d.flex_col())
+            .items_center()
+            .when(layout.floating, |d| d.justify_center())
+            .when(
+                !layout.floating && matches!(edge, Edge::Bottom | Edge::Right),
+                |d| d.justify_end(),
+            )
+            .child(body)
+    }
+
+    fn overlay_preview(
+        o: Options,
+        sample: [f64; LABELS.len()],
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let row = || div().flex().flex_wrap().items_center().gap(px(6.));
+        let preview_family: SharedString = meter_fonts::preview_family(o.font_family, cx).into();
+        let font_scale = o.text_size() as f32 / 16.;
+        let label_width = o
+            .selected()
+            .map(|i| o.label(i).chars().count())
+            .max()
+            .unwrap_or(1) as f32
+            * o.text_size() as f32
+            * 0.75
+            * 0.7;
+        let value_width = o
+            .selected()
+            .map(|i| format_value(i, Some(sample[i])).chars().count())
+            .max()
+            .unwrap_or(1) as f32
+            * o.text_size() as f32
+            * 0.7;
+        let preview_cell_width = (label_width + value_width + 14.).max(134. * font_scale);
+        let preview_columns = ((f32::from(window.viewport_size().width) - 276.).max(180.)
+            / preview_cell_width)
+            .floor()
+            .max(1.) as usize;
+        let preview_cell = |i: usize| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .font_family(preview_family.clone())
+                .font_weight(FontWeight(o.text_weight() as f32))
+                .text_size(px(o.text_size() as f32))
+                .line_height(px(o.text_size() as f32 * 1.3))
+                .child(
+                    div()
+                        .id(("meter-preview-label", i))
+                        .text_size(px(o.text_size() as f32 * 0.75))
+                        .text_color(rgba(o.label_rgba()))
+                        .child(o.label(i).to_owned())
+                        .cursor_pointer()
+                        .tooltip(tip("Right-click to rename this label. Units stay fixed."))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |page, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                page.begin_rename(i, event.position, window, cx);
+                            }),
+                        ),
+                )
+                .child(div().child(format_value(i, Some(sample[i]))))
+        };
+        let preview_rows: Vec<_> = if o.grouped && o.vertical_groups {
+            o.layout(preview_columns)
+                .into_iter()
+                .map(|indices| {
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .children(indices.into_iter().map(|i| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .max_w(px(preview_cell_width))
+                                .when_some(i, |cell, i| cell.child(preview_cell(i)))
+                        }))
+                })
+                .collect()
+        } else {
+            o.grid(preview_columns)
+                .into_iter()
+                .map(|indices| {
+                    let preview_row = row().gap_x(px(18.));
+                    if o.grouped {
+                        preview_row.children(
+                            indices
+                                .chunk_by(|&a, &b| METRIC_GROUP[a] == METRIC_GROUP[b])
+                                .map(|group| {
+                                    row()
+                                        .gap(px(10.))
+                                        .children(group.iter().copied().map(preview_cell))
+                                }),
+                        )
+                    } else {
+                        preview_row.children(indices.into_iter().map(preview_cell))
+                    }
+                })
+                .collect()
+        };
+        let preview_overflows =
+            preview_rows.len() as f32 * (o.text_size() as f32 * 1.3 + 4.) + 40. > 180.;
+        div()
+            .id("meter-text-preview")
+            .h(px(180.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(if o.grouped && o.vertical_groups {
+                2.
+            } else {
+                4.
+            }))
+            .rounded_xl()
+            .text_color(rgb(0xffffff))
+            .p(px(12.))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(0xe5e5e8))
+                    .child(if preview_overflows {
+                        "Preview · Scroll to see all readings"
+                    } else {
+                        "Preview"
+                    }),
+            )
+            .children(preview_rows.into_iter().map(|row| row.flex_none()))
+    }
+
     fn pointer(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(Motion {
             id, offset, group, ..
@@ -791,117 +963,11 @@ impl Render for MeterPage {
         let sample = [
             144., 137., 98., 6.9, 34., 92., 12.8, 6.4, 62., 54., 58., 31.,
         ];
-        let preview_family: SharedString = meter_fonts::preview_family(o.font_family, cx).into();
-        let font_scale = o.text_size() as f32 / 16.;
-        let label_width = o
-            .selected()
-            .map(|i| o.label(i).chars().count())
-            .max()
-            .unwrap_or(1) as f32
-            * o.text_size() as f32
-            * 0.75
-            * 0.7;
-        let value_width = o
-            .selected()
-            .map(|i| format_value(i, Some(sample[i])).chars().count())
-            .max()
-            .unwrap_or(1) as f32
-            * o.text_size() as f32
-            * 0.7;
-        let preview_cell_width = (label_width + value_width + 14.).max(134. * font_scale);
-        let preview_columns = ((f32::from(window.viewport_size().width) - 276.).max(180.)
-            / preview_cell_width)
-            .floor()
-            .max(1.) as usize;
-        let preview_cell = |i: usize| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .font_family(preview_family.clone())
-                .font_weight(FontWeight(o.text_weight() as f32))
-                .text_size(px(o.text_size() as f32))
-                .line_height(px(o.text_size() as f32 * 1.3))
-                .child(
-                    div()
-                        .id(("meter-preview-label", i))
-                        .text_size(px(o.text_size() as f32 * 0.75))
-                        .text_color(rgba(o.label_rgba()))
-                        .child(o.label(i).to_owned())
-                        .cursor_pointer()
-                        .tooltip(tip("Right-click to rename this label. Units stay fixed."))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |page, event: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                page.begin_rename(i, event.position, window, cx);
-                            }),
-                        ),
-                )
-                .child(div().child(format_value(i, Some(sample[i]))))
-        };
-        let preview_rows: Vec<_> = if o.grouped && o.vertical_groups {
-            o.layout(preview_columns)
-                .into_iter()
-                .map(|indices| {
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .children(indices.into_iter().map(|i| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .max_w(px(preview_cell_width))
-                                .when_some(i, |cell, i| cell.child(preview_cell(i)))
-                        }))
-                })
-                .collect()
+        let preview = if o.on_notch {
+            self.notch_preview(o, sample, window, cx).into_any_element()
         } else {
-            o.grid(preview_columns)
-                .into_iter()
-                .map(|indices| {
-                    let preview_row = row().gap_x(px(18.));
-                    if o.grouped {
-                        preview_row.children(
-                            indices
-                                .chunk_by(|&a, &b| METRIC_GROUP[a] == METRIC_GROUP[b])
-                                .map(|group| {
-                                    row()
-                                        .gap(px(10.))
-                                        .children(group.iter().copied().map(preview_cell))
-                                }),
-                        )
-                    } else {
-                        preview_row.children(indices.into_iter().map(preview_cell))
-                    }
-                })
-                .collect()
+            Self::overlay_preview(o, sample, window, cx).into_any_element()
         };
-        let preview_overflows =
-            preview_rows.len() as f32 * (o.text_size() as f32 * 1.3 + 4.) + 40. > 180.;
-        let preview =
-            div()
-                .id("meter-text-preview")
-                .h(px(180.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(if o.grouped && o.vertical_groups {
-                    2.
-                } else {
-                    4.
-                }))
-                .rounded_xl()
-                .text_color(rgb(0xffffff))
-                .p(px(12.))
-                .child(div().text_size(px(10.)).text_color(rgb(0xe5e5e8)).child(
-                    if preview_overflows {
-                        "Preview · Scroll to see all readings"
-                    } else {
-                        "Preview"
-                    },
-                ))
-                .children(preview_rows.into_iter().map(|row| row.flex_none()));
         let note = |text: &'static str| {
             div()
                 .text_size(px(12.))
@@ -916,6 +982,27 @@ impl Render for MeterPage {
             .rounded_xl()
             .bg(rgb(super::SURFACE))
             .child(setting_row("Show FPS meter", toggle))
+            .child(
+                setting_row(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child("Show on notch")
+                        .child(note("Replace the clock or minimal strip while tracking.")),
+                    setting_switch("meter-on-notch", o.on_notch).on_press(cx.listener(
+                        |page, _, _, cx| {
+                            page.change(cx, |o| {
+                                o.on_notch = !o.on_notch;
+                                if o.on_notch {
+                                    o.enabled = true;
+                                }
+                            })
+                        },
+                    )),
+                )
+                .py(px(6.)),
+            )
             .child(setting_row("Track", targets));
         let section = |name, items| {
             div()
@@ -925,15 +1012,35 @@ impl Render for MeterPage {
                 .child(section_title(name))
                 .child(items)
         };
+        let preview_at_top =
+            self.settings.read(cx).notch_edge != crate::notch_geometry::Edge::Bottom;
         let preview = div()
             .rounded_xl()
-            .p(px(8.))
+            .overflow_hidden()
+            .when(!o.on_notch, |d| d.p(px(8.)))
             .bg(linear_gradient(
                 125.,
                 linear_color_stop(rgb(0x41496a), 0.),
                 linear_color_stop(rgb(0x254753), 1.),
             ))
-            .child(preview);
+            .relative()
+            .child(preview)
+            .when(o.on_notch, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(12.))
+                        .when(preview_at_top, |d| d.bottom(px(8.)))
+                        .when(!preview_at_top, |d| d.top(px(8.)))
+                        .text_color(rgb(0xe5e5e8))
+                        .text_size(px(11.))
+                        .child(if o.games {
+                            "Notch preview · Choose Any foreground app to see it outside games."
+                        } else {
+                            "Notch preview"
+                        }),
+                )
+            });
         page_stack()
             .child(Self::track_drag(cx))
             .child(Self::track_motion(cx))
@@ -945,14 +1052,8 @@ impl Render for MeterPage {
                 }))
             })
             .child(header)
-            .when(o.games, |d| d.child(included))
-            .child(excluded)
-            .when(o.games, |d| {
-                d.child(note("Set shortcuts to add or exclude the current app while it’s in the foreground."))
-            })
-            .when_some(self.app_error, |d, error| d.child(note(error)))
             .child(preview)
-            .child(Self::colors(
+            .when(!o.on_notch, |d| d.child(Self::colors(
                 &self.picker,
                 "Label color",
                 o.label_color(),
@@ -961,26 +1062,37 @@ impl Render for MeterPage {
                 cx,
             ))
             .child(self.typography(o, cx))
-            .child(section("Layout", layouts))
+            .child(section("Layout", layouts)))
             .child(section(
                 "Readings",
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
+                    .when(o.on_notch, |d| d.child(note("Drag readings or groups to set their order from left to right.")))
                     .child(div().rounded_xl().bg(rgb(super::SURFACE)).child(grouping))
                     .when(o.grouped, |d| d.child(groups))
                     .child(readings)
-                    .child(note("Drag readings or groups to reorder them. A dash means no reading is available. Right-click a label here or in the preview to rename it; units stay fixed.")),
+                    .child(note(if o.on_notch {
+                        "Right-click a reading to rename it. A dash means no reading is available."
+                    } else {
+                        "Drag readings or groups to reorder them. A dash means no reading is available. Right-click a label here or in the preview to rename it. Units stay fixed."
+                    })),
             ))
-            .child(setting_group(
+            .when(!o.on_notch, |d| d.child(setting_group(
                 "Position",
                 [
                     Self::slider(0, o.x, true, ACCENT, cx),
                     Self::slider(1, o.y, true, ACCENT, cx),
                 ],
             ))
-            .child(tip_callout("menu-info.svg", "Hold Ctrl and left-drag the meter to move it."))
+            .child(tip_callout("menu-info.svg", "Hold Ctrl and left-drag the meter to move it.")))
+            .when(o.games, |d| d.child(included))
+            .child(excluded)
+            .when(o.games, |d| {
+                d.child(note("Set shortcuts to add or exclude the current app while it’s in the foreground."))
+            })
+            .when_some(self.app_error, |d, error| d.child(note(error)))
             .when(self.failed, |p| p.child(save_error()))
             .when_some(self.rename, |page, (index, position)| page.child(deferred(
                 anchored().position(position).snap_to_window_with_margin(px(8.)).child(self.rename_popup(index, cx))

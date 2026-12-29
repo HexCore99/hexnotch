@@ -117,6 +117,7 @@ pub fn format_value(i: usize, value: Option<f64>) -> String {
 #[serde(default)]
 pub struct Options {
     pub enabled: bool,
+    pub on_notch: bool,
     pub games: bool,
     pub x: u32,
     pub y: u32,
@@ -146,6 +147,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             enabled: false,
+            on_notch: false,
             games: true,
             x: 2,
             y: 4,
@@ -402,10 +404,10 @@ impl Meter {
         options: Options,
         rules: &GameRules,
         monitor: Option<&Monitor>,
-    ) {
+    ) -> Option<&[Option<f64>; LABELS.len()]> {
         let Some(m) = monitor.filter(|_| options.enabled) else {
             *self = Self::default();
-            return;
+            return None;
         };
         let (hwnd, pid) = games::foreground();
         let game = if options.games || !rules.excluded.is_empty() {
@@ -414,12 +416,14 @@ impl Meter {
             games::Match::Unknown
         };
         let fullscreen = game == games::Match::Candidate && games::fullscreen(hwnd);
-        self.sync_readings(options, m, pid, tracking(options.games, game, fullscreen));
+        let on_notch =
+            self.sync_readings(options, m, pid, tracking(options.games, game, fullscreen));
         if options.games
             && let Some(view) = &self.overlay
         {
             view.keep_above_game(hwnd);
         }
+        on_notch.then_some(&self.values)
     }
 
     #[cfg(test)]
@@ -432,7 +436,15 @@ impl Meter {
         self.sync_readings(options, m, pid, tracking(options.games, game, false));
     }
 
-    fn sync_readings(&mut self, options: Options, m: &Monitor, pid: u32, tracking: Tracking) {
+    // Return whether the notch should present this sample. Both destinations
+    // share game detection, frame capture and the same sensor worker.
+    fn sync_readings(
+        &mut self,
+        options: Options,
+        m: &Monitor,
+        pid: u32,
+        tracking: Tracking,
+    ) -> bool {
         let pid = if tracking == Tracking::Hidden { 0 } else { pid };
         // A pause or a loading screen should not retract an already confirmed
         // game. Never carry that confirmation across focus or mode changes.
@@ -469,7 +481,7 @@ impl Meter {
             self.overlay = None;
             self.sensors = None;
             self.values[4..].fill(None);
-            return;
+            return false;
         }
         let mask = options.mask & 0xff0;
         if self.sensors.as_ref().map_or(0, |s| s.mask) != mask {
@@ -481,17 +493,72 @@ impl Meter {
         {
             self.values[4..].copy_from_slice(&sample);
         }
+        if options.on_notch {
+            self.overlay = None;
+            return true;
+        }
         if self.overlay.is_none() {
             self.overlay = overlay::Overlay::new()
         }
         if let Some(view) = &mut self.overlay {
             view.draw(m, options, &self.values)
         }
+        false
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notch_destination_is_opt_in_and_preserves_overlay_settings() {
+        let mut options: Options =
+            serde_json::from_str(r#"{"enabled":true,"x":70,"rows":3}"#).unwrap();
+        assert!(!options.on_notch);
+        options.on_notch = true;
+        let restored: Options =
+            serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+        assert_eq!(restored, options);
+    }
+
+    #[test]
+    #[ignore = "samples local hardware on a Windows desktop"]
+    fn notch_hardware_readings_use_one_worker_without_an_overlay() {
+        let monitor = crate::windows::display::monitors()
+            .into_iter()
+            .find(|m| m.primary)
+            .unwrap();
+        let mut meter = Meter::default();
+        let options = Options {
+            enabled: true,
+            on_notch: true,
+            games: false,
+            mask: (1 << 4) | (1 << 6),
+            ..Default::default()
+        };
+        let rules = GameRules::default();
+        let mut ready = false;
+        for _ in 0..16 {
+            let sample = meter
+                .sync_with_rules(options, &rules, Some(&monitor))
+                .unwrap();
+            ready = sample[4].is_some() && sample[6].is_some();
+            assert!(meter.overlay.is_none() && !meter.tracing);
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        assert!(ready);
+        assert!(!meter.sync_readings(options, &monitor, 0, Tracking::Hidden));
+        assert!(meter.sensors.is_none() && meter.overlay.is_none());
+        assert!(
+            meter
+                .sync_with_rules(Options::default(), &rules, Some(&monitor))
+                .is_none()
+        );
+        assert!(!meter.active());
+    }
 
     #[test]
     fn games_mode_tracks_candidates_without_requiring_fullscreen_and_frames_together() {
