@@ -262,14 +262,25 @@ pub fn set_output_level(device_id: &str, percent: u8) -> ::windows::core::Result
     result
 }
 
-pub fn microphone_muted() -> Option<bool> {
-    microphone(false)
-}
-pub fn microphone(toggle: bool) -> Option<bool> {
+// Share the enumerator for one polling tick, but reacquire default endpoints
+// every time so switching a device does not leave a stale volume or mic.
+fn with_devices<T>(read: impl FnOnce(&IMMDeviceEnumerator) -> T) -> Option<T> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
-    let result = (|| unsafe {
-        let devices: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER).ok()?;
+    let result = unsafe {
+        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)
+    }
+    .ok()
+    .map(|devices| read(&devices));
+    unsafe { CoUninitialize() };
+    result
+}
+
+pub fn microphone(toggle: bool) -> Option<bool> {
+    with_devices(|devices| read_microphone(devices, toggle))?
+}
+
+fn read_microphone(devices: &IMMDeviceEnumerator, toggle: bool) -> Option<bool> {
+    unsafe {
         let device = devices
             .GetDefaultAudioEndpoint(::windows::Win32::Media::Audio::eCapture, eMultimedia)
             .ok()?;
@@ -279,22 +290,20 @@ pub fn microphone(toggle: bool) -> Option<bool> {
             endpoint.SetMute(!muted, std::ptr::null()).ok()?;
         }
         Some(muted ^ toggle)
-    })();
-    unsafe { CoUninitialize() };
-    result
+    }
 }
 
-pub fn read_default_output(read_peak: bool) -> Option<OutputVolume> {
-    // The background task reads the endpoint in the same COM apartment that opens it.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
-    let result = read_endpoint(read_peak);
-    unsafe { CoUninitialize() };
-    result
+pub fn read_levels(output: bool, peak: bool, mic: bool) -> (Option<OutputVolume>, Option<bool>) {
+    with_devices(|devices| {
+        (
+            output.then(|| read_endpoint(devices, peak)).flatten(),
+            mic.then(|| read_microphone(devices, false)).flatten(),
+        )
+    })
+    .unwrap_or_default()
 }
 
-fn read_endpoint(read_peak: bool) -> Option<OutputVolume> {
-    let devices: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }.ok()?;
+fn read_endpoint(devices: &IMMDeviceEnumerator, read_peak: bool) -> Option<OutputVolume> {
     let device = unsafe { devices.GetDefaultAudioEndpoint(eRender, eMultimedia) }.ok()?;
     let id = unsafe { device.GetId() }.ok()?;
     let device_id = unsafe { id.to_string() };
@@ -326,9 +335,24 @@ fn read_endpoint(read_peak: bool) -> Option<OutputVolume> {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[ignore = "Reads the Windows output and microphone endpoints without modifying them"]
+    fn native_endpoint_selection() {
+        let (output, _) = super::read_levels(true, false, true);
+        let output = output.expect("No default audio output");
+        assert!(output.peak.is_none());
+        assert!(output.volume.percent <= 100);
+        let (output, _) = super::read_levels(false, false, true);
+        assert!(output.is_none());
+        let (_, mic) = super::read_levels(true, true, false);
+        assert!(mic.is_none());
+    }
+
+    #[test]
     #[ignore = "Reads the current Windows output endpoint and volume"]
     fn native_output_volume() {
-        let output = super::read_default_output(false).expect("No default audio output");
+        let output = super::read_levels(true, false, false)
+            .0
+            .expect("No default audio output");
         eprintln!(
             "Output {}: {}%, muted={}",
             output.device_id, output.volume.percent, output.volume.muted

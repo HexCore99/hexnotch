@@ -48,7 +48,7 @@ use crate::notch_geometry::{
 use crate::prayer::{PrayerCalculation, PrayerReminder, PrayerReminders, Schedule, city};
 use crate::ui::clock::Clock;
 use crate::windows::app_icons::{read_registered_icon, read_shell_icon};
-use crate::windows::audio::{VolumeKeyWatch, play_alert_sound, read_default_output};
+use crate::windows::audio::{VolumeKeyWatch, play_alert_sound, read_levels};
 use crate::windows::display::{Monitor, cursor_monitor, monitors, placement_monitor};
 use crate::windows::file_drag::{self, DropState};
 use crate::windows::hotkeys::{Action as Shortcut, Event as KeyEvent, Hotkeys};
@@ -574,13 +574,18 @@ impl Notch {
             let executor = cx.background_executor().clone();
             let mut next_mic = Instant::now();
             loop {
-                let Ok((read_peak, need_mic, request)) = this.update(cx, |notch, cx| {
-                    let need_mic = notch.appearance.read(cx).popups.microphone
-                        || (notch.mode == Mode::Expanded(Some(Page::Controls))
-                            && notch.calendar.is_none());
+                let Ok((output, read_peak, need_mic, request)) = this.update(cx, |notch, cx| {
+                    let popups = notch.appearance.read(cx).popups;
+                    let dashboard = notch.controls_dashboard_visible();
+                    let output = dashboard
+                        || notch.sample_audio_peak
+                        || notch.mode == Mode::Expanded(Some(Page::Music))
+                        || (popups.volume && notch.level_hud_allowed())
+                        || notch.volume_request.is_some();
                     (
+                        output,
                         notch.sample_audio_peak,
-                        need_mic,
+                        popups.microphone || dashboard,
                         notch.volume_request.take(),
                     )
                 }) else {
@@ -590,22 +595,21 @@ impl Notch {
                 if check_mic {
                     next_mic = Instant::now() + Duration::from_millis(200);
                 }
-                let (reading, mic) = executor
-                    .spawn(async move {
-                        if let Some((device, level)) = request
-                            && let Err(error) =
-                                crate::windows::audio::set_output_level(&device, level)
-                        {
-                            crate::diagnostic_error!("Could not adjust audio output: {error}");
-                        }
-                        (
-                            read_default_output(read_peak),
-                            check_mic
-                                .then(crate::windows::audio::microphone_muted)
-                                .flatten(),
-                        )
-                    })
-                    .await;
+                let (reading, mic) = if output || check_mic {
+                    executor
+                        .spawn(async move {
+                            if let Some((device, level)) = request
+                                && let Err(error) =
+                                    crate::windows::audio::set_output_level(&device, level)
+                            {
+                                crate::diagnostic_error!("Could not adjust audio output: {error}");
+                            }
+                            read_levels(output, read_peak, check_mic)
+                        })
+                        .await
+                } else {
+                    (None, None)
+                };
                 if this
                     .update(cx, |notch, cx| {
                         let now = Instant::now();
@@ -619,7 +623,7 @@ impl Notch {
                             .as_ref()
                             .map(VolumeKeyWatch::take_presses)
                             .unwrap_or_default();
-                        if notch.mode == Mode::Expanded(Some(Page::Music)) {
+                        if output && notch.mode == Mode::Expanded(Some(Page::Music)) {
                             let volume = reading.as_ref().map(|read| read.volume);
                             notch
                                 .music_player
@@ -627,7 +631,8 @@ impl Notch {
                         }
                         let panel_open = notch.mode == Mode::Expanded(Some(Page::Controls))
                             && notch.calendar.is_none();
-                        if panel_open
+                        if output
+                            && notch.controls_dashboard_visible()
                             && notch.controls.update(
                                 reading.as_ref().map(|r| r.volume),
                                 check_mic,

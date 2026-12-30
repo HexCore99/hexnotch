@@ -288,39 +288,60 @@ pub fn click_through(window: &Window) {
     }
 }
 
-pub struct Thumbnail(isize);
+pub struct Thumbnail {
+    handle: isize,
+    placed: Option<(RECT, u8)>,
+}
+
+fn placement(bounds: Bounds<Pixels>, scale: f32, opacity: f32) -> (RECT, u8) {
+    let px = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    (
+        RECT {
+            left: px(bounds.left()),
+            top: px(bounds.top()),
+            right: px(bounds.right()),
+            bottom: px(bounds.bottom()),
+        },
+        (255. * opacity) as u8,
+    )
+}
 
 impl Thumbnail {
     pub fn register(window: &Window, target: Target) -> Option<(Self, f32)> {
         let dest = window::window_hwnd(window).ok()?;
-        let thumb = Self(unsafe { DwmRegisterThumbnail(dest, target.hwnd()) }.ok()?);
-        let size = unsafe { DwmQueryThumbnailSourceSize(thumb.0) }.ok()?;
+        let thumb = Self {
+            handle: unsafe { DwmRegisterThumbnail(dest, target.hwnd()) }.ok()?,
+            placed: None,
+        };
+        let size = unsafe { DwmQueryThumbnailSourceSize(thumb.handle) }.ok()?;
         // Some minimized apps expose only a narrow title strip.
         (size.cx >= 170 && size.cy >= 85).then_some((thumb, size.cx as f32 / size.cy as f32))
     }
 
-    pub fn place(&self, bounds: Bounds<Pixels>, scale: f32, opacity: f32) -> bool {
-        let px = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    pub fn place(&mut self, bounds: Bounds<Pixels>, scale: f32, opacity: f32) -> bool {
+        // DWM keeps the preview live. Late spring frames and icon redraws
+        // often produce exactly the same physical pixels and opacity.
+        let next = placement(bounds, scale, opacity);
+        if self.placed == Some(next) {
+            return true;
+        }
         let props = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY,
             fVisible: true.into(),
-            opacity: (255. * opacity) as u8,
-            rcDestination: RECT {
-                left: px(bounds.left()),
-                top: px(bounds.top()),
-                right: px(bounds.right()),
-                bottom: px(bounds.bottom()),
-            },
+            opacity: next.1,
+            rcDestination: next.0,
             ..Default::default()
         };
-        unsafe { DwmUpdateThumbnailProperties(self.0, &props).is_ok() }
+        let ok = unsafe { DwmUpdateThumbnailProperties(self.handle, &props).is_ok() };
+        self.placed = ok.then_some(next);
+        ok
     }
 }
 
 impl Drop for Thumbnail {
     fn drop(&mut self) {
         unsafe {
-            let _ = DwmUnregisterThumbnail(self.0);
+            let _ = DwmUnregisterThumbnail(self.handle);
         }
     }
 }
@@ -334,5 +355,24 @@ pub fn click_backdrop(window: &Window) {
         for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
             PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0x00100010)).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    #[test]
+    fn thumbnail_placement_matches_physical_pixels_and_opacity() {
+        let bounds = |x| Bounds::new(point(px(x), px(8.)), size(px(160.), px(96.)));
+        let first = placement(bounds(-4.), 1.25, 1.);
+        assert_eq!(first.0.left, -5);
+        assert_eq!(first.0.right, 195);
+        assert_eq!(first.1, 255);
+        assert_eq!(first, placement(bounds(-3.9), 1.25, 1.));
+        assert_ne!(first, placement(bounds(-3.5), 1.25, 1.));
+        assert_ne!(first, placement(bounds(-4.), 1.25, 0.99));
+        assert_ne!(first, placement(bounds(-4.), 1.5, 1.));
     }
 }

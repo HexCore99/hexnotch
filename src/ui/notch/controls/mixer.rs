@@ -5,7 +5,7 @@ pub(super) struct Mixer {
     apps: Vec<App>,
     commands: Option<std::sync::mpsc::Sender<(Key, Change)>>,
     _watch: Option<Task<()>>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     focus: FocusHandle,
     selected: Option<Key>,
     drag: Option<(Key, Bounds<Pixels>)>,
@@ -31,7 +31,7 @@ impl Notch {
             apps: Vec::new(),
             commands: None,
             _watch: None,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             focus,
             selected: None,
             drag: None,
@@ -87,7 +87,6 @@ impl Notch {
         let Some(m) = &mut self.controls.mixer else {
             return;
         };
-        m.selected = Some(key.clone());
         let Some(app) = m.apps.iter_mut().find(|a| a.key == key) else {
             return;
         };
@@ -105,6 +104,11 @@ impl Notch {
                 same
             }
         };
+        if m.selected.as_ref() != Some(&key) {
+            m.selected = Some(key.clone());
+        } else if unchanged {
+            return;
+        }
         if !unchanged {
             m.error = None;
             if m.commands
@@ -113,7 +117,7 @@ impl Notch {
             {
                 m.error = Some("Audio mixer disconnected. Go back and reopen it.");
             }
-            m.settle = Some(Instant::now() + Duration::from_millis(300));
+            m.settle = Some(Instant::now() + native::SETTLE);
         }
         cx.notify();
     }
@@ -134,7 +138,7 @@ impl Notch {
     pub(super) fn mixer_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let m = self.controls.mixer.as_ref().unwrap();
         let t = self.palette;
-        let button = |id: &'static str| {
+        let button = move |id: &'static str| {
             div()
                 .id(id)
                 .h(px(28.))
@@ -219,28 +223,28 @@ impl Notch {
                 )
             })
             .when(!m.apps.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("mixer-apps")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&m.scroll)
-                        .children(m.apps.iter().map(|app| {
-                            let key = app.key.clone();
+                let notch = cx.entity();
+                let rows = uniform_list("mixer-apps", m.apps.len(), move |range, window, cx| {
+                    let Some(m) = &notch.read(cx).controls.mixer else {
+                        return Vec::new();
+                    };
+                    m.apps[range]
+                        .iter()
+                        .map(|app| {
+                            let key = &app.key;
                             let mute_key = key.clone();
                             let drag_key = key.clone();
                             let muted = app.muted;
                             let bounds = Rc::new(Cell::new(Bounds::default()));
                             let painted = bounds.clone();
-                            let selected = m.selected.as_ref() == Some(&key);
-                            div()
-                                .id(SharedString::from(format!("mixer-row-{key:?}")))
+                            let selected = m.selected.as_ref() == Some(key);
+                            let row = div()
+                                .id(key.row_id())
                                 .flex()
                                 .items_center()
                                 .gap(px(10.))
                                 .p(px(8.))
-                                .mb(px(5.))
+                                .w_full()
                                 .rounded_lg()
                                 .border_1()
                                 .border_color(rgb(if selected { t.accent() } else { t.border }))
@@ -281,9 +285,7 @@ impl Notch {
                                         )
                                         .child(
                                             div()
-                                                .id(SharedString::from(format!(
-                                                    "mixer-slider-{key:?}"
-                                                )))
+                                                .id("mixer-slider")
                                                 .relative()
                                                 .h(px(20.))
                                                 .w_full()
@@ -328,7 +330,8 @@ impl Notch {
                                                 )
                                                 .on_mouse_down(
                                                     MouseButton::Left,
-                                                    cx.listener(
+                                                    window.listener_for(
+                                                        &notch,
                                                         move |n, e: &MouseDownEvent, w, cx| {
                                                             cx.stop_propagation();
                                                             if let Some(m) = &mut n.controls.mixer {
@@ -357,12 +360,22 @@ impl Notch {
                                             17.,
                                         ))
                                         .child(if muted { "Unmute" } else { "Mute" })
-                                        .on_press(cx.listener(move |n, _, _, cx| {
-                                            n.change_app(mute_key.clone(), Change::Mute(!muted), cx)
-                                        })),
-                                )
-                        })),
-                )
+                                        .on_press(window.listener_for(
+                                            &notch,
+                                            move |n, _, _, cx| {
+                                                n.change_app(
+                                                    mute_key.clone(),
+                                                    Change::Mute(!muted),
+                                                    cx,
+                                                )
+                                            },
+                                        )),
+                                );
+                            div().w_full().pb(px(5.)).child(row)
+                        })
+                        .collect()
+                });
+                d.child(rows.flex_1().min_h_0().track_scroll(&m.scroll))
             })
             .child(
                 div()
@@ -389,7 +402,7 @@ impl Notch {
                                     (index + 1).min(m.apps.len() - 1)
                                 };
                                 m.selected = Some(m.apps[next].key.clone());
-                                m.scroll.scroll_to_item(next);
+                                m.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                             }
                             "left" | "right" | "space" if !m.apps.is_empty() => {
                                 let app = &m.apps[index];

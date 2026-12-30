@@ -62,6 +62,13 @@ fn connection_detail(on: Option<bool>, names: &[String]) -> Option<String> {
 }
 
 impl Notch {
+    pub(super) fn controls_dashboard_visible(&self) -> bool {
+        self.mode == Mode::Expanded(Some(Page::Controls))
+            && self.calendar.is_none()
+            && self.controls.mixer.is_none()
+            && self.controls.picker.is_none()
+    }
+
     pub(super) fn sync_controls(&mut self, cx: &mut Context<Self>) {
         let panel = &mut self.controls;
         if self.mode != Mode::Expanded(Some(Page::Controls)) || self.calendar.is_some() {
@@ -70,6 +77,11 @@ impl Notch {
             panel.live = None;
             panel.drag = None;
             panel.failed = None;
+            return;
+        }
+        // The picker and mixer replace the dashboard and own their own updates.
+        if panel.mixer.is_some() || panel.picker.is_some() {
+            panel.live = None;
             return;
         }
         if panel.live.is_some() {

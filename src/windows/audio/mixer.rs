@@ -1,5 +1,10 @@
 //! Session objects stay on one MTA worker; GPUI receives owned snapshots only.
-use std::{collections::HashMap, path::Path, sync::mpsc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
@@ -20,10 +25,14 @@ use windows::{
 pub struct Key {
     device: String,
     instance: String,
-    application: String,
+    application: Arc<str>,
 }
 
 impl Key {
+    pub fn row_id(&self) -> Arc<str> {
+        self.application.clone()
+    }
+
     fn group(&self) -> Self {
         Self {
             device: String::new(),
@@ -200,7 +209,7 @@ fn enumerate() -> Result<Vec<(App, ISimpleAudioVolume)>> {
                             key: Key {
                                 device: id.clone(),
                                 instance,
-                                application,
+                                application: application.into(),
                             },
                             name,
                             output: output.clone(),
@@ -228,6 +237,11 @@ fn enumerate() -> Result<Vec<(App, ISimpleAudioVolume)>> {
     }
 }
 
+// Bound how long a drag can hold on to an old device/session list. Allow
+// the optimistic slider value to settle before reading it back from Windows.
+const REFRESH: Duration = Duration::from_secs(1);
+pub const SETTLE: Duration = Duration::from_millis(300);
+
 pub fn start() -> std::io::Result<Worker> {
     let (commands, receiver) = mpsc::channel::<(Key, Change)>();
     let (sender, updates) = async_channel::bounded(1);
@@ -244,6 +258,7 @@ pub fn start() -> std::io::Result<Worker> {
             }
             let _apartment = Apartment;
             let mut error = None;
+            let mut pending = HashMap::new();
             loop {
                 let sessions = enumerate();
                 let snapshot = Snapshot {
@@ -264,23 +279,32 @@ pub fn start() -> std::io::Result<Worker> {
                 if sender.try_send(snapshot).is_err() && sender.is_closed() {
                     break;
                 }
-                let first = match receiver.recv_timeout(Duration::from_secs(1)) {
-                    Ok(change) => change,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                // Coalesce slider events without letting volume changes erase mute requests.
-                let mut pending = HashMap::new();
-                std::thread::sleep(Duration::from_millis(20));
-                for (key, change) in std::iter::once(first).chain(receiver.try_iter()) {
-                    pending.insert((key, matches!(change, Change::Mute(_))), change);
-                }
-                if let Ok(sessions) = sessions {
+                // Keep the COM interfaces on this worker. A drag may produce
+                // many batches before the next useful UI snapshot.
+                let refresh = Instant::now() + REFRESH;
+                let mut deadline = refresh;
+                while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                    let first = match receiver.recv_timeout(wait) {
+                        Ok(change) => change,
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    };
+                    std::thread::sleep(Duration::from_millis(20));
+                    for (key, change) in std::iter::once(first).chain(receiver.try_iter()) {
+                        // Mute and level are independent even in the same batch.
+                        pending.insert((key, matches!(change, Change::Mute(_))), change);
+                    }
+                    let Ok(sessions) = &sessions else {
+                        pending.clear();
+                        break;
+                    };
                     error = None;
-                    for ((key, _), change) in pending {
+                    for ((key, _), change) in pending.drain() {
                         let mut matched = false;
                         let mut ok = true;
-                        for (_, volume) in sessions.iter().filter(|(app, _)| app.key.group() == key)
+                        for (_, volume) in sessions
+                            .iter()
+                            .filter(|(app, _)| app.key.application == key.application)
                         {
                             matched = true;
                             ok &= unsafe {
@@ -300,6 +324,7 @@ pub fn start() -> std::io::Result<Worker> {
                             );
                         }
                     }
+                    deadline = refresh.min(Instant::now() + SETTLE);
                 }
             }
         })?;
@@ -340,10 +365,11 @@ mod tests {
         );
         let app = apps
             .iter()
-            .find(|a| a.key.application == "c:/cod.exe")
+            .find(|a| a.key.application.as_ref() == "c:/cod.exe")
             .unwrap();
         assert_eq!(app.output, "3 outputs · 4 sessions · Mixed levels");
         assert_eq!(app.percent, 100);
+        assert!(Arc::ptr_eq(&app.key.row_id(), &rows[0].key.row_id()));
         assert!(!app.muted);
         assert!(app.mixed_volume && app.mixed_mute);
         assert_eq!(

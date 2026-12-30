@@ -287,7 +287,7 @@ impl Render for Overlay {
                 }
             }
             card.bounds = Some(at.rect.bounds());
-            if let Some((thumb, ratio)) = &card.thumbnail {
+            if let Some((thumb, ratio)) = &mut card.thumbnail {
                 let bounds = flying
                     .filter(|_| index == chosen)
                     .unwrap_or_else(|| picture(at).fit(*ratio));
