@@ -226,6 +226,10 @@ Open the controls page to adjust volume and brightness, toggle Wi-Fi and Bluetoo
 
 The **FPS meter** tile enables or disables the performance overlay. Its settings button opens the dedicated FPS meter preferences.
 
+The **Power mode** tile shows the active Windows power plan. Click it to choose from your installed plans, including custom and manufacturer plans. The active plan is marked in the picker; **Settings** opens Windows power settings. This switches power plans rather than Windows' separate power-mode overlay. Windows or administrator policies may restrict changes.
+
+Choose **App volume** for one slider and mute button per app. Sessions from the same executable are grouped across output devices; changing a control applies to all of that app's current sessions. The subtitle shows the output or the number of outputs and sessions. **Mixed levels** means the sessions have different volume or mute settings: the slider shows the highest volume, and the mute button shows **Unmute** only when all sessions are muted. Apps appear after they create an audio session. Select a row with **Up/Down**, adjust volume with **Left/Right**, press **Space** to mute or unmute, and **Esc** to go back. Moving a slider preserves mute states. The mixer refreshes while open and stops its worker when you leave it. Exclusive-mode audio may bypass Windows session volume controls.
+
 ### FPS meter
 
 Turn on **Settings → FPS meter → Show on notch** to replace the clock or minimal strip with your readings while tracking. Select **Any foreground app** to see them outside games. Under **Readings**, switch items on or off and drag them into order. Readings run left to right on the top and bottom edges, and top to bottom on the left and right edges. Turn off **Show on notch** to return to the separate overlay with its saved layout and position.

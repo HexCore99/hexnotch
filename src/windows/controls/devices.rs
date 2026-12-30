@@ -21,6 +21,7 @@ use windows::{
 
 #[derive(Clone)]
 pub enum Target {
+    PowerScheme(GUID),
     Endpoint(String),
     Network(WiFiAdapter, WiFiAvailableNetwork, bool),
     SavedNetwork {

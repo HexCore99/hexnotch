@@ -1,4 +1,5 @@
 pub mod devices;
+pub mod power;
 use windows::{
     Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
     Win32::{
@@ -18,6 +19,7 @@ pub struct Snapshot {
     pub dark: Option<bool>,
     pub battery: Option<u8>,
     pub plugged: Option<bool>,
+    pub power_mode: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -91,6 +93,7 @@ pub fn awake(enabled: bool) -> bool {
 pub fn read() -> Snapshot {
     let mut state = Snapshot {
         dark: dark_mode(),
+        power_mode: power::current_name().ok(),
         ..Default::default()
     };
     let mut power = SYSTEM_POWER_STATUS::default();

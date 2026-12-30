@@ -41,6 +41,8 @@ use ::windows::{
 
 use crate::appearance::{AlertSound, NotificationSounds};
 
+pub mod mixer;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Volume {
     pub percent: u8,

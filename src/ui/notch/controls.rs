@@ -5,10 +5,12 @@ use crate::windows::{
 };
 use std::{cell::Cell, rc::Rc};
 
+mod mixer;
 mod picker;
 use picker::{Kind, Picker};
 #[derive(Default)]
 pub(super) struct Panel {
+    mixer: Option<mixer::Mixer>,
     picker: Option<Picker>,
     live: Option<Task<()>>,
     state: Snapshot,
@@ -64,6 +66,7 @@ impl Notch {
         let panel = &mut self.controls;
         if self.mode != Mode::Expanded(Some(Page::Controls)) || self.calendar.is_some() {
             panel.picker = None;
+            panel.mixer = None;
             panel.live = None;
             panel.drag = None;
             panel.failed = None;
@@ -298,6 +301,9 @@ impl Notch {
     pub(super) fn controls_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         use Action::*;
         let p = &self.controls;
+        if p.mixer.is_some() {
+            return self.mixer_panel(width - 2. * PAGE_ARROW_WIDTH, height, cx);
+        }
         if let Some(picker) = &p.picker {
             return self.picker_panel(picker, width - 2. * PAGE_ARROW_WIDTH, height, cx);
         }
@@ -543,21 +549,58 @@ impl Notch {
                                         )
                                         .on_press(cx.listener(|n, _, _, cx| n.toggle_meter(cx))),
                                     )
-                                    .child(tile(
-                                        tile_w,
-                                        "battery.svg",
-                                        s.battery.map_or("Power".into(), |b| format!("{b}%")),
-                                        None,
-                                        None,
-                                        s.plugged
-                                            .map(|ac| if ac { "Plugged in" } else { "On battery" }),
-                                    )),
+                                    .child(
+                                        tile(
+                                            tile_w,
+                                            "battery.svg",
+                                            "Power mode".into(),
+                                            None,
+                                            None,
+                                            Some(s.power_mode.as_deref().unwrap_or("Choose plan")),
+                                        )
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(rgb(t.hover)))
+                                        .child(
+                                            div()
+                                                .id("power-plans")
+                                                .absolute()
+                                                .top(px(3.))
+                                                .right(px(4.))
+                                                .size(px(28.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(t.icon("arrow-right.svg", 15.)),
+                                        )
+                                        .on_press(
+                                            cx.listener(|n, _, _, cx| {
+                                                n.open_picker(Kind::Power, cx)
+                                            }),
+                                        ),
+                                    ),
                             ),
                     ),
             )
             .child(
                 row()
                     .w_full()
+                    .child(
+                        div()
+                            .id("app-volume")
+                            .flex_1()
+                            .h(px(bottom))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.))
+                            .bg(rgb(base))
+                            .hover(|d| d.bg(rgb(t.hover)))
+                            .cursor_pointer()
+                            .child(t.icon("volume-high.svg", 17.))
+                            .child(label("App volume".into(), true))
+                            .on_press(cx.listener(|n, _, w, cx| n.open_mixer(w, cx))),
+                    )
                     .child(button("awake.svg", "Keep awake", Awake))
                     .child(button("screen-off.svg", "Turn off screen", Screen)),
             )

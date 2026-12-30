@@ -15,6 +15,7 @@ pub(super) enum Kind {
     Mic,
     Wifi,
     Bluetooth,
+    Power,
 }
 impl Kind {
     fn title(self) -> &'static str {
@@ -24,6 +25,7 @@ impl Kind {
             Self::Mic => "Microphone",
             Self::Wifi => "Wi-Fi",
             Self::Bluetooth => "Bluetooth",
+            Self::Power => "Power mode",
         }
     }
     fn settings(self) -> &'static str {
@@ -31,6 +33,7 @@ impl Kind {
             Self::Wifi => "ms-settings:network-wifi",
             Self::Bluetooth => "ms-settings:bluetooth",
             Self::Display => "ms-settings:display",
+            Self::Power => "ms-settings:powersleep",
             _ => "ms-settings:sound",
         }
     }
@@ -123,7 +126,9 @@ impl Notch {
                 } else {
                     executor
                         .spawn(async move {
-                            if kind == Kind::Bluetooth {
+                            if kind == Kind::Power {
+                                native::power::plans()
+                            } else if kind == Kind::Bluetooth {
                                 devices::bluetooth()
                             } else {
                                 devices::audio(kind == Kind::Mic)
@@ -188,6 +193,8 @@ impl Notch {
                                     && error.code() == ::windows::Win32::Foundation::E_ACCESSDENIED
                                 {
                                     "Allow location access in Windows to see Wi-Fi networks."
+                                } else if kind == Kind::Power {
+                                    "Could not load power plans. Open Windows power settings."
                                 } else {
                                     "Could not load devices. Check Windows settings."
                                 },
@@ -275,6 +282,9 @@ impl Notch {
         let executor = cx.background_executor().clone();
         p.task = Some(cx.spawn(async move |this, cx| {
             let result = match target {
+                Target::PowerScheme(guid) => executor
+                    .spawn(async move { native::power::select(guid) }).await
+                    .map_err(|_| "Could not change power mode. Windows or your administrator may restrict this plan."),
                 Target::Pair(device) => {
                     if devices::pair(device).await.unwrap_or(false) {
                         Ok(())
@@ -344,6 +354,9 @@ impl Notch {
                             }
                         }
                     }
+                } else if kind == Kind::Power {
+                    n.controls.state.power_mode = Some(network_name);
+                    n.controls.picker = None;
                 } else if kind == Kind::Bluetooth {
                     n.open_picker(kind, cx);
                 } else {
@@ -475,6 +488,8 @@ impl Notch {
                 ""
             } else if kind == Kind::Wifi {
                 "No networks found. Check that Wi-Fi is on."
+            } else if kind == Kind::Power {
+                "No power plans found. Open Windows power settings."
             } else if p.discovery.is_some() {
                 "Searching nearby…"
             } else {
