@@ -12,9 +12,19 @@ use crate::windows::media::{MediaAction, NowPlaying, SessionManager};
 
 const BUTTON_ANIMATION: Duration = Duration::from_millis(580);
 
-fn wave_y(x: f32, length: f32, offset: f32) -> f32 {
-    let taper = ((length - x) / 12.).clamp(0., 1.);
-    12. + 3. * taper * ((x - offset) * std::f32::consts::TAU / 17.).sin()
+const WAVELENGTH: usize = 17;
+
+fn wave_points(length: f32, offset: f32) -> impl Iterator<Item = (f32, f32)> {
+    // Integer sample positions repeat every wavelength. Only the taper near
+    // the thumb depends on the full length, including its fractional last pixel.
+    let cycle: [f32; WAVELENGTH] = std::array::from_fn(|i| {
+        3. * ((i as f32 - offset) * std::f32::consts::TAU / WAVELENGTH as f32).sin()
+    });
+    (0..=length.ceil() as usize).map(move |i| {
+        let x = (i as f32).min(length);
+        let taper = ((length - x) / 12.).clamp(0., 1.);
+        (x, 12. + taper * cycle[i % WAVELENGTH])
+    })
 }
 
 fn played_wave(length: f32, color: u32, offset: f32) -> impl IntoElement {
@@ -26,9 +36,7 @@ fn played_wave(length: f32, color: u32, offset: f32) -> impl IntoElement {
             }
             let mut wave = PathBuilder::stroke(px(3.));
             // Sample the same wavelength at every position so seeking only moves the end.
-            for i in 0..=length.ceil() as usize {
-                let x = (i as f32).min(length);
-                let y = wave_y(x, length, offset);
+            for (i, (x, y)) in wave_points(length, offset).enumerate() {
                 let p = bounds.origin + point(px(x), px(y));
                 if i == 0 {
                     wave.move_to(p)
@@ -490,7 +498,7 @@ impl MusicPlayer {
                     Some(start) => played_wave(
                         if waiting { width } else { x - gap },
                         self.theme.accent(),
-                        ((start.elapsed().as_secs_f64() * 12.) % 17.) as f32,
+                        ((start.elapsed().as_secs_f64() * 12.) % WAVELENGTH as f64) as f32,
                     )
                     .into_any_element(),
                     None => bar(0., x - gap, self.theme.accent()).into_any_element(),
@@ -632,13 +640,11 @@ impl MusicPlayer {
 
 impl Render for MusicPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some((_, started)) = self.pressed {
-            if started.elapsed() < BUTTON_ANIMATION && !cx.reduce_motion() {
-                window.request_animation_frame();
-            } else {
-                self.pressed = None;
-            }
-        }
+        let now = Instant::now();
+        let reduced = cx.reduce_motion();
+        self.pressed = self.pressed.filter(|(_, started)| {
+            !reduced && now.saturating_duration_since(*started) < BUTTON_ANIMATION
+        });
         let track = self.track.as_ref();
         let title = match track {
             Some(track) if !track.title.is_empty() => track.title.as_str(),
@@ -647,10 +653,7 @@ impl Render for MusicPlayer {
         };
         let artist = track.map_or("", |track| track.artist.as_str());
         let (elapsed, duration) = track.map_or((0., 0), |track| {
-            if track.playing && !cx.reduce_motion() {
-                window.request_animation_frame();
-            }
-            (track.position(Instant::now()), track.timeline.duration)
+            (track.position(now), track.timeline.duration)
         });
         let unknown = track.is_some() && duration == 0;
         let progress = match self.drag {
@@ -664,19 +667,18 @@ impl Render for MusicPlayer {
                 .pending_volume
                 .map_or_else(|| self.volume.map_or(0., fill_for), |(p, _)| p),
         };
-        let now = Instant::now();
         let fill = self
             .volume_fill
             .get_or_insert_with(|| FillAnimation::at(target, now));
-        if cx.reduce_motion() || self.volume.is_none() {
+        if reduced || self.volume.is_none() {
             *fill = FillAnimation::at(target, now);
         }
         fill.retarget(target, now);
-        if fill.active(now) {
+        let playing = track.is_some_and(|track| track.playing);
+        if !reduced && (playing || self.pressed.is_some() || fill.active(now)) {
             window.request_animation_frame();
         }
         let level = fill.sample(now);
-        let playing = track.is_some_and(|track| track.playing);
         let (play_icon, play_action, can_play_pause) = if playing {
             (
                 "pause.svg",
@@ -1073,8 +1075,22 @@ mod tests {
 
     #[test]
     fn wave_travels_right_and_meets_the_marker_at_the_center() {
-        assert_eq!(super::wave_y(24., 80., 0.), super::wave_y(36., 80., 12.));
-        assert_eq!(super::wave_y(80., 80., 6.), 12.);
+        let y = |x, offset| super::wave_points(80., offset).nth(x).unwrap().1;
+        assert!((y(24, 0.) - y(36, 12.)).abs() < 0.0001);
+        for length in [2., 16.5, 80., 457.25, 792.] {
+            for offset in [0., 6.25, 16.9] {
+                for (x, y) in super::wave_points(length, offset) {
+                    let taper = ((length - x) / 12.).clamp(0., 1.);
+                    let expected =
+                        12. + 3. * taper * ((x - offset) * std::f32::consts::TAU / 17.).sin();
+                    assert!((y - expected).abs() < 0.0002);
+                }
+                assert_eq!(
+                    super::wave_points(length, offset).last(),
+                    Some((length, 12.))
+                );
+            }
+        }
     }
 
     #[test]

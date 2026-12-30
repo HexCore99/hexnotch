@@ -16,6 +16,7 @@ impl Gpu {
     pub fn sample(
         &mut self,
         instances: &[(String, f64)],
+        temperature: bool,
         power: bool,
     ) -> (Option<f64>, Option<f64>) {
         if self
@@ -40,7 +41,7 @@ impl Gpu {
             if busy && activity == 0. {
                 break;
             }
-            let mut temp = gpu_temperature(id);
+            let mut temp = temperature.then(|| gpu_temperature(id)).flatten();
             let mut watts = None;
             // A sole adapter can report idle power even without PDH counters.
             // On hybrid systems avoid waking an inactive Radeon.
@@ -54,15 +55,15 @@ impl Gpu {
             }
             if activity > 0.
                 && vendor == 0x10de
-                && (power || temp.is_none())
+                && (power || (temperature && temp.is_none()))
                 && let Some(driver) = self.nvml.get_or_insert_with(Nvml::load)
             {
-                temp = temp.or_else(|| {
-                    driver
+                if temperature && temp.is_none() {
+                    temp = driver
                         .temperature()
                         .filter(|v| (1..=150).contains(v))
-                        .map(f64::from)
-                });
+                        .map(f64::from);
+                }
                 if power {
                     watts = driver.watts();
                 }
@@ -161,7 +162,7 @@ mod tests {
             refresh: Some(Instant::now()),
             ..Default::default()
         };
-        assert_eq!(gpu.sample(&[], true), (None, None));
+        assert_eq!(gpu.sample(&[], true, true), (None, None));
     }
 
     #[test]

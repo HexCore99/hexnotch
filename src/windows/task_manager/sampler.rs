@@ -320,14 +320,18 @@ impl State {
     }
 
     fn gpu_and_disk(&mut self) -> (Option<f32>, Option<u32>, u64) {
-        let Some(pdh) = &self.pdh else {
+        let Some(pdh) = &mut self.pdh else {
             return (None, None, 0);
         };
         pdh.collect();
         let inst = pdh.gpu_instances();
         let disk = pdh.disk_bps();
         let gpu = super::calc::gpu_percent(&inst);
-        let temp = self.gpu.sample(&inst, false).0.map(|t| t.round() as u32);
+        let temp = self
+            .gpu
+            .sample(&inst, true, false)
+            .0
+            .map(|t| t.round() as u32);
         (gpu, temp, disk)
     }
 }

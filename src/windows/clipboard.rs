@@ -42,8 +42,13 @@ pub enum Payload {
     Text(String),
     Files(Vec<PathBuf>),
     Image(Vec<ImageFormat>),
-    Gif(Vec<u8>),
+    Gif(GifData),
     CachedPng(std::sync::Mutex<std::fs::File>),
+}
+
+pub enum GifData {
+    Memory(Vec<u8>),
+    Cached(std::sync::Mutex<std::fs::File>),
 }
 
 pub struct ImageFormat {

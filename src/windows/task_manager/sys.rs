@@ -200,14 +200,19 @@ pub struct Pdh {
     gpu: Option<PDH_HCOUNTER>,
     disk: Option<PDH_HCOUNTER>,
     vram: Option<PDH_HCOUNTER>,
+    buffer: Vec<u64>,
 }
 
 impl Pdh {
     pub fn open() -> Option<Pdh> {
-        Self::new(false)
+        Self::new(true, true, false)
     }
 
-    pub fn new(meter: bool) -> Option<Pdh> {
+    pub fn for_meter(engines: bool, vram: bool) -> Option<Pdh> {
+        Self::new(engines, false, vram)
+    }
+
+    fn new(engines: bool, disk: bool, vram: bool) -> Option<Pdh> {
         let mut query = PDH_HQUERY::default();
         if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
             return None;
@@ -216,22 +221,21 @@ impl Pdh {
             let mut c = PDH_HCOUNTER::default();
             (unsafe { PdhAddEnglishCounterW(query, path, 0, &mut c) } == 0).then_some(c)
         };
-        let gpu = add(w!("\\GPU Engine(*)\\Utilization Percentage"));
-        let disk = if meter {
-            None
-        } else {
-            add(w!("\\PhysicalDisk(_Total)\\Disk Bytes/sec"))
-        };
-        let vram = if meter {
-            add(w!("\\GPU Adapter Memory(*)\\Dedicated Usage"))
-        } else {
-            None
-        };
+        let gpu = engines
+            .then(|| add(w!("\\GPU Engine(*)\\Utilization Percentage")))
+            .flatten();
+        let disk = disk
+            .then(|| add(w!("\\PhysicalDisk(_Total)\\Disk Bytes/sec")))
+            .flatten();
+        let vram = vram
+            .then(|| add(w!("\\GPU Adapter Memory(*)\\Dedicated Usage")))
+            .flatten();
         Some(Pdh {
             query,
             gpu,
             disk,
             vram,
+            buffer: Vec::new(),
         })
     }
 
@@ -248,43 +252,53 @@ impl Pdh {
         unsafe { v.Anonymous.doubleValue }.max(0.0) as u64
     }
 
-    /// (instance name, utilisation %) for every GPU engine instance.
-    pub fn gpu_instances(&self) -> Vec<(String, f64)> {
-        Self::instances(self.gpu)
+    /// Idle engines do not contribute to utilisation or adapter selection.
+    /// Keep one valid reading even when all are idle to distinguish 0% from
+    /// unavailable counters, without decoding hundreds of unused names.
+    pub fn gpu_instances(&mut self) -> Vec<(String, f64)> {
+        let mut readings = Vec::new();
+        for item in self.instances(self.gpu) {
+            if item.FmtValue.CStatus > 1 {
+                continue;
+            }
+            let value = unsafe { item.FmtValue.Anonymous.doubleValue };
+            if value != 0. || readings.is_empty() {
+                let name = unsafe { item.szName.to_string() }.unwrap_or_default();
+                readings.push((name, value));
+            }
+        }
+        readings
     }
 
-    pub fn vram_bytes(&self) -> Option<f64> {
-        Self::instances(self.vram)
-            .into_iter()
-            .map(|(_, v)| v)
+    pub fn vram_bytes(&mut self) -> Option<f64> {
+        self.instances(self.vram)
+            .iter()
+            .filter(|item| item.FmtValue.CStatus <= 1)
+            .map(|item| unsafe { item.FmtValue.Anonymous.doubleValue })
             .reduce(|a, b| a + b)
     }
 
-    fn instances(counter: Option<PDH_HCOUNTER>) -> Vec<(String, f64)> {
-        let Some(c) = counter else { return Vec::new() };
+    fn instances(&mut self, counter: Option<PDH_HCOUNTER>) -> &[PDH_FMT_COUNTERVALUE_ITEM_W] {
+        let Some(c) = counter else { return &[] };
         let (mut size, mut count) = (0u32, 0u32);
         let st =
             unsafe { PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, None) };
         if st != PDH_MORE_DATA || size == 0 {
-            return Vec::new();
+            return &[];
         }
         // u64 storage keeps the item array 8-byte aligned.
-        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-        let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+        let words = (size as usize).div_ceil(8);
+        if self.buffer.len() < words {
+            self.buffer.resize(words, 0);
+        }
+        let items = self.buffer.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
         if unsafe {
             PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items))
         } != 0
         {
-            return Vec::new();
+            return &[];
         }
         unsafe { std::slice::from_raw_parts(items, count as usize) }
-            .iter()
-            .filter(|i| i.FmtValue.CStatus <= 1)
-            .map(|i| {
-                let name = unsafe { i.szName.to_string() }.unwrap_or_default();
-                (name, unsafe { i.FmtValue.Anonymous.doubleValue })
-            })
-            .collect()
     }
 }
 

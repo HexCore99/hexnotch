@@ -12,9 +12,12 @@ fn prepare(payload: &Payload, link: bool, as_file: bool) -> Result<ClipboardOffe
             }
             ClipboardOffer::files(paths)
         }
-        Payload::Gif(bytes) => ClipboardOffer::gif(bytes),
+        Payload::Gif(data) => {
+            let bytes = storage::gif_bytes(data).map_err(|_| "Couldn’t load GIF")?;
+            ClipboardOffer::gif(&bytes)
+        }
         Payload::CachedPng(file) => {
-            let png = storage::read_png(file).map_err(|_| "Couldn’t load image")?;
+            let png = storage::read_image(file).map_err(|_| "Couldn’t load image")?;
             ClipboardOffer::image(&png)
         }
         Payload::Image(formats) => {
@@ -145,6 +148,16 @@ impl Notch {
 #[cfg(test)]
 mod tests {
     use super::{Payload, crossed_drag_threshold, point, prepare, px};
+
+    #[test]
+    fn cached_gif_can_be_prepared_for_repeated_drags() {
+        let bytes = b"GIF89a";
+        let file = super::storage::cache_image(bytes).unwrap();
+        let item = Payload::Gif(super::native::GifData::Cached(file));
+        for _ in 0..2 {
+            assert!(prepare(&item, false, false).is_ok());
+        }
+    }
 
     #[test]
     fn unavailable_file_cancels_entire_group() {

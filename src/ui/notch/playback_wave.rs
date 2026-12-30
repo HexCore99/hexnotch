@@ -30,6 +30,13 @@ pub(super) struct WaveFrame {
 }
 
 impl WaveFrame {
+    pub(super) fn still() -> Self {
+        Self {
+            heights: MAX_HEIGHTS,
+            animating: false,
+        }
+    }
+
     pub(super) fn looping(elapsed: Duration) -> Self {
         let levels = wave_levels(elapsed, LOOP_DURATION);
         Self {

@@ -1039,11 +1039,8 @@ impl Notch {
                                 })
                                 .when_some(icon, |d, image| {
                                     d.child(
-                                        img(view.list_images.visible(image)).size(px(if tiles {
-                                            28.
-                                        } else {
-                                            24.
-                                        })),
+                                        img(view.list_images.visible(Page::Search, image))
+                                            .size(px(if tiles { 28. } else { 24. })),
                                     )
                                 }),
                         )
