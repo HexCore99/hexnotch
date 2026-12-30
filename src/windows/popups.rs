@@ -215,9 +215,12 @@ impl Watch {
                 self.enqueue(Status::Bluetooth(name));
             }
         }
-        if let Some(muted) = mic
+        if !settings.microphone {
+            // Monitoring may have paused. The first reading after re-enabling
+            // establishes a baseline instead of replaying an old mute change.
+            self.mic = None;
+        } else if let Some(muted) = mic
             && self.mic.replace(muted).is_some_and(|prev| prev != muted)
-            && settings.microphone
         {
             self.enqueue(Status::Mic(muted));
         }
@@ -299,6 +302,23 @@ mod tests {
             Some(Status::Bluetooth("Speaker".into()))
         );
     }
+    #[test]
+    fn resuming_microphone_monitoring_does_not_replay_an_old_change() {
+        let (_, mut watch) = fixture();
+        let on = Popups::default();
+        let off = Popups {
+            microphone: false,
+            ..on
+        };
+        assert_eq!(watch.changes(Some(false), on, 60, false), None);
+        assert_eq!(watch.changes(None, off, 60, false), None);
+        assert_eq!(watch.changes(Some(true), on, 60, false), None);
+        assert_eq!(
+            watch.changes(Some(false), on, 60, false),
+            Some(Status::Mic(false))
+        );
+    }
+
     #[test]
     fn simultaneous_events_are_retained_and_levels_coalesce() {
         let (sender, mut watch) = fixture();

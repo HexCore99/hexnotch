@@ -9,6 +9,7 @@ mod text;
 use super::{display::Monitor, task_manager::sys};
 pub use games::{GameRules, foreground_executable, is_executable};
 use positioning::POSITION_RANGE;
+pub use sensors::run_sensor_worker;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -370,7 +371,7 @@ fn tracking(games_only: bool, game: games::Match, fullscreen: bool) -> Tracking 
 
 #[derive(Default)]
 pub struct Meter {
-    detector: games::Detector,
+    detector: Option<games::Detector>,
     overlay: Option<overlay::Overlay>,
     sensors: Option<sensors::Worker>,
     trace: Option<frames::Trace>,
@@ -384,7 +385,7 @@ impl Meter {
         self.overlay.as_mut()?.take_position()
     }
     pub fn active(&self) -> bool {
-        self.tracing || self.sensors.is_some() || self.overlay.is_some()
+        self.detector.is_some() || self.tracing || self.sensors.is_some() || self.overlay.is_some()
     }
     pub fn unavailable(&self) -> bool {
         self.tracing && self.trace.as_ref().is_none_or(frames::Trace::failed)
@@ -411,8 +412,11 @@ impl Meter {
         };
         let (hwnd, pid) = games::foreground();
         let game = if options.games || !rules.excluded.is_empty() {
-            self.detector.classify(pid, options.games, rules)
+            self.detector
+                .get_or_insert_default()
+                .classify(pid, options.games, rules)
         } else {
+            self.detector = None;
             games::Match::Unknown
         };
         let fullscreen = game == games::Match::Candidate && games::fullscreen(hwnd);
@@ -452,14 +456,18 @@ impl Meter {
             self.confirmed_pid = None;
         }
         let probe = tracking == Tracking::Probe && self.confirmed_pid.is_none();
-        let show_fps = options.mask & 15 != 0 || options.mask & 0xfff == 0;
+        let frame_mask = if options.mask & 0xfff == 0 {
+            1
+        } else {
+            options.mask & 15
+        };
         if pid != 0 {
             self.last_frame_target = Some(Instant::now());
         }
         // Keep capture warm across brief focus changes without tracing the
         // desktop indefinitely in Games mode.
         let frames = probe
-            || show_fps
+            || frame_mask != 0
                 && (!options.games
                     || self
                         .last_frame_target
@@ -470,10 +478,10 @@ impl Meter {
         }
         let (rates, sustained) = self
             .trace
-            .as_ref()
-            .map(|t| t.sample(pid))
+            .as_mut()
+            .map(|t| t.sample(pid, frame_mask))
             .unwrap_or_default();
-        self.values[..4].copy_from_slice(if show_fps { &rates } else { &[None; 4] });
+        self.values[..4].copy_from_slice(&rates);
         if probe && sustained {
             self.confirmed_pid = Some(pid);
         }
@@ -509,6 +517,18 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabling_a_hidden_meter_releases_the_game_detector() {
+        let mut meter = Meter {
+            detector: Some(games::Detector::default()),
+            ..Default::default()
+        };
+        assert!(meter.active());
+        meter.sync(Options::default(), None);
+        assert!(!meter.active());
+        assert!(meter.detector.is_none());
+    }
 
     #[test]
     fn notch_destination_is_opt_in_and_preserves_overlay_settings() {

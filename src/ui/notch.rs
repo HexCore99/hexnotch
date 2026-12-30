@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::animation::{PAGE_SWITCH_DURATION, PageDirection, PageSwitch, SizeAnimation};
+use super::animation::{PageDirection, PageSwitch, SizeAnimation, panel_fades};
 use super::brightness::{BrightnessFeedback, brightness_bar};
 use super::calendar::Calendar;
 use super::meter_strip::MeterStrip;
@@ -58,7 +58,7 @@ use crate::windows::notifications::{
     read_icon,
 };
 use crate::windows::tray::{Command as TrayCommand, Tray};
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use clipboard::Clipboard;
 use gpui::{prelude::*, *};
 use playback_wave::{PEAK_INTERVAL, ReactiveWave, WaveFrame};
@@ -194,6 +194,7 @@ pub struct Notch {
     shortcut_retry: Option<Task<()>>,
     playback_started: Option<Instant>,
     reactive_wave: ReactiveWave,
+    sample_audio_peak: bool,
     always_minimal: bool,
     idle_since: Option<Instant>,
     mode: Mode,
@@ -269,27 +270,35 @@ pub struct Notch {
 // Keep the original previews available for the next visit.
 #[derive(Default)]
 struct ListImages {
-    page: Option<Page>,
-    images: RefCell<HashMap<usize, (Arc<RenderImage>, bool)>>,
+    images: RefCell<HashMap<usize, ListImage>>,
+}
+
+struct ListImage {
+    page: Page,
+    image: Arc<RenderImage>,
+    seen: bool,
 }
 
 impl ListImages {
-    fn visible(&self, image: Arc<RenderImage>) -> Arc<RenderImage> {
-        self.images
-            .borrow_mut()
-            .insert(image.id.0, (image.clone(), true));
+    fn visible(&self, page: Page, image: Arc<RenderImage>) -> Arc<RenderImage> {
+        let mut images = self.images.borrow_mut();
+        let entry = images.entry(image.id.0).or_insert_with(|| ListImage {
+            page,
+            image: image.clone(),
+            seen: true,
+        });
+        entry.page = page;
+        entry.seen = true;
         image
     }
 
-    fn begin_frame(&mut self, page: Option<Page>, window: &mut Window) {
-        let changed = self.page != page;
-        self.page = page;
-        self.images.get_mut().retain(|_, (image, seen)| {
-            if changed || !*seen {
-                let _ = window.drop_image(image.clone());
+    fn begin_frame(&mut self, window: &mut Window, visible: impl Fn(Page) -> bool) {
+        self.images.get_mut().retain(|_, entry| {
+            if !entry.seen || !visible(entry.page) {
+                let _ = window.drop_image(entry.image.clone());
                 return false;
             }
-            *seen = false;
+            entry.seen = false;
             true
         });
     }
@@ -565,12 +574,19 @@ impl Notch {
             let executor = cx.background_executor().clone();
             let mut next_mic = Instant::now();
             loop {
-                let Ok((read_peak, request)) = this.update(cx, |notch, cx| {
-                    (notch.should_read_peak(cx), notch.volume_request.take())
+                let Ok((read_peak, need_mic, request)) = this.update(cx, |notch, cx| {
+                    let need_mic = notch.appearance.read(cx).popups.microphone
+                        || (notch.mode == Mode::Expanded(Some(Page::Controls))
+                            && notch.calendar.is_none());
+                    (
+                        notch.sample_audio_peak,
+                        need_mic,
+                        notch.volume_request.take(),
+                    )
                 }) else {
                     break;
                 };
-                let check_mic = Instant::now() >= next_mic;
+                let check_mic = need_mic && Instant::now() >= next_mic;
                 if check_mic {
                     next_mic = Instant::now() + Duration::from_millis(200);
                 }
@@ -594,7 +610,7 @@ impl Notch {
                     .update(cx, |notch, cx| {
                         let now = Instant::now();
                         let wave_changed = read_peak
-                            && notch.should_read_peak(cx)
+                            && notch.sample_audio_peak
                             && notch
                                 .reactive_wave
                                 .push_peak(reading.as_ref().and_then(|output| output.peak), now);
@@ -913,6 +929,7 @@ impl Notch {
             shortcut_retry: None,
             playback_started: None,
             reactive_wave: ReactiveWave::default(),
+            sample_audio_peak: false,
             always_minimal,
             idle_since: None,
             mode,
@@ -1560,13 +1577,6 @@ impl Notch {
         if expired || self.mode == Mode::Expanded(Some(Page::PrayerTimes)) {
             cx.notify();
         }
-    }
-
-    fn should_read_peak(&self, cx: &App) -> bool {
-        self.mode == Mode::Compact
-            && self.meter_strip.is_none()
-            && self.playback_started.is_some()
-            && self.appearance.read(cx).sync_visualizer
     }
 
     fn update_idle_start(&mut self, cx: &App) {
@@ -2376,6 +2386,7 @@ impl Render for Notch {
                 .update(cx, |player, _| player.theme = palette);
         }
         if let Some(flyout) = self.render_flyout(window, cx) {
+            self.sample_audio_peak = false;
             return flyout;
         }
         let body = self.render_notch(window, cx);
@@ -2727,18 +2738,10 @@ impl Notch {
         self.sync_task_manager(window, cx);
         self.sync_search(cx);
         let reduced = cx.reduce_motion();
-        let page_transition = self
-            .page_switch
-            .as_ref()
-            .filter(|switch| {
-                !reduced
-                    && self.mode == Mode::Expanded(Some(switch.target))
-                    && self.calendar.is_none()
-            })
-            .and_then(|switch| switch.sample(now));
-        if page_transition.is_none() {
-            self.page_switch = None;
-        }
+        let page_switch = self.page_switch.as_ref().filter(|switch| {
+            !reduced && self.mode == Mode::Expanded(Some(switch.target)) && self.calendar.is_none()
+        });
+        let page_transition = page_switch.and_then(|switch| switch.sample(now));
         let settings = self.appearance.read(cx);
         let theme = self.palette;
         let minimal_color = settings.minimal_color;
@@ -2899,19 +2902,27 @@ impl Notch {
                 Duration::from_millis(settings.animation.notch_duration_ms(expanding).into());
             self.target_size = target;
             self.animation = (current_size != target).then(|| {
-                if page_transition.is_some() {
-                    SizeAnimation::smooth(current_size, target, now, PAGE_SWITCH_DURATION)
+                if let Some(switch) = page_switch {
+                    switch.resize(current_size, target)
                 } else if brightness.is_some()
                     || was_brightness
                     || matches!(self.mode, Mode::Preview(_))
                 {
                     SizeAnimation::smooth(current_size, target, now, duration)
-                } else if settings.animation.style == crate::appearance::MotionStyle::SoftSpring {
-                    SizeAnimation::spring(current_size, target, now, duration)
                 } else {
-                    SizeAnimation::new(current_size, target, now, duration)
+                    let duration = self.animation.as_ref().map_or(duration, |previous| {
+                        previous.reversal_duration(current_size, target, duration)
+                    });
+                    if settings.animation.style == crate::appearance::MotionStyle::SoftSpring {
+                        SizeAnimation::spring(current_size, target, now, duration)
+                    } else {
+                        SizeAnimation::new(current_size, target, now, duration)
+                    }
                 }
             });
+        }
+        if page_transition.is_none() {
+            self.page_switch = None;
         }
         if let Some(animation) = &self.animation {
             let (width, height, finished) = animation.sample(now);
@@ -2963,10 +2974,6 @@ impl Notch {
         } else {
             None
         };
-        let today = prayer.map_or_else(
-            || Local::now().date_naive(),
-            |(schedule, now)| now.with_timezone(&schedule.city.zone).date_naive(),
-        );
         let volume_stretch = volume_hud.and(volume).map_or(0.0, |frame| frame.stretch);
         if (self.width, self.height) != current_size || self.volume_stretch != volume_stretch {
             self.volume_stretch = volume_stretch;
@@ -3054,11 +3061,13 @@ impl Notch {
             expansion
         };
 
-        let date_opacity = if volume_hud.is_some() || self.shown_preview.is_some() {
-            0.0
-        } else {
-            ((expansion - 0.25) / 0.75).clamp(0.0, 1.0)
-        };
+        let (mut compact_opacity, mut player_opacity) = panel_fades(panel_expansion);
+        if volume_hud.is_some() || self.shown_preview.is_some() {
+            compact_opacity = 1.;
+        }
+        if closing.is_some() && switching_panels {
+            player_opacity = 1.;
+        }
         let wave = self
             .playback_started
             .filter(|_| {
@@ -3067,17 +3076,24 @@ impl Notch {
                     && !calendar_open
                     && standalone_reminder.is_none()
                     && volume_hud.is_none()
-                    && date_opacity == 0.0
+                    && update_banner.is_none()
+                    && !standalone_timer
+                    && compact_opacity == 1.
+                    && player_opacity == 0.
                     && self.width >= closed_width - 1.0
             })
             .map(|started| {
                 let elapsed = now.saturating_duration_since(started);
-                if sync_visualizer {
+                if reduced {
+                    WaveFrame::still()
+                } else if sync_visualizer {
                     self.reactive_wave.frame(now, elapsed)
                 } else {
                     WaveFrame::looping(elapsed)
                 }
             });
+        // Keep sampling a silent but visible wave so it can wake up on sound.
+        self.sample_audio_peak = wave.is_some() && sync_visualizer && !reduced;
         let already_animating = self.animation.is_some()
             || brightness.as_ref().is_some_and(|frame| frame.animating)
             || page_transition.is_some()
@@ -3087,14 +3103,15 @@ impl Notch {
         if already_animating {
             window.request_animation_frame();
         }
-        let player_opacity = if closing.is_some() && switching_panels {
-            1.0
-        } else {
-            ((panel_expansion - 0.55) / 0.40).clamp(0.0, 1.0)
-        };
         let page_body_visible = shown_calendar.is_none() && player_opacity > 0.0;
-        self.list_images
-            .begin_frame(visible_page.filter(|_| page_body_visible), window);
+        // A fading list still paints its textures until the final blend frame.
+        self.list_images.begin_frame(window, |page| {
+            page_body_visible
+                && (visible_page == Some(page)
+                    || page_transition
+                        .as_ref()
+                        .is_some_and(|layers| layers.iter().any(|layer| layer.page == page)))
+        });
         // Route keys to Search regardless of how the page was opened.
         if self.mode == Mode::Expanded(Some(Page::Search))
             && self.calendar.is_none()
@@ -3305,21 +3322,21 @@ impl Notch {
             let opacity = ((width - COLLAPSED_SIZE.1) / (self.compact_size.1 - COLLAPSED_SIZE.1))
                 .clamp(0., 1.)
                 * (1. - expansion * 1.8).max(0.);
-            let time = Local::now();
+            let time = self.clock.read(cx).face();
             let mut clock = div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(1.))
                 .text_size(px(16.))
-                .child(time.format("%I").to_string())
+                .child(time.hour.clone())
                 .child(div().w(px(12.)).h(px(1.)).bg(rgb(theme.muted())))
-                .child(time.format("%M").to_string())
+                .child(time.minutes.clone())
                 .child(
                     div()
                         .text_size(px(10.))
                         .text_color(rgb(theme.muted()))
-                        .child(time.format("%p").to_string()),
+                        .child(time.period.clone()),
                 );
             if self.timer.running() || self.pomodoro.in_cycle() {
                 clock = clock.child(
@@ -3399,7 +3416,7 @@ impl Notch {
             )
         } else if self.mode == Mode::Compact
             && (self.timer.running() || self.pomodoro.in_cycle())
-            && date_opacity == 0.0
+            && compact_opacity == 1.
         {
             header
                 .relative()
@@ -3422,7 +3439,7 @@ impl Notch {
                 )
         } else {
             let header = header
-                .opacity(header_opacity * clock_opacity * (1. - date_opacity))
+                .opacity(header_opacity * clock_opacity * compact_opacity)
                 .child(self.clock.clone());
             // Keep the mark through the closing rebound, but fade it before the
             // shrinking header could bring it into the clock's text.
@@ -3474,9 +3491,21 @@ impl Notch {
             )
         });
 
+        let today = || {
+            prayer.map_or_else(
+                || self.clock.read(cx).face().date,
+                |(schedule, now)| now.with_timezone(&schedule.city.zone).date_naive(),
+            )
+        };
+        let bottom_offset = px(self
+            .animation
+            .as_ref()
+            .map_or(0., |a| a.bottom_offset(self.height)));
         let bottom = show_navigation.then(|| {
             let footer = div()
-                .when(dock_at_top, |footer| footer.absolute().bottom(px(0.)))
+                .when(dock_at_top, |footer| {
+                    footer.absolute().bottom(bottom_offset)
+                })
                 .when(!dock_at_top, |footer| footer.flex_none())
                 .w_full()
                 .h(px(FOOTER_HEIGHT))
@@ -3496,7 +3525,7 @@ impl Notch {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(self.date_label(today, cx))
+                            .child(self.date_label(today(), cx))
                             .max_w(px(230.))
                             .truncate()
                             .text_size(px(11.))
@@ -3514,7 +3543,7 @@ impl Notch {
                     )
                 } else {
                     (
-                        self.date_label(today, cx)
+                        self.date_label(today(), cx)
                             .text_color(rgb(theme.muted()))
                             .text_size(px(11.))
                             .into_any_element(),
@@ -3538,7 +3567,15 @@ impl Notch {
                             .when(dock == Edge::Right, |d| d.right_0()),
                     ),
                 ),
-                Some(status) => (status, Some(header.absolute().bottom(px(0.)).left(px(52.)))),
+                Some(status) => (
+                    status,
+                    Some(
+                        header
+                            .absolute()
+                            .bottom(bottom_offset)
+                            .left(px(52. + (width - page_width) * 0.5)),
+                    ),
+                ),
                 None => (header, None),
             }
         } else {
@@ -3562,17 +3599,20 @@ impl Notch {
             .when(top_inset > 0. && page_transition.is_none(), |n| {
                 n.child(div().flex_none().h(px(top_inset)))
             })
-            .when_some(shown_calendar, |notch, calendar| {
-                notch.child(
-                    self.calendar_panel(
-                        calendar,
-                        today,
-                        size(page_width - 2. * PAGE_ARROW_WIDTH, calendar_height),
-                        cx,
+            .when_some(
+                shown_calendar.filter(|_| player_opacity > 0.),
+                |notch, calendar| {
+                    notch.child(
+                        self.calendar_panel(
+                            calendar,
+                            today(),
+                            size(page_width - 2. * PAGE_ARROW_WIDTH, calendar_height),
+                            cx,
+                        )
+                        .opacity(player_opacity),
                     )
-                    .opacity(player_opacity),
-                )
-            })
+                },
+            )
             .when_some(
                 visible_page.filter(|_| page_body_visible),
                 |notch, current| {
@@ -3660,9 +3700,22 @@ impl Notch {
                 },
             )
             .when(show_navigation, |notch| {
-                notch
-                    .child(self.page_arrow(PageDirection::Left, player_opacity, cx))
-                    .child(self.page_arrow(PageDirection::Right, player_opacity, cx))
+                // Clip the arrows with the navigation row instead of sliding
+                // them over the icons as the shell changes width.
+                notch.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom(if dock == Edge::Bottom {
+                            bottom_offset
+                        } else {
+                            px(0.)
+                        })
+                        .left(px((width - page_width - side_width) * 0.5))
+                        .w(px(page_width + side_width))
+                        .child(self.page_arrow(PageDirection::Left, player_opacity, cx))
+                        .child(self.page_arrow(PageDirection::Right, player_opacity, cx)),
+                )
             })
             .when(
                 shown_calendar.is_none()

@@ -354,7 +354,8 @@ impl Notch {
                                 path,
                                 *usage,
                                 longest,
-                                icon.clone().map(|image| images.visible(image)),
+                                icon.clone()
+                                    .map(|image| images.visible(Page::ScreenTime, image)),
                             )
                             .w_full()
                         })

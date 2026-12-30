@@ -2,6 +2,30 @@
 
 User-visible changes to HexNotch and its earlier releases as WiNotch.
 
+## v1.10.0
+
+### Added
+
+- Dock the notch to the top, bottom, left, or right screen edge. Adjust its position, length, thickness, and gap in Appearance.
+- Show live FPS and selected hardware readings directly on the notch, including in minimal mode. Reorder readings and preview the strip in Settings.
+- Create and switch Pomodoro sessions directly from the notch with a scrollable session picker and inline creation. Switching mid-round keeps the timer running and credits elapsed focus to the previous session.
+
+### Improved
+
+- Use Windows Task Scheduler's native API for remembered administrator startup, with clearer errors and a fallback to standard permissions.
+- Improved icon contrast across themes, calendar task markers, note panels, and game detection for FPS tracking.
+- Refined notch transitions, clock updates, and music wave rendering. Reduced unnecessary sensor and frame processing work.
+- Isolated hardware sensor collection in a worker process and requested only the readings in use.
+- Refreshed the README with feature tables and an expanded screenshot gallery.
+
+### Removed
+
+- Removed the experimental Window Manager and its tiling controls.
+
+### Thanks to contributors
+
+- [@IstiauqAhmedSiam](https://github.com/IstiauqAhmedSiam) for notch positioning improvements, including Alt + drag, Escape to cancel, and the Center control.
+
 ## v1.9.0
 
 ### Added

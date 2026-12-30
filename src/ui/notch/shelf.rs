@@ -571,7 +571,7 @@ impl Notch {
         let file_icon = item.icon.as_ref();
         let icon = if let Some(image) = file_icon.and_then(|icon| icon.image.clone()) {
             div().size(px(36.0)).child(
-                img(self.list_images.visible(image))
+                img(self.list_images.visible(Page::FileShelf, image))
                     .size_full()
                     .object_fit(ObjectFit::Contain),
             )

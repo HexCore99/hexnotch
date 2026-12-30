@@ -2,9 +2,9 @@ use ::windows::Win32::Foundation::{
     ERROR_SUCCESS, GetLastError, LPARAM, LRESULT, POINT, SetLastError, WPARAM,
 };
 use ::windows::Win32::Graphics::Gdi::{
-    COMPLEXREGION, ClientToScreen, CombineRgn, CreateRectRgnIndirect, DeleteObject,
-    GetMonitorInfoW, GetWindowRgnBox, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    RGN_OR, SIMPLEREGION, ScreenToClient, SetWindowRgn,
+    COMPLEXREGION, ClientToScreen, CombineRgn, CreatePolygonRgn, CreateRectRgnIndirect,
+    DeleteObject, GetMonitorInfoW, GetWindowRgnBox, HRGN, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, RGN_OR, SIMPLEREGION, ScreenToClient, SetWindowRgn, WINDING,
 };
 use ::windows::Win32::UI::HiDpi::GetDpiForWindow;
 use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -208,6 +208,88 @@ fn screen_rect(edge: Edge, rect: RECT) -> RECT {
         top,
         right,
         bottom,
+    }
+}
+
+fn notch_region(edge: Edge, local: RECT, radius: i32) -> HRGN {
+    if radius <= 0 {
+        return unsafe { CreateRectRgnIndirect(&screen_rect(edge, local)) };
+    }
+    // Trace the same outward-rounded pixel rows in one GDI call. Mirror the
+    // first shoulder in reverse order so the outline winds around the body.
+    let mut points = Vec::with_capacity(4 * (radius as usize + 1));
+    let mut x = local.left - radius;
+    points.push(POINT { x, y: local.top });
+    for row in 1..=radius {
+        let inward = ((radius * radius - (radius - row).pow(2)) as f32).sqrt() as i32;
+        let next = local.left - radius + inward;
+        if next != x {
+            let y = local.top + row;
+            points.push(POINT { x, y });
+            points.push(POINT { x: next, y });
+            x = next;
+        }
+    }
+    if local.bottom > local.top + radius {
+        points.push(POINT { x, y: local.bottom });
+    }
+    for i in (0..points.len()).rev() {
+        let p = points[i];
+        points.push(POINT {
+            x: local.right + (local.left - p.x),
+            y: p.y,
+        });
+    }
+    for p in &mut points {
+        if matches!(edge, Edge::Bottom | Edge::Right) {
+            p.y = -p.y;
+        }
+        (p.x, p.y) = edge.axes((p.x, p.y));
+    }
+    unsafe { CreatePolygonRgn(&points, WINDING) }
+}
+
+#[test]
+fn notch_region_matches_outward_rounded_shoulder_rows_on_every_edge() {
+    use ::windows::Win32::Graphics::Gdi::EqualRgn;
+
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        for radius in [0, 1, 8, 12, 15, 18, 24, 36] {
+            for depth in [radius.max(1), 264] {
+                let local = RECT {
+                    left: -220,
+                    top: -32,
+                    right: 260,
+                    bottom: -32 + depth,
+                };
+                let actual = notch_region(edge, local, radius);
+                let expected = unsafe { CreateRectRgnIndirect(&screen_rect(edge, local)) };
+                for y in 0..radius {
+                    let dx = radius - ((y * (2 * radius - y)) as f32).sqrt() as i32;
+                    let row = screen_rect(
+                        edge,
+                        RECT {
+                            left: local.left - dx,
+                            right: local.right + dx,
+                            top: local.top + y,
+                            bottom: local.top + y + 1,
+                        },
+                    );
+                    unsafe {
+                        let strip = CreateRectRgnIndirect(&row);
+                        let _ = CombineRgn(Some(expected), Some(expected), Some(strip), RGN_OR);
+                        let _ = DeleteObject(strip.into());
+                    }
+                }
+                let equal = unsafe {
+                    let equal = EqualRgn(actual, expected).as_bool();
+                    let _ = DeleteObject(actual.into());
+                    let _ = DeleteObject(expected.into());
+                    equal
+                };
+                assert!(equal, "{edge:?} radius {radius} depth {depth}");
+            }
+        }
     }
 }
 
@@ -696,31 +778,7 @@ pub fn place_notch(
                 }
             }
             if update_region {
-                let clip = unsafe { CreateRectRgnIndirect(&region) };
-                if !clip.is_invalid() && radius > 0 {
-                    // Include only the two concave shoulders. Round outward for antialiasing.
-                    for y in 0..radius {
-                        let dx = radius
-                            - (((radius * radius - (radius - y) * (radius - y)) as f32).sqrt()
-                                as i32);
-                        let strip = screen_rect(
-                            edge,
-                            RECT {
-                                left: local.left - dx,
-                                top: local.top + y,
-                                right: local.right + dx,
-                                bottom: local.top + y + 1,
-                            },
-                        );
-                        let row = unsafe { CreateRectRgnIndirect(&strip) };
-                        if !row.is_invalid() {
-                            unsafe {
-                                let _ = CombineRgn(Some(clip), Some(clip), Some(row), RGN_OR);
-                                let _ = DeleteObject(row.into());
-                            }
-                        }
-                    }
-                }
+                let clip = notch_region(edge, local, radius);
                 if !clip.is_invalid()
                     && let Some(guide) = guide
                 {

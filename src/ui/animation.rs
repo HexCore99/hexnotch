@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crate::appearance::NotchPage as Page;
-pub(super) const PAGE_SWITCH_DURATION: Duration = Duration::from_millis(200);
+const PAGE_SWITCH_DURATION: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy)]
 pub(super) enum PageDirection {
@@ -24,6 +24,11 @@ pub(super) struct PageSwitch {
 }
 
 impl PageSwitch {
+    pub fn resize(&self, from: (f32, f32), to: (f32, f32)) -> SizeAnimation {
+        // Layout can first run a frame after the input that started the fade.
+        SizeAnimation::smooth(from, to, self.start, PAGE_SWITCH_DURATION)
+    }
+
     pub fn redirect(
         old: Option<Self>,
         previous: Page,
@@ -100,6 +105,33 @@ pub(super) struct SizeAnimation {
 }
 
 impl SizeAnimation {
+    /// Keep the bottom row below the panel while the shell clips its contents.
+    pub(super) fn bottom_offset(&self, height: f32) -> f32 {
+        if self.from.0 == self.to.0 {
+            return 0.;
+        }
+        (height - self.from.1.max(self.to.1)).min(0.)
+    }
+
+    /// A quick hover reversal only travels part of the normal distance. Scale
+    /// time by its square root to keep the initial acceleration consistent.
+    pub(super) fn reversal_duration(
+        &self,
+        current: (f32, f32),
+        target: (f32, f32),
+        duration: Duration,
+    ) -> Duration {
+        let distance = |(w, h): (f32, f32)| (w - target.0).hypot(h - target.1);
+        let full = distance(self.to);
+        let remaining = distance(current);
+        if remaining >= full {
+            return duration;
+        }
+        duration
+            .mul_f32((remaining / full).sqrt())
+            .max(Duration::from_millis(80).min(duration))
+    }
+
     pub(super) fn new(
         from: (f32, f32),
         to: (f32, f32),
@@ -191,9 +223,71 @@ pub(super) fn smoothstep(progress: f32) -> f32 {
     progress * progress * (3.0 - 2.0 * progress)
 }
 
+// The clock and navigation share the same space. Finish fading one before
+// swapping the element tree, including when travel reverses near the handoff.
+pub(super) fn panel_fades(expansion: f32) -> (f32, f32) {
+    const HANDOFF: f32 = 0.55;
+    let clock = smoothstep(((HANDOFF - expansion) / (HANDOFF - 0.25)).clamp(0., 1.));
+    let panel = smoothstep(((expansion - HANDOFF) / (0.95 - HANDOFF)).clamp(0., 1.));
+    (clock, panel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_handoff_is_continuous_in_both_directions() {
+        assert_eq!(panel_fades(0.), (1., 0.));
+        assert_eq!(panel_fades(0.55), (0., 0.));
+        assert_eq!(panel_fades(1.), (0., 1.));
+        let mut previous = panel_fades(0.);
+        for step in 1..=100 {
+            let (clock, panel) = panel_fades(step as f32 / 100.);
+            assert_eq!(clock * panel, 0.);
+            assert!((0.0..0.051).contains(&(previous.0 - clock)));
+            assert!((0.0..0.051).contains(&(panel - previous.1)));
+            previous = (clock, panel);
+        }
+    }
+
+    #[test]
+    fn short_reversals_start_at_the_painted_size_and_settle_earlier() {
+        let start = Instant::now();
+        let closed = (160., 30.);
+        let open = (505., 264.);
+        let duration = Duration::from_millis(260);
+        let opening = SizeAnimation::spring(closed, open, start, Duration::from_millis(350));
+        let partial = (
+            closed.0 + 0.25 * (open.0 - closed.0),
+            closed.1 + 0.25 * (open.1 - closed.1),
+        );
+        let shorter = opening.reversal_duration(partial, closed, duration);
+        assert_eq!(shorter, duration / 2);
+        let back = SizeAnimation::spring(partial, closed, start, shorter);
+        assert_eq!(back.sample(start), (partial.0, partial.1, false));
+        assert_eq!(back.sample(start + shorter), (closed.0, closed.1, true));
+        assert_eq!(opening.reversal_duration(open, closed, duration), duration);
+        assert_eq!(
+            opening.reversal_duration((160.1, 30.), closed, duration),
+            Duration::from_millis(80)
+        );
+    }
+
+    #[test]
+    fn delayed_first_layout_keeps_the_resize_in_phase_with_the_page_fade() {
+        let start = Instant::now();
+        let switch =
+            PageSwitch::redirect(None, Page::Music, Page::Tasks, PageDirection::Right, start);
+        let resize = switch.resize((480., 240.), (480., 420.));
+        let mid = start + PAGE_SWITCH_DURATION / 2;
+        assert_eq!(switch.sample(mid).unwrap()[1].opacity, 0.5);
+        assert_eq!(resize.sample(mid), (480., 330., false));
+        assert_eq!(
+            resize.sample(start + PAGE_SWITCH_DURATION),
+            (480., 420., true)
+        );
+    }
 
     #[test]
     fn smooth_popup_resize_never_overshoots_or_reverses() {

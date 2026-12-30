@@ -72,7 +72,7 @@ impl Stream {
         let first = times.partition_point(|&at| at <= last - SECOND);
         times.len() - first >= 4 && last - times[first] >= SECOND / 2
     }
-    fn stats(&self) -> [Option<f64>; 4] {
+    fn stats(&self, low_buffer: Option<&mut Vec<i64>>) -> [Option<f64>; 4] {
         let stamps = &self.timestamps;
         if stamps.len() < 2 {
             return [None; 4];
@@ -82,12 +82,9 @@ impl Stream {
         let rate = |count: usize, sum: i64| SECOND as f64 * count as f64 / sum as f64;
         let fps = rate(recent, stamps[end] - stamps[end - recent]);
         let avg = rate(end, stamps[end] - stamps[0]);
-        let low = (end >= 100).then(|| {
-            let mut times: Vec<_> = stamps
-                .iter()
-                .zip(stamps.iter().skip(1))
-                .map(|(a, b)| b - a)
-                .collect();
+        let low = low_buffer.filter(|_| end >= 100).map(|times| {
+            times.clear();
+            times.extend(stamps.iter().zip(stamps.iter().skip(1)).map(|(a, b)| b - a));
             let n = times.len().div_ceil(100);
             times.select_nth_unstable_by(n - 1, |a, b| b.cmp(a));
             rate(n, times[..n].iter().sum())
@@ -206,6 +203,7 @@ pub(super) struct Trace {
     #[cfg(frameview)]
     worker: Option<frameview::Worker>,
     target: Shared,
+    low_buffer: Vec<i64>,
 }
 impl Trace {
     pub fn start() -> Option<Self> {
@@ -219,6 +217,7 @@ impl Trace {
             Some(Self {
                 handle: None,
                 worker: Some(worker),
+                low_buffer: Vec::new(),
                 target,
             })
         }
@@ -252,6 +251,7 @@ impl Trace {
             #[cfg(frameview)]
             worker: None,
             target: Shared::default(),
+            low_buffer: Vec::new(),
         };
         unsafe {
             EnableTraceEx2(
@@ -347,7 +347,7 @@ impl Trace {
             values[3].unwrap_or_default()
         );
     }
-    pub fn sample(&self, pid: u32) -> ([Option<f64>; 4], bool) {
+    pub fn sample(&mut self, pid: u32, frame_mask: u16) -> ([Option<f64>; 4], bool) {
         let Ok(mut t) = self.target.lock() else {
             return ([None; 4], false);
         };
@@ -357,6 +357,12 @@ impl Trace {
                 ..Default::default()
             }
         }
+        if frame_mask & 4 == 0 || pid == 0 {
+            self.low_buffer = Vec::new();
+        }
+        if pid == 0 {
+            return ([None; 4], false);
+        }
         let fresh = |s: &mut Stream| {
             s.received
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
@@ -364,7 +370,14 @@ impl Trace {
         t.chains.retain(|_, s| fresh(s));
         t.kernel_threads.retain(|_, s| fresh(s));
         primary_stream(&t)
-            .map(|s| (s.stats(), s.sustained()))
+            .map(|s| {
+                let rates = if frame_mask == 0 {
+                    [None; 4]
+                } else {
+                    s.stats((frame_mask & 4 != 0).then_some(&mut self.low_buffer))
+                };
+                (rates, s.sustained())
+            })
             .unwrap_or_default()
     }
 }
@@ -425,7 +438,7 @@ mod tests {
         unsafe { present(&mut event) };
         let guard = target.lock().unwrap();
         assert_eq!(
-            guard.chains[&123].stats(),
+            guard.chains[&123].stats(Some(&mut Vec::new())),
             [Some(100.), Some(100.), None, Some(10.)]
         );
     }
@@ -466,7 +479,7 @@ mod tests {
         dxgi.push(SECOND);
         dxgi.push(SECOND + SECOND / 120);
         state.chains.insert(1, dxgi);
-        let fps = primary_stream(&state).unwrap().stats()[0].unwrap();
+        let fps = primary_stream(&state).unwrap().stats(Some(&mut Vec::new()))[0].unwrap();
         assert!((fps - 120.).abs() < 0.01);
     }
 
@@ -479,7 +492,7 @@ mod tests {
             }
         }
         assert_eq!(
-            stream.stats(),
+            stream.stats(Some(&mut Vec::new())),
             [Some(1000.), Some(1000.), Some(1000.), Some(1.)]
         );
     }
@@ -498,7 +511,7 @@ mod tests {
             stream.push(time)
         }
         assert_eq!(
-            stream.stats(),
+            stream.stats(Some(&mut Vec::new())),
             [Some(100.), Some(100.), Some(100.), Some(10.)]
         );
     }
@@ -512,12 +525,16 @@ mod tests {
             t += if i == 0 { 500000 } else { 100000 };
             s.push(t);
         }
-        let [fps, avg, low, ms] = s.stats();
+        let mut scratch = Vec::new();
+        let [fps, avg, low, ms] = s.stats(Some(&mut scratch));
+        assert_eq!(s.stats(None), [fps, avg, None, ms]);
+        assert_eq!(s.stats(Some(&mut scratch))[2], low);
+        assert_eq!(scratch.len(), 100);
         assert_eq!(low, Some(20.));
         assert!((avg.unwrap() - 100. / 1.04).abs() < 1e-8);
         assert_eq!(fps, avg);
         assert!((ms.unwrap() - 10.4).abs() < 1e-8);
         s.push(t + 3 * SECOND);
-        assert_eq!(s.stats(), [None; 4]);
+        assert_eq!(s.stats(Some(&mut Vec::new())), [None; 4]);
     }
 }

@@ -10,7 +10,7 @@ use crossbeam_channel::Sender;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::appearance::settings_directory;
-use crate::windows::clipboard::{ImageFormat, ImageKind, Payload};
+use crate::windows::clipboard::{GifData, ImageFormat, ImageKind, Payload};
 
 type StorageResult<T> = Result<T, Box<dyn std::error::Error>>;
 pub(super) type Snapshot = Vec<(usize, bool, Arc<Payload>)>;
@@ -92,14 +92,23 @@ impl Store {
 
 // Only persistent histories use temporary files. The file has no shared
 // handles and Windows deletes it when the last snapshot drops its handle.
-pub(super) fn cache_png(bytes: &[u8]) -> io::Result<Payload> {
+pub(super) fn cache_image(bytes: &[u8]) -> io::Result<Mutex<fs::File>> {
     use std::io::Write;
     let mut file = tempfile::tempfile()?;
     file.write_all(bytes)?;
-    Ok(Payload::CachedPng(Mutex::new(file)))
+    Ok(Mutex::new(file))
 }
 
-pub(super) fn read_png(file: &Mutex<fs::File>) -> io::Result<Vec<u8>> {
+// Borrow nonpersistent GIFs. Only materialize a cached animation while a
+// background save, paste, preview or drag actually needs the original bytes.
+pub(super) fn gif_bytes(data: &GifData) -> io::Result<std::borrow::Cow<'_, [u8]>> {
+    match data {
+        GifData::Memory(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),
+        GifData::Cached(file) => read_image(file).map(std::borrow::Cow::Owned),
+    }
+}
+
+pub(super) fn read_image(file: &Mutex<fs::File>) -> io::Result<Vec<u8>> {
     use std::io::{Read, Seek};
     let mut file = file
         .lock()
@@ -142,7 +151,7 @@ pub(super) fn load(path: &Path, mut visit: impl FnMut(bool, Payload)) -> Storage
                     .collect(),
             )
         } else if let Some(bytes) = row.get(6)? {
-            Payload::Gif(bytes)
+            Payload::Gif(GifData::Memory(bytes))
         } else {
             let mut formats = Vec::new();
             for (column, kind) in [
@@ -197,11 +206,15 @@ fn save(path: &Path, history: &Snapshot, replace: bool) -> StorageResult<()> {
         let cached;
         match payload.as_ref() {
             Payload::CachedPng(file) => {
-                cached = read_png(file)?;
+                cached = read_image(file)?;
                 png = Some(cached.as_slice());
             }
-            Payload::Gif(bytes) => {
-                transaction.execute("INSERT INTO gif_data VALUES (?, ?)", params![id, bytes])?;
+            Payload::Gif(data) => {
+                let bytes = gif_bytes(data)?;
+                transaction.execute(
+                    "INSERT INTO gif_data VALUES (?, ?)",
+                    params![id, bytes.as_ref()],
+                )?;
             }
             Payload::Text(value) => text = Some(value),
             Payload::Files(files) => {

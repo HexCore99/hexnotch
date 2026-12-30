@@ -241,7 +241,8 @@ impl Notch {
         self.hotkeys.set_escape_enabled(open);
         self.sync_task_manager(window, cx);
         self.sync_search(cx);
-        self.list_images.begin_frame(Some(Page::Search), window);
+        self.list_images
+            .begin_frame(window, |page| page == Page::Search);
         let theme = self.palette;
         let local = flight.local(edge, surface);
         let center = local.center_shift(span, shift);

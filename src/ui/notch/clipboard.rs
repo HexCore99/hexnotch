@@ -25,7 +25,7 @@ use crate::ui::{
     notifications::render_image,
     settings::text_input::{TextChanged, TextInput},
 };
-use crate::windows::clipboard::{self as native, ImageKind, Payload, Watch};
+use crate::windows::clipboard::{self as native, GifData, ImageKind, Payload, Watch};
 
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(3);
@@ -79,8 +79,8 @@ impl Prepared {
         Self::prepare(payload, false)
     }
 
-    pub(super) fn gif(bytes: Vec<u8>) -> Option<Self> {
-        Self::prepare(Payload::Gif(bytes), false)
+    pub(super) fn gif(bytes: Vec<u8>, persistent: bool) -> Option<Self> {
+        Self::prepare(Payload::Gif(GifData::Memory(bytes)), persistent)
     }
 
     fn prepare(mut payload: Payload, persistent: bool) -> Option<Self> {
@@ -114,7 +114,7 @@ impl Prepared {
                     .collect::<Vec<_>>()
                     .join("\0");
             }
-            Payload::Gif(bytes) => {
+            Payload::Gif(GifData::Memory(bytes)) => {
                 let image = gif_poster(bytes)?;
                 prepared.category = Category::Images;
                 prepared.image_dimensions = Some((image.width(), image.height()));
@@ -123,8 +123,11 @@ impl Prepared {
                 let thumbnail = image.thumbnail(256, 96).into_rgba8();
                 prepared.bytes = bytes.capacity() + thumbnail.as_raw().capacity();
                 prepared.thumbnail = Some(thumbnail);
+                if persistent && let Ok(file) = storage::cache_image(bytes) {
+                    payload = Payload::Gif(GifData::Cached(file));
+                }
             }
-            Payload::CachedPng(_) => return None,
+            Payload::Gif(GifData::Cached(_)) | Payload::CachedPng(_) => return None,
             Payload::Image(formats) => {
                 prepared.category = Category::Images;
                 // Prefer a valid PNG; legacy histories may also contain two
@@ -165,8 +168,8 @@ impl Prepared {
                     .thumbnail(256, 96)
                     .into_rgba8();
                 prepared.bytes = png.len() + thumbnail.as_raw().capacity();
-                if persistent && let Ok(cached) = storage::cache_png(&png) {
-                    payload = cached;
+                if persistent && let Ok(file) = storage::cache_image(&png) {
+                    payload = Payload::CachedPng(file);
                 } else {
                     formats.push(native::ImageFormat {
                         kind: ImageKind::Png,
@@ -332,7 +335,7 @@ fn decode_image(format: &native::ImageFormat) -> Option<DynamicImage> {
 
 fn paste_image(payload: &Payload) -> Option<Payload> {
     let bytes = match payload {
-        Payload::CachedPng(file) => storage::read_png(file).ok()?,
+        Payload::CachedPng(file) => storage::read_image(file).ok()?,
         Payload::Image(formats) => formats.first()?.bytes.clone(),
         _ => return None,
     };
@@ -571,12 +574,13 @@ pub(super) struct Clipboard {
 }
 
 impl Clipboard {
-    pub(super) fn gif_capture_epoch(&self) -> Option<u64> {
-        (self.enabled && !self.paused && !self.loading).then_some(self.capture_epoch)
+    pub(super) fn gif_capture(&self) -> Option<(u64, bool)> {
+        (self.enabled && !self.paused && !self.loading)
+            .then_some((self.capture_epoch, self.options.persistent))
     }
 
     pub(super) fn record_gif(&mut self, epoch: u64, prepared: Prepared, cx: &mut Context<Notch>) {
-        if self.gif_capture_epoch() != Some(epoch) {
+        if self.gif_capture().map(|(current, _)| current) != Some(epoch) {
             return;
         }
         if self
@@ -835,10 +839,10 @@ impl Clipboard {
                     .background_executor()
                     .spawn(async move {
                         let image = match payload.as_ref() {
-                            Payload::Gif(bytes) => gif_poster(bytes)?,
+                            Payload::Gif(data) => gif_poster(&storage::gif_bytes(data).ok()?)?,
                             Payload::Image(formats) => formats.iter().find_map(decode_image)?,
                             Payload::CachedPng(file) => {
-                                image::load_from_memory(&storage::read_png(file).ok()?).ok()?
+                                image::load_from_memory(&storage::read_image(file).ok()?).ok()?
                             }
                             _ => return None,
                         };
@@ -1060,8 +1064,11 @@ impl Notch {
                 let payload = payload.clone();
                 Some(cx.background_executor().spawn(async move {
                     match payload.as_ref() {
-                        Payload::Gif(bytes) => {
-                            native::GifTransfer::for_destination(bytes, whatsapp).ok().map(Restored::Gif)
+                        Payload::Gif(data) => {
+                            let bytes = storage::gif_bytes(data).ok()?;
+                            native::GifTransfer::for_destination(&bytes, whatsapp)
+                                .ok()
+                                .map(Restored::Gif)
                         }
                         _ => paste_image(&payload).map(|p| Restored::Payload(Arc::new(p))),
                     }
@@ -1384,7 +1391,7 @@ impl Notch {
                     .when_some(entry.thumbnail.clone(), |row, thumbnail| {
                         row.h(px(CARD_HEIGHT - 2.))
                             .child(
-                                img(self.list_images.visible(thumbnail))
+                                img(self.list_images.visible(Page::Clipboard, thumbnail))
                                     .size_full()
                                     .object_fit(ObjectFit::Cover),
                             )
@@ -1563,7 +1570,11 @@ mod tests {
             bytes
         };
         for last in [40, 80, 40] {
-            let data = Prepared::gif(animation(last)).unwrap();
+            let data = Prepared::gif(animation(last), true).unwrap();
+            assert!(matches!(
+                data.payload.as_ref(),
+                Payload::Gif(native::GifData::Cached(_))
+            ));
             assert!(data.matches(Category::Images, "gif"));
             assert!(data.thumbnail.is_some());
             assert!(history.insert(data, 5, super::MAX_BYTES));
@@ -1573,11 +1584,13 @@ mod tests {
         let mut restored = History::load(&path).unwrap();
         assert_eq!(restored.entries.len(), 3);
         for (entry, last) in restored.entries.iter().zip([40, 80]) {
-            let Payload::Gif(bytes) = entry.data.payload.as_ref() else {
+            let Payload::Gif(data) = entry.data.payload.as_ref() else {
                 panic!()
             };
-            assert_eq!(*bytes, animation(last));
-            assert!(native::GifTransfer::prepare(bytes).is_ok());
+            assert!(matches!(data, native::GifData::Cached(_)));
+            let bytes = super::storage::gif_bytes(data).unwrap();
+            assert_eq!(bytes.as_ref(), animation(last));
+            assert!(native::GifTransfer::prepare(&bytes).is_ok());
         }
         restored.entries.drain(0..2);
         store.write(Some(restored.snapshot()));
@@ -1593,6 +1606,21 @@ mod tests {
             History::load(&path).unwrap().entries[0].data.title.as_ref(),
             "existing"
         );
+    }
+
+    #[test]
+    fn nonpersistent_gif_stays_in_memory_and_needs_no_copy_for_reading() {
+        let mut bytes = Vec::new();
+        DynamicImage::new_rgba8(2, 2)
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Gif)
+            .unwrap();
+        let prepared = Prepared::gif(bytes.clone(), false).unwrap();
+        let Payload::Gif(data) = prepared.payload.as_ref() else {
+            panic!()
+        };
+        let original = super::storage::gif_bytes(data).unwrap();
+        assert!(matches!(original, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(original.as_ref(), bytes);
     }
 
     #[test]

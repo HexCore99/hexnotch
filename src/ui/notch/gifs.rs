@@ -414,7 +414,7 @@ impl Notch {
             return;
         }
         let session = self.gifs.session;
-        let epoch = self.clipboard.gif_capture_epoch();
+        let capture = self.clipboard.gif_capture();
         let target = watch.paste_destination();
         let whatsapp = target.is_some_and(clipboard::PasteDestination::is_whatsapp);
         self.keyboard_activation = None;
@@ -430,8 +430,9 @@ impl Notch {
                     } else {
                         "Couldn’t prepare GIF attachment"
                     })?;
-                let entry =
-                    epoch.and_then(|epoch| Some((epoch, super::clipboard::Prepared::gif(bytes)?)));
+                let entry = capture.and_then(|(epoch, persistent)| {
+                    super::clipboard::Prepared::gif(bytes, persistent).map(|entry| (epoch, entry))
+                });
                 Ok((transfer, entry))
             });
             let still_open = |n: &Notch, _: &App| n.gifs.open && n.gifs.session == session;
@@ -510,7 +511,7 @@ impl Notch {
                 } else {
                     &preview.poster
                 };
-                img(self.list_images.visible(image.clone()))
+                img(self.list_images.visible(Page::Gifs, image.clone()))
                     .id(("gif-preview", i))
                     .size_full()
                     .rounded(px(9.))

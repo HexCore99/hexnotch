@@ -15,6 +15,10 @@ use ui::notch::Notch;
 use windows::display::{cursor_monitor, monitors, placement_monitor};
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--meter-sensors")) {
+        let _ = windows::meter::run_sensor_worker();
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--task-manager-worker"))
     {
         let _ = windows::task_manager::run_worker();

@@ -237,7 +237,7 @@ mod tests {
         }
         assert_eq!(state.chains.len(), 1);
         assert_eq!(
-            state.chains[&0xab].stats(),
+            state.chains[&0xab].stats(Some(&mut Vec::new())),
             [Some(100.), Some(100.), None, Some(10.)]
         );
     }
