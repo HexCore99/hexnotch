@@ -474,7 +474,7 @@ unsafe extern "system" fn find_matching_window(hwnd: HWND, data: LPARAM) -> BOOL
     true.into()
 }
 
-fn window_app_id(hwnd: HWND) -> Option<String> {
+pub(super) fn window_app_id(hwnd: HWND) -> Option<String> {
     let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd) }.ok()?;
     let mut value = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?;
     let mut id = [0u16; 129];

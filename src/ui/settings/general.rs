@@ -304,6 +304,20 @@ impl Render for GeneralPage {
         super::page_stack()
             .child(self.startup_group(cx))
             .child(setting_group(
+                "Window switching",
+                [setting_row(
+                    option("keyboard.svg", "Use HexNotch for Alt+Tab"),
+                    setting_switch("alt-tab", settings.alt_tab)
+                        .tooltip(super::tip("Hold Alt and press Tab for live previews. Release Alt to switch or press Esc to cancel."))
+                        .on_press(cx.listener(|page, _, _, cx| {
+                            page.update_settings(|s| s.alt_tab = !s.alt_tab, cx);
+                        })),
+                )],
+            ).when(settings.alt_tab && !crate::ui::switcher::available(cx), |group| {
+                group.child(div().text_size(px(11.)).text_color(rgb(MUTED_TEXT))
+                    .child("Couldn’t start Alt+Tab. Turn it off and on to retry."))
+            }))
+            .child(setting_group(
                 "Notch",
                 [
                     setting_row(option("moon.svg", "Minimize when idle"), auto_switch),

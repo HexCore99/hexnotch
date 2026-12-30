@@ -126,6 +126,12 @@ The notch, cards, buttons, search fields, and scrollbars change colors together 
 
 For the compact clock, choose **Ribbon**, **Glint**, or **Fan** as the ambient indicator, or select **None** to hide it.
 
+### Alt+Tab
+
+Turn on **Settings → General → Use HexNotch for Alt+Tab**. Tap Alt+Tab to return to the previous window, or hold Alt after pressing Tab to see live previews on the active display. Press Tab again to move forward, Shift+Tab to go back, or use the arrow keys or mouse wheel. Release Alt or click a card to switch. Esc or a click outside the cards cancels. Delete or a middle click asks a window to close.
+
+This is off by default. Ctrl+Alt+Tab and Win+Tab still use Windows. If you also run PixelPerch, enable the Alt+Tab replacement in only one app.
+
 ### Search
 
 Find **Apps**, **Files**, **Folders**, and Windows Settings or Control Panel entries by name. Use the optional animated flyout search with your configured shortcut (Alt+Space by default). **Apps** includes installed apps and standalone .exe files in your search locations. Executables also appear under **Files** for file operations. **All** combines the available result types. Click a match to open it, or navigate with the arrow keys and press **Enter**.
@@ -355,6 +361,7 @@ If you encounter a problem, include the HexNotch version, your Windows version, 
 
 ## Credits
 
+- The Alt+Tab carousel and keyboard handling are adapted from PixelPerch by Rover1218. [MIT license](docs/PixelPerch-LICENSE)
 - The interface uses Zed’s GPUI through `gpui-pre` and its matching platform crate. [GPUI snapshot](https://crates.io/crates/gpui-pre/0.3.15)
 - City data is adapted from the GeoNames `cities15000`, `admin1CodesASCII`, and `countryInfo` datasets under CC BY 4.0. [GeoNames datasets](https://download.geonames.org/export/dump/) · [License](https://creativecommons.org/licenses/by/4.0/)
 - Selected icons come from Bootstrap Icons. [Icon license](assets/icons/LICENSE)

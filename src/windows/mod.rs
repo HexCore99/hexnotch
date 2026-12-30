@@ -15,6 +15,7 @@ pub mod screen_time;
 pub mod search;
 pub mod startup;
 mod streams;
+pub mod switcher;
 pub mod task_manager;
 mod toast_activation;
 pub mod tray;

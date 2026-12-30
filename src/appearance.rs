@@ -477,6 +477,7 @@ pub struct AppearanceSettings {
     pub monitor: Option<String>,
     pub open_on_startup: bool,
     pub run_as_administrator: bool,
+    pub alt_tab: bool,
     pub error_reporting: bool,
     pub auto_minimal: bool,
     pub always_minimal: bool,
@@ -533,6 +534,7 @@ impl Default for AppearanceSettings {
             monitor: Some(crate::windows::display::FOLLOW_MOUSE.to_owned()),
             open_on_startup: true,
             run_as_administrator: false,
+            alt_tab: false,
             error_reporting: false,
             auto_minimal: false,
             always_minimal: false,
@@ -996,6 +998,7 @@ mod tests {
             monitor: Some(crate::windows::display::FOLLOW_MOUSE.to_owned()),
             open_on_startup: true,
             run_as_administrator: false,
+            alt_tab: false,
             error_reporting: false,
             auto_minimal: false,
             always_minimal: false,
@@ -1071,6 +1074,7 @@ mod tests {
         assert_eq!(settings.corners, Corners::Square);
         assert!(settings.open_on_startup);
         assert!(!settings.run_as_administrator);
+        assert!(!settings.alt_tab);
         assert!(!settings.error_reporting);
         assert_eq!(settings.animation, legacy_animation());
         for sound in [
@@ -1353,6 +1357,7 @@ mod tests {
             monitor: Some("DISPLAY2".into()),
             open_on_startup: false,
             run_as_administrator: true,
+            alt_tab: true,
             error_reporting: true,
             auto_minimal: true,
             always_minimal: true,

@@ -91,6 +91,7 @@ fn main() {
         let bounds = Bounds::new(origin, surface);
         let appearance = cx.new(|_| settings);
         ui::observe_wallpaper(&appearance, cx);
+        ui::switcher::observe(&appearance, cx);
 
         cx.open_window(
             WindowOptions {
