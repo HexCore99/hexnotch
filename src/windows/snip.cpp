@@ -8,9 +8,14 @@
 #include <atomic>
 #include <cmath>
 #include <commdlg.h>
+#include <commctrl.h>
 #include <cstddef>
 #include <cstring>
+#include <dwmapi.h>
+#include <filesystem>
 #include <gdiplus.h>
+#include <shlobj.h>
+#include <stdexcept>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -21,6 +26,7 @@
 
 #include "snip_annotations.h"
 #include "snip_toolbar.h"
+#include "snip_settings.h"
 
 namespace snip {
 namespace {
@@ -28,16 +34,16 @@ constexpr wchar_t overlayClass[] = L"HexNotch.Snip.Overlay";
 constexpr wchar_t pinClass[] = L"HexNotch.Snip.Pin";
 std::atomic_bool selecting{};
 
-enum class Drag { None, Region, Move, Resize, Draw, Object };
+enum class Drag { None, Region, Move, Resize, Draw, Object, Toolbar };
 enum Edge { Left = 1, Top = 2, Right = 4, Bottom = 8 };
-
-void error(HWND owner, const wchar_t *message) {
-    MessageBoxW(owner, message, L"HexNotch Snip", MB_OK | MB_ICONERROR | MB_TOPMOST);
-}
 
 void activate(HWND window) {
     if (IsWindow(window) && !SetForegroundWindow(window))
         SwitchToThisWindow(window, TRUE);
+}
+
+void notify(const wchar_t *title, const std::wstring &detail) {
+    host->notify(title, detail.c_str());
 }
 
 bool copyImage(HWND owner, Bitmap &image) {
@@ -54,36 +60,72 @@ bool copyImage(HWND owner, Bitmap &image) {
     return copied;
 }
 
-bool saveImage(HWND owner, Bitmap &image) {
-    wchar_t path[32768] = L"Snip.png";
-    OPENFILENAMEW dialog{sizeof(dialog)};
-    dialog.hwndOwner = owner;
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = DWORD(std::size(path));
-    dialog.lpstrFilter = L"PNG image\0*.png\0";
-    dialog.lpstrDefExt = L"png";
-    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetSaveFileNameW(&dialog)) {
-        if (CommDlgExtendedError())
-            error(owner, L"Could not open the save dialog.");
+bool saveImage(HWND owner, Bitmap &image, const Preferences &prefs, std::wstring &saved,
+               bool forceDialog = false) {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    const SIZE dimensions{LONG(image.GetWidth()), LONG(image.GetHeight())};
+    const auto folder = std::filesystem::path(prefs.folder);
+    const bool direct = prefs.direct && !forceDialog;
+    auto name = fileName(prefs.pattern, dimensions, now, 1);
+    std::error_code ec;
+    if (direct &&
+        (name.empty() || !folder.is_absolute() || !std::filesystem::is_directory(folder, ec))) {
+        error(owner, L"Check the folder and file name in Snip settings (Ctrl+,).");
         return false;
+    }
+    const auto &pattern = name.empty() ? defaultPattern : prefs.pattern;
+    int n = 1;
+    auto nextPath = [&]() { return folder / fileName(pattern, dimensions, now, n); };
+    auto path = nextPath();
+    // Suggest a free name in Save As, too. Direct saves also handle concurrent writers on move.
+    while (n < 10000 && folder.is_absolute() &&
+           GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        ++n;
+        path = nextPath();
+    }
+    if (!direct) {
+        wchar_t chosen[32768]{};
+        wcscpy_s(chosen, path.filename().c_str());
+        OPENFILENAMEW dialog{sizeof(dialog)};
+        dialog.hwndOwner = owner;
+        dialog.lpstrInitialDir = folder.is_absolute() ? prefs.folder.c_str() : nullptr;
+        dialog.lpstrFile = chosen;
+        dialog.nMaxFile = DWORD(std::size(chosen));
+        dialog.lpstrFilter = L"PNG image\0*.png\0";
+        dialog.lpstrDefExt = L"png";
+        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (!GetSaveFileNameW(&dialog)) {
+            if (CommDlgExtendedError())
+                error(owner, L"Could not open the save dialog.");
+            return false;
+        }
+        path = chosen;
     }
     constexpr CLSID png = {
         0x557cf406, 0x1a04, 0x11d3, {0x9a, 0x73, 0x0, 0x0, 0xf8, 0x1e, 0xF3, 0x2e}};
-    // Keep the temporary file on the same volume so a completed PNG replaces the destination
-    // atomically.
-    std::wstring directory(path);
-    directory.resize(directory.find_last_of(L"\\/") + 1);
+    // Only a confirmed Save As may replace an existing file.
     wchar_t temp[MAX_PATH]{};
-    if (!GetTempFileNameW(directory.c_str(), L"HNS", 0, temp) ||
-        image.Save(temp, &png, nullptr) != Ok ||
-        !MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        if (*temp)
-            DeleteFileW(temp);
-        error(owner, L"Could not save the PNG.");
-        return false;
+    if (GetTempFileNameW(path.parent_path().c_str(), L"HNS", 0, temp)) {
+        if (image.Save(temp, &png, nullptr) == Ok) {
+            for (;;) {
+                if (MoveFileExW(temp, path.c_str(),
+                                MOVEFILE_WRITE_THROUGH |
+                                    (direct ? 0 : MOVEFILE_REPLACE_EXISTING))) {
+                    saved = path.filename().wstring();
+                    return true;
+                }
+                const auto reason = GetLastError();
+                if (!direct || (reason != ERROR_ALREADY_EXISTS && reason != ERROR_FILE_EXISTS) ||
+                    ++n > 10000)
+                    break;
+                path = nextPath();
+            }
+        }
+        DeleteFileW(temp);
     }
-    return true;
+    error(owner, L"Could not save the PNG. Check the folder or use Ctrl+Shift+S for Save As.");
+    return false;
 }
 
 struct PinnedImage {
@@ -145,10 +187,16 @@ struct PinnedImage {
             const auto chosen =
                 TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, window, nullptr);
             DestroyMenu(menu);
-            if (chosen == 1 && !copyImage(window, *image))
-                error(window, L"Could not copy the pinned image.");
-            if (chosen == 2)
-                saveImage(window, *image);
+            if (chosen == 1) {
+                if (copyImage(window, *image))
+                    notify(L"Copied to clipboard", L"Pinned snip");
+                else
+                    error(window, L"Could not copy the pinned image.");
+            } else if (chosen == 2) {
+                std::wstring saved;
+                if (saveImage(window, *image, Preferences::load(), saved))
+                    notify(L"Screenshot saved", saved);
+            }
             if (chosen == 3)
                 DestroyWindow(window);
             return 0;
@@ -199,13 +247,18 @@ struct Capture {
     HBRUSH textBackground{};
     HFONT textFont{};
     const Theme theme;
+    Preferences preferences{Preferences::load()};
+    std::vector<RECT> displays;
+    RECT displayButton{}, settingsButton{};
     Desktop desktop;
     Toolbar bar;
     RECT crop{}, startingCrop{}, monitor{}, sizeBadge{}, hintBadge{};
     POINT anchor{}, pointer{}, paletteAnchor{};
+    std::optional<POINT> toolbarPosition, startingToolbarPosition;
+    float scale{1.f};
     Drag drag{Drag::None};
     int edges{};
-    bool paletteOpen{}, sampling{}, hideTools{}, tracking{};
+    bool paletteOpen{}, sampling{}, hideTools{}, tracking{}, gripHover{};
     int hover{-1}, keyboard{-1}, pressed{-1};
     Tool tool{Tool::Region};
     int size{4}, wheelRemainder{};
@@ -218,7 +271,7 @@ struct Capture {
     size_t applied{};
     std::unique_ptr<PinnedImage> pin;
 
-    explicit Capture(Theme theme) : theme(theme) {}
+    explicit Capture(Theme theme) : theme(theme) { bar.hidden = preferences.hidden; }
 
     ~Capture() {
         if (window)
@@ -241,7 +294,7 @@ struct Capture {
         return p;
     }
 
-    RECT monitorAt(POINT p, float *scale = nullptr) const {
+    RECT monitorAt(POINT p, float *displayScale = nullptr) const {
         p.x += desktop.screen.left;
         p.y += desktop.screen.top;
         auto handle = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
@@ -251,8 +304,8 @@ struct Capture {
         RECT r = info.rcMonitor;
         OffsetRect(&r, -desktop.screen.left, -desktop.screen.top);
         UINT xDpi = 96, yDpi = 96;
-        if (scale && SUCCEEDED(GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &xDpi, &yDpi)))
-            *scale = xDpi / 96.f;
+        if (displayScale && SUCCEEDED(GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &xDpi, &yDpi)))
+            *displayScale = xDpi / 96.f;
         return r;
     }
 
@@ -261,6 +314,8 @@ struct Capture {
                drag != Drag::Resize && !hideTools;
     }
 
+    int px(int dip) const { return std::max(1, int(std::round(float(dip) * scale))); }
+
     void invalidate(RECT r, int pad = 3) const {
         InflateRect(&r, pad, pad);
         InvalidateRect(window, &r, FALSE);
@@ -268,7 +323,7 @@ struct Capture {
 
     RECT sampleBadgeAt(POINT p) const {
         const RECT screen = monitorAt(p);
-        const int w = bar.px(204), h = bar.px(28), gap = bar.px(13);
+        const int w = px(204), h = px(28), gap = px(13);
         const LONG x = std::clamp(p.x + gap, screen.left, std::max(screen.left, screen.right - w));
         const LONG y = std::clamp(p.y + gap, screen.top, std::max(screen.top, screen.bottom - h));
         return {x, y, x + w, y + h};
@@ -276,33 +331,165 @@ struct Capture {
 
     void invalidateToolbar() const {
         RECT area = bar.bounds;
-        area.left = monitor.left;
-        area.right = monitor.right;
+        area.left = bar.monitor.left;
+        area.right = bar.monitor.right;
         invalidate(area, bar.px(34));
+    }
+
+    void listDisplays() {
+        // EnumDisplayMonitors returns virtual-screen coordinates; all editing is local to the DIB.
+        EnumDisplayMonitors(
+            nullptr, nullptr,
+            [](HMONITOR handle, HDC, LPRECT rect, LPARAM data) -> BOOL {
+                try {
+                    auto &session = *reinterpret_cast<Capture *>(data);
+                    RECT area = *rect;
+                    OffsetRect(&area, -session.desktop.screen.left, -session.desktop.screen.top);
+                    RECT local = session.desktop.local(), clipped{};
+                    if (IntersectRect(&clipped, &area, &local)) {
+                        MONITORINFO info{sizeof(info)};
+                        bool primary =
+                            GetMonitorInfoW(handle, &info) && (info.dwFlags & MONITORINFOF_PRIMARY);
+                        if (primary)
+                            session.displays.insert(session.displays.begin(), clipped);
+                        else
+                            session.displays.push_back(clipped);
+                    }
+                    return TRUE;
+                } catch (...) {
+                    return FALSE;
+                }
+            },
+            reinterpret_cast<LPARAM>(this));
+        if (displays.empty())
+            displays.push_back(desktop.local());
+    }
+
+    void selectScreen(RECT area) {
+        paletteOpen = sampling = hideTools = false;
+        hover = keyboard = -1;
+        gripHover = false;
+        relayout(area);
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    void pickDisplay(POINT p) {
+        if (displays.size() == 1) {
+            selectScreen(displays.front());
+            return;
+        }
+        auto menu = CreatePopupMenu();
+        if (!menu)
+            return;
+        for (size_t i = 0; i < displays.size(); ++i) {
+            const RECT r = displays[i];
+            std::wstring label = L"Display " + std::to_wstring(i + 1) + L"    " +
+                                 std::to_wstring(width(r)) + L" × " + std::to_wstring(height(r));
+            if (i == 0)
+                label += L"  ·  Primary";
+            if (i < 9)
+                label += L"\t" + std::to_wstring(i + 1);
+            AppendMenuW(menu, MF_STRING | (EqualRect(&r, &crop) ? MF_CHECKED : 0), i + 1,
+                        label.c_str());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, displays.size() + 1, L"All displays\tCtrl+A");
+        if (!hasArea(crop))
+            p = {displayButton.left, hintBadge.bottom + px(6)};
+        ClientToScreen(window, &p);
+        const auto chosen =
+            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, window, nullptr);
+        DestroyMenu(menu);
+        if (chosen)
+            selectScreen(size_t(chosen) <= displays.size() ? displays[chosen - 1]
+                                                           : desktop.local());
+    }
+
+    void openSettings(POINT p) {
+        preferences = Preferences::load();
+        float dpi = 1.f;
+        RECT display = monitorAt(p, &dpi);
+        const RECT area = hasArea(crop) ? crop : display;
+        OffsetRect(&display, desktop.screen.left, desktop.screen.top);
+        SnipSettings settings(theme, preferences, {width(area), height(area)}, display, dpi);
+        if (settings.show(window) && window) {
+            bar.hidden = preferences.hidden;
+            hover = keyboard = -1;
+            gripHover = false;
+            layout();
+            InvalidateRect(window, nullptr, FALSE);
+        }
+    }
+
+    void paintHint(Graphics &g) const {
+        panel(g, hintBadge, theme.rounded ? 12.f * scale : 0.f, rgb(theme.surface),
+              rgb(theme.ink, 55));
+        const auto label = [&](RECT r, const wchar_t *title, Color foreground) {
+            caption(g, title, r, 14.f * scale, foreground);
+        };
+        const LONG mid = (hintBadge.top + hintBadge.bottom) / 2;
+        label({hintBadge.left, hintBadge.top, displayButton.left, hintBadge.bottom},
+              L"Drag to capture   ·   Esc close", rgb(theme.ink));
+        const bool hot = hover >= 0 && commands[hover].tool == Tool::Displays;
+        panel(g, displayButton, theme.rounded ? 7.f * scale : 0.f, rgb(theme.accent, hot ? 72 : 38),
+              rgb(theme.accent, hot ? 230 : 110));
+        glyph(g, Tool::Displays, float(displayButton.left + px(9)), float(mid - px(9)), .9f * scale,
+              rgb(theme.ink));
+        RECT title = displayButton;
+        title.left += px(24);
+        label(title, displays.size() > 1 ? L"Displays  ·  F2  ▾" : L"Full screen  ·  F2",
+              rgb(theme.ink));
+        if (hover >= 0 && commands[hover].tool == Tool::Settings)
+            panel(g, settingsButton, theme.rounded ? 7.f * scale : 0.f, rgb(theme.ink, 28),
+                  rgb(theme.ink, 45));
+        glyph(g, Tool::Settings, float(settingsButton.left + px(8)), float(mid - px(10)), scale,
+              rgb(theme.ink));
     }
 
     void layout() {
         if (hasArea(crop)) {
             POINT where{(crop.left + crop.right) / 2, (crop.top + crop.bottom) / 2};
-            monitor = monitorAt(where, &bar.scale);
-            bar.place(crop, monitor);
-            const int w = bar.px(114), h = bar.px(26), gap = bar.px(7);
+            monitor = monitorAt(where, &scale);
+            bar.scale = scale;
+            const RECT toolbarMonitor =
+                toolbarPosition ? monitorAt(*toolbarPosition, &bar.scale) : monitor;
+            bar.place(crop, toolbarMonitor, toolbarPosition);
+            const int w = px(114), h = px(26), gap = px(7);
             int x = std::clamp(int(crop.left), int(monitor.left) + gap,
                                std::max(int(monitor.left) + gap, int(monitor.right) - w - gap));
             int y = crop.top - h - gap;
+            const RECT above{x, y, x + w, y + h};
+            RECT overlap{};
             if (y < monitor.top + gap ||
-                (showsBar() && y < bar.bounds.bottom && y + h > bar.bounds.top))
+                (showsBar() && IntersectRect(&overlap, &above, &bar.bounds)))
                 y = std::clamp(int(crop.top) + gap, int(monitor.top) + gap,
                                std::max(int(monitor.top) + gap, int(monitor.bottom) - h - gap));
             sizeBadge = {x, y, x + w, y + h};
         } else {
-            monitor = monitorAt(pointer, &bar.scale);
-            const int w = bar.px(342), h = bar.px(38), gap = bar.px(18);
+            monitor = monitorAt(pointer, &scale);
+            const int w = px(410), h = px(46), gap = px(44);
             const int x = int(monitor.left) + (width(monitor) - w) / 2;
             hintBadge = {x, monitor.top + gap, x + w, monitor.top + gap + h};
+            const int y = hintBadge.top + px(5);
+            displayButton = {x + px(214), y, x + px(361), y + px(36)};
+            settingsButton = {x + px(368), y, x + px(404), y + px(36)};
         }
         if (paletteOpen)
             bar.placePalette(paletteAnchor, monitorAt(paletteAnchor));
+    }
+
+    bool overGrip(POINT p) const { return showsBar() && PtInRect(&bar.grip, p); }
+
+    void moveToolbar(POINT p) {
+        const RECT previous = bar.bounds;
+        RECT display = monitorAt(p, &bar.scale);
+        const POINT origin{p.x - anchor.x, p.y - anchor.y};
+        bar.place(crop, display, origin);
+        toolbarPosition = POINT{bar.bounds.left, bar.bounds.top};
+        if (!EqualRect(&previous, &bar.bounds)) {
+            invalidate(previous, bar.px(6));
+            invalidate(bar.bounds, bar.px(6));
+        }
     }
 
     void relayout(RECT next) {
@@ -310,7 +497,7 @@ struct Capture {
             return;
         const auto repaint = [&] {
             if (hasArea(crop)) {
-                invalidate(crop, bar.px(8));
+                invalidate(crop, px(8));
                 invalidate(sizeBadge);
                 if (showsBar())
                     invalidate(bar.bounds, bar.px(6));
@@ -325,10 +512,14 @@ struct Capture {
     }
 
     int buttonAt(POINT p) const {
-        if (!showsBar() || paletteOpen)
+        if (paletteOpen || drag != Drag::None)
             return -1;
         for (size_t i = 0; i < std::size(commands); ++i) {
-            if (PtInRect(&bar.buttons[i], p))
+            if (!hasArea(crop)) {
+                if ((commands[i].tool == Tool::Displays && PtInRect(&displayButton, p)) ||
+                    (commands[i].tool == Tool::Settings && PtInRect(&settingsButton, p)))
+                    return int(i);
+            } else if (showsBar() && bar.visible(i) && PtInRect(&bar.buttons[i], p))
                 return int(i);
         }
         return -1;
@@ -341,7 +532,7 @@ struct Capture {
     int edgeAt(POINT p) const {
         if (!hasArea(crop))
             return 0;
-        const int pad = bar.px(6);
+        const int pad = px(6);
         RECT expanded = crop;
         InflateRect(&expanded, pad, pad);
         if (!PtInRect(&expanded, p))
@@ -380,18 +571,10 @@ struct Capture {
             source.bottom = std::clamp(source.bottom + dy, source.top + 1, area.bottom);
         return source;
     }
-    void paintBadge(Graphics &g, RECT rect, const std::wstring &label) const {
-        panel(g, rect, theme.rounded ? float(bar.px(8)) : 0.f, rgb(theme.surface),
+    void paintBadge(Graphics &g, RECT rect, const std::wstring &label, float dpiScale) const {
+        panel(g, rect, theme.rounded ? 8.f * dpiScale : 0.f, rgb(theme.surface),
               rgb(theme.ink, 55));
-        Font font(L"Segoe UI", 12.f * bar.scale, FontStyleBold, UnitPixel);
-        SolidBrush text(rgb(theme.ink));
-        StringFormat center;
-        center.SetAlignment(StringAlignmentCenter);
-        center.SetLineAlignment(StringAlignmentCenter);
-        g.DrawString(
-            label.c_str(), -1, &font,
-            RectF(float(rect.left), float(rect.top), float(width(rect)), float(height(rect))),
-            &center, &text);
+        caption(g, label.c_str(), rect, 13.f * dpiScale, rgb(theme.ink));
     }
 
     void paintAnnotations(Graphics &g, RECT visible, bool preview) const {
@@ -425,7 +608,7 @@ struct Capture {
         SolidBrush shade(Color(122, 7, 8, 17));
         g.FillRegion(&shade, &outside);
         if (!area) {
-            paintBadge(g, hintBadge, L"Drag to capture   ·   Ctrl+A desktop   ·   Esc close");
+            paintHint(g);
         } else {
             auto clipped = g.Save();
             g.SetClip(asRect(crop), CombineModeIntersect);
@@ -436,13 +619,13 @@ struct Capture {
                 g.DrawRectangle(&outline, asRect(marks[*selected]->bounds()));
             }
             g.Restore(clipped);
-            const float border = float(bar.px(1));
+            const float border = float(px(1));
             Pen shadow(Color(206, 10, 11, 21), border + 2.f);
             Pen edge(rgb(theme.accent), border);
             g.DrawRectangle(&shadow, asRect(crop));
             g.DrawRectangle(&edge, asRect(crop));
-            if (drag == Drag::None || drag == Drag::Resize) {
-                const int half = bar.px(3);
+            if (drag == Drag::None || drag == Drag::Resize || drag == Drag::Toolbar) {
+                const int half = px(3);
                 const LONG xs[] = {crop.left, (crop.left + crop.right) / 2, crop.right};
                 const LONG ys[] = {crop.top, (crop.top + crop.bottom) / 2, crop.bottom};
                 SolidBrush handles(rgb(theme.ink));
@@ -457,26 +640,28 @@ struct Capture {
                 }
             }
             paintBadge(g, sizeBadge,
-                       std::to_wstring(width(crop)) + L" × " + std::to_wstring(height(crop)));
+                       std::to_wstring(width(crop)) + L" × " + std::to_wstring(height(crop)),
+                       scale);
         }
         if (showsBar()) {
             paintToolbar(g, bar, theme, tool, hover, keyboard, color, size, applied > 0,
-                         applied < edits.size());
+                         applied < edits.size(), gripHover || drag == Drag::Toolbar);
             const int hint = hover >= 0 ? hover : keyboard;
-            if (hint >= 0 && !paletteOpen && !sampling && drag == Drag::None && !input) {
-                Font font(L"Segoe UI", 12.f * bar.scale, FontStyleBold, UnitPixel);
-                RectF measured;
-                g.MeasureString(commands[hint].hint, -1, &font, PointF(), &measured);
-                const int w =
-                    std::min(int(measured.Width) + bar.px(22), width(monitor) - bar.px(16));
+            if ((hint >= 0 || gripHover) && !paletteOpen && !sampling && drag == Drag::None &&
+                !input) {
+                const wchar_t *label =
+                    gripHover ? L"Drag toolbar · right-click to reset" : commands[hint].hint;
+                const auto measured = captionSize(label, 13.f * bar.scale);
+                const RECT display = bar.monitor;
+                const int w = std::min(int(measured.cx) + bar.px(22), width(display) - bar.px(16));
                 const int h = bar.px(26), gap = bar.px(6);
-                auto r = bar.buttons[hint];
-                int x = std::clamp(int((r.left + r.right - w) / 2), int(monitor.left) + gap,
-                                   std::max(int(monitor.left) + gap, int(monitor.right) - w - gap));
+                auto r = gripHover ? bar.grip : bar.buttons[hint];
+                int x = std::clamp(int((r.left + r.right - w) / 2), int(display.left) + gap,
+                                   std::max(int(display.left) + gap, int(display.right) - w - gap));
                 int y = bar.bounds.bottom + gap;
-                if (y + h > monitor.bottom)
+                if (y + h > display.bottom)
                     y = bar.bounds.top - h - gap;
-                paintBadge(g, {x, y, x + w, y + h}, commands[hint].hint);
+                paintBadge(g, {x, y, x + w, y + h}, label, bar.scale);
             }
         }
         if (paletteOpen)
@@ -486,7 +671,7 @@ struct Capture {
             COLORREF sample = desktop.sample(pointer);
             swprintf_s(label, L"#%02X%02X%02X  ·  Shift+click to copy", GetRValue(sample),
                        GetGValue(sample), GetBValue(sample));
-            paintBadge(g, sampleBadgeAt(pointer), label);
+            paintBadge(g, sampleBadgeAt(pointer), label, scale);
         }
     }
 
@@ -584,17 +769,34 @@ struct Capture {
 
     void beginText(POINT p) {
         const int fontSize = textSize(*draft);
-        const int w = std::max(1L, std::min(560L, crop.right - p.x));
-        const int h = std::max(1L, std::min(long(fontSize * 4), crop.bottom - p.y));
-        Color backdrop = contrast(color);
-        textBackground = CreateSolidBrush(RGB(backdrop.GetR(), backdrop.GetG(), backdrop.GetB()));
+        RECT field{p.x, p.y, std::min(p.x + 560, crop.right),
+                   std::min(p.y + fontSize * 4, crop.bottom)};
+        RECT overlap{};
+        if (showsBar() && IntersectRect(&overlap, &field, &bar.bounds)) {
+            if (p.y < bar.bounds.top)
+                field.bottom = bar.bounds.top;
+            else
+                field.right = bar.bounds.left;
+        }
+        // Give the native edit the exact frozen pixels beneath it, including annotations.
+        // It can then repaint, scroll and handle its caret and selection over the screenshot.
+        auto backdrop = renderImage(field);
+        HBITMAP bitmap{};
+        if (backdrop && backdrop->GetHBITMAP(rgb(0), &bitmap) == Ok) {
+            textBackground = CreatePatternBrush(bitmap);
+            DeleteObject(bitmap);
+        }
+        if (!textBackground) {
+            draft.reset();
+            error(window, L"Could not render the background for text entry.");
+            return;
+        }
         textFont = CreateFontW(-fontSize, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                DEFAULT_PITCH, L"Segoe UI");
-        input =
-            CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL,
-                            p.x, p.y, w, h, window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        input = CreateWindowExW(
+            0, L"EDIT", L"", WS_CHILD | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL, p.x, p.y,
+            width(field), height(field), window, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!input) {
             clearTextResources();
             draft.reset();
@@ -602,7 +804,10 @@ struct Capture {
             return;
         }
         SendMessageW(input, EM_SETLIMITTEXT, 8192, 0);
-        SendMessageW(input, WM_SETFONT, reinterpret_cast<WPARAM>(textFont), TRUE);
+        if (textFont)
+            SendMessageW(input, WM_SETFONT, reinterpret_cast<WPARAM>(textFont), FALSE);
+        SendMessageW(input, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+        ShowWindow(input, SW_SHOW);
         SetFocus(input);
     }
 
@@ -631,8 +836,11 @@ struct Capture {
             copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, buffer);
             CloseClipboard();
         }
-        if (!copied)
+        if (!copied) {
             GlobalFree(buffer);
+        } else {
+            notify(L"Color copied", value);
+        }
     }
 
     void paletteClick(POINT p) {
@@ -658,35 +866,36 @@ struct Capture {
         InvalidateRect(window, nullptr, FALSE);
     }
 
-    Image flatten() const {
-        auto image = desktop.crop(crop);
+    Image renderImage(RECT area) const {
+        auto image = desktop.crop(area);
         if (!image)
             return {};
         Graphics g(image.get());
-        g.TranslateTransform(float(-crop.left), float(-crop.top));
+        g.TranslateTransform(float(-area.left), float(-area.top));
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        paintAnnotations(g, crop, false);
+        paintAnnotations(g, area, false);
         if (g.GetLastStatus() != Ok)
             return {};
         return image;
     }
 
-    void output(Tool action) {
+    void output(Tool action, bool forceDialog = false) {
         if (!hasArea(crop))
             return;
-        auto image = flatten();
+        auto image = renderImage(crop);
         if (!image) {
             error(window, L"Could not render this snip.");
             return;
         }
+        std::wstring saved;
         if (action == Tool::Copy) {
             if (!copyImage(window, *image)) {
                 error(window, L"Could not copy the snip. Try again.");
                 return;
             }
         } else if (action == Tool::Save) {
-            if (!saveImage(window, *image))
+            if (!saveImage(window, *image, Preferences::load(), saved, forceDialog))
                 return;
         } else {
             auto next = std::make_unique<PinnedImage>();
@@ -705,6 +914,12 @@ struct Capture {
             SetWindowPos(pin->window, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             activate(pin->window);
+            notify(L"Snip pinned", L"Drag to move  ·  Scroll to zoom");
+        } else if (action == Tool::Save) {
+            notify(L"Screenshot saved", saved);
+        } else {
+            notify(L"Copied to clipboard",
+                   std::to_wstring(width(crop)) + L" × " + std::to_wstring(height(crop)) + L" px");
         }
     }
 
@@ -715,7 +930,11 @@ struct Capture {
         }
         finishText(true);
         paletteOpen = false;
-        if (action <= Tool::Invert) {
+        if (action == Tool::Displays) {
+            pickDisplay(p);
+        } else if (action == Tool::Settings) {
+            openSettings(p);
+        } else if (action <= Tool::Invert) {
             tool = action;
             selected.reset();
         } else if (action == Tool::Color) {
@@ -734,6 +953,7 @@ struct Capture {
         if (window)
             InvalidateRect(window, nullptr, FALSE);
     }
+
     void down(POINT p) {
         keyboard = -1;
         if (sampling) {
@@ -753,6 +973,16 @@ struct Capture {
         pressed = buttonAt(p);
         if (pressed >= 0) {
             SetCapture(window);
+            return;
+        }
+        if (overGrip(p)) {
+            drag = Drag::Toolbar;
+            startingToolbarPosition = toolbarPosition;
+            anchor = {p.x - bar.bounds.left, p.y - bar.bounds.top};
+            hover = -1;
+            gripHover = true;
+            SetCapture(window);
+            invalidateToolbar();
             return;
         }
         if (showsBar() && PtInRect(&bar.bounds, p))
@@ -827,6 +1057,9 @@ struct Capture {
         }
         const LONG dx = p.x - anchor.x, dy = p.y - anchor.y;
         switch (drag) {
+        case Drag::Toolbar:
+            moveToolbar(p);
+            return;
         case Drag::Region: {
             POINT end = clampPoint(p, desktop.local());
             if (GetKeyState(VK_SHIFT) < 0) {
@@ -887,9 +1120,14 @@ struct Capture {
             }
         }
         int next = buttonAt(p);
-        if (next != hover) {
+        const bool nextGrip = overGrip(p);
+        if (next != hover || nextGrip != gripHover) {
             hover = next;
-            invalidateToolbar();
+            gripHover = nextGrip;
+            if (hasArea(crop))
+                invalidateToolbar();
+            else
+                invalidate(hintBadge);
         }
     }
 
@@ -916,6 +1154,7 @@ struct Capture {
         drag = Drag::None;
         ReleaseCapture();
         layout();
+        gripHover = overGrip(p);
         InvalidateRect(window, nullptr, FALSE);
     }
 
@@ -927,6 +1166,8 @@ struct Capture {
         paletteOpen = sampling = false;
         tool = Tool::Region;
         hideTools = false;
+        toolbarPosition.reset();
+        gripHover = false;
         hover = keyboard = -1;
         relayout({});
         InvalidateRect(window, nullptr, FALSE);
@@ -957,7 +1198,11 @@ struct Capture {
         }
         if (drag != Drag::None || pressed >= 0)
             return true;
-        if (key == VK_RETURN) {
+        if (key == VK_F2) {
+            command(Tool::Displays, pointer);
+        } else if (!ctrl && key >= '1' && key <= '9' && key - '1' < displays.size()) {
+            selectScreen(displays[key - '1']);
+        } else if (key == VK_RETURN) {
             if (keyboard >= 0 && showsBar()) {
                 const auto r = bar.buttons[keyboard];
                 command(commands[keyboard].tool, {(r.left + r.right) / 2, (r.top + r.bottom) / 2});
@@ -965,22 +1210,24 @@ struct Capture {
                 command(Tool::Copy, pointer);
             }
         } else if (key == VK_TAB && showsBar()) {
-            const int count = int(std::size(commands));
-            if (keyboard < 0)
-                keyboard = shift ? count - 1 : 0;
-            else
-                keyboard = (keyboard + count + (shift ? -1 : 1)) % count;
+            keyboard = bar.nextFocus(keyboard, shift);
             hover = -1;
         } else if (ctrl) {
             switch (key) {
             case 'A':
-                relayout(desktop.local());
+                selectScreen(desktop.local());
                 break;
             case 'C':
                 command(Tool::Copy, pointer);
                 break;
+            case VK_OEM_COMMA:
+                command(Tool::Settings, pointer);
+                break;
             case 'S':
-                command(Tool::Save, pointer);
+                if (shift)
+                    output(Tool::Save, true);
+                else
+                    command(Tool::Save, pointer);
                 break;
             case 'P':
                 command(Tool::Pin, pointer);
@@ -1042,7 +1289,9 @@ struct Capture {
     LPCWSTR cursor(POINT p) const {
         if (sampling)
             return IDC_CROSS;
-        if (paletteOpen || (showsBar() && PtInRect(&bar.bounds, p)))
+        if (drag == Drag::Toolbar || (!paletteOpen && overGrip(p)))
+            return IDC_SIZEALL;
+        if (paletteOpen || buttonAt(p) >= 0 || (showsBar() && PtInRect(&bar.bounds, p)))
             return IDC_HAND;
         int edge = drag == Drag::Resize ? edges : edgeAt(p);
         if (edge == (Left | Top) || edge == (Right | Bottom))
@@ -1094,9 +1343,9 @@ struct Capture {
         case WM_CTLCOLOREDIT:
             if (input && reinterpret_cast<HWND>(lp) == input && textBackground) {
                 auto dc = reinterpret_cast<HDC>(wp);
-                Color backdrop = contrast(color);
                 SetTextColor(dc, color);
-                SetBkColor(dc, RGB(backdrop.GetR(), backdrop.GetG(), backdrop.GetB()));
+                SetBkMode(dc, TRANSPARENT);
+                SetBrushOrgEx(dc, 0, 0, nullptr);
                 return reinterpret_cast<LRESULT>(textBackground);
             }
             break;
@@ -1111,9 +1360,13 @@ struct Capture {
             return 0;
         case WM_MOUSELEAVE:
             tracking = false;
-            if (hover >= 0) {
+            if (hover >= 0 || gripHover) {
                 hover = -1;
-                invalidateToolbar();
+                gripHover = false;
+                if (hasArea(crop))
+                    invalidateToolbar();
+                else
+                    invalidate(hintBadge);
             }
             return 0;
         case WM_CAPTURECHANGED:
@@ -1121,16 +1374,27 @@ struct Capture {
             if (drag != Drag::None) {
                 if (drag == Drag::Region || drag == Drag::Move || drag == Drag::Resize)
                     relayout(startingCrop);
+                if (drag == Drag::Toolbar)
+                    toolbarPosition = startingToolbarPosition;
                 drag = Drag::None;
                 draft.reset();
                 layout();
+                gripHover = overGrip(pointer);
                 InvalidateRect(window, nullptr, FALSE);
             }
             return 0;
         case WM_RBUTTONUP:
             if (drag == Drag::None && !sampling) {
                 finishText(true);
-                startPalette(mouse());
+                POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                if (!paletteOpen && overGrip(p)) {
+                    toolbarPosition.reset();
+                    layout();
+                    gripHover = overGrip(p);
+                    InvalidateRect(window, nullptr, FALSE);
+                } else {
+                    startPalette(p);
+                }
             }
             return 0;
         case WM_MOUSEWHEEL:
@@ -1190,6 +1454,7 @@ void run(Theme theme) {
         error(nullptr, L"Could not capture the desktop.");
         return;
     }
+    active->listDisplays();
     RECT r = active->desktop.screen;
     if (!CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, overlayClass,
                          L"HexNotch | Screen capture", WS_POPUP | WS_CLIPCHILDREN, r.left, r.top,
@@ -1222,8 +1487,58 @@ void run(Theme theme) {
 } // namespace
 } // namespace snip
 
-extern "C" void hexnotch_snip(unsigned surface, unsigned ink, unsigned accent, int rounded) {
-    if (snip::selecting.exchange(true))
+// Fixed UTF-16 buffers are borrowed only for the synchronous GPUI call.
+// No C++ allocations or Win32 handles cross this boundary.
+struct SnipFields {
+    wchar_t folder[32768], pattern[161];
+    unsigned hidden, direct;
+};
+
+extern "C" int hexnotch_snip_preferences(SnipFields *fields, int write) noexcept {
+    using namespace snip;
+    try {
+        if (!write) {
+            const auto prefs = Preferences::load();
+            wcscpy_s(fields->folder, prefs.folder.c_str());
+            wcsncpy_s(fields->pattern, prefs.pattern.c_str(), _TRUNCATE);
+            fields->hidden = prefs.hidden;
+            fields->direct = unsigned(prefs.direct);
+            return 0;
+        }
+        Preferences next{fields->folder, fields->pattern, fields->hidden & optionalMask,
+                         fields->direct != 0};
+        return int(applyPreferences(next, {1920, 1080}));
+    } catch (...) {
+        return int(PreferenceResult::Storage);
+    }
+}
+
+extern "C" void hexnotch_snip_preview(const wchar_t *pattern, wchar_t *result,
+                                      size_t count) noexcept {
+    try {
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        auto name = snip::fileName(pattern, {1920, 1080}, now, 1);
+        wcsncpy_s(result, count, name.c_str(), _TRUNCATE);
+    } catch (...) {
+        result[0] = 0;
+    }
+}
+
+extern "C" bool hexnotch_snip_tool(size_t index, wchar_t *result, size_t count) noexcept {
+    if (index >= snip::optionalCount)
+        return false;
+    try {
+        auto name = snip::toolName(index);
+        return wcsncpy_s(result, count, name.c_str(), _TRUNCATE) == 0;
+    } catch (...) {
+        return false;
+    }
+}
+
+extern "C" void hexnotch_snip(unsigned surface, unsigned ink, unsigned accent, int rounded,
+                              const snip::Host *services) {
+    if (!services || snip::selecting.exchange(true))
         return;
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -1232,10 +1547,12 @@ extern "C" void hexnotch_snip(unsigned surface, unsigned ink, unsigned accent, i
     if (Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok) {
         const bool buffered = SUCCEEDED(BufferedPaintInit());
         try {
+            snip::host = services;
             snip::run({surface, ink, accent, rounded != 0});
         } catch (...) {
             snip::error(nullptr, L"Could not complete the screen capture.");
         }
+        snip::host = nullptr;
         if (buffered)
             BufferedPaintUnInit();
         Gdiplus::GdiplusShutdown(token);

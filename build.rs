@@ -25,6 +25,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/windows/snip.cpp");
         println!("cargo:rerun-if-changed=src/windows/snip_annotations.h");
         println!("cargo:rerun-if-changed=src/windows/snip_toolbar.h");
+        println!("cargo:rerun-if-changed=src/windows/snip_settings.h");
         cc::Build::new()
             .cpp(true)
             .std("c++17")
@@ -33,7 +34,8 @@ fn main() {
             .file("src/windows/snip.cpp")
             .compile("hexnotch_snip");
         for library in [
-            "uxtheme", "gdiplus", "comdlg32", "gdi32", "user32", "ole32", "shcore",
+            "uxtheme", "gdiplus", "comdlg32", "gdi32", "user32", "ole32", "shcore", "shell32",
+            "uuid", "dwmapi", "comctl32",
         ] {
             println!("cargo:rustc-link-lib={library}");
         }

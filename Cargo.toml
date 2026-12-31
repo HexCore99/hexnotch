@@ -32,6 +32,7 @@ windows-core = "0.61"
 windows-collections = "=0.2.0"
 windows = { version = "0.61", features = [
   "ApplicationModel",
+  "Data_Xml_Dom",
   "Devices_Bluetooth",
   "Devices_Radios",
   "Devices_WiFi",

@@ -57,6 +57,7 @@ impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         let bytes: &[u8] = match path {
             "hexnotch-window.png" => include_bytes!("../assets/icons/hexnotch-window.png"),
+            "snip.svg" => include_bytes!("../assets/icons/snip.svg"),
             "focus-chart.svg" => include_bytes!("../assets/icons/focus-chart.svg"),
             "arrow-up.svg" => include_bytes!("../assets/icons/arrow-up.svg"),
             "arrow-down.svg" => include_bytes!("../assets/icons/arrow-down.svg"),

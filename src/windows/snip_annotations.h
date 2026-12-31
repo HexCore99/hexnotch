@@ -25,6 +25,8 @@ enum class Tool {
     Copy,
     Save,
     Pin,
+    Displays,
+    Settings,
     Close,
     Sample,
     CustomColor

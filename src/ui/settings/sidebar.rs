@@ -18,6 +18,7 @@ const GROUPS: [(&str, &[Page]); 3] = [
         &[
             Page::Music,
             Page::Clipboard,
+            Page::Snip,
             Page::Gifs,
             Page::Search,
             Page::Meter,
@@ -42,6 +43,7 @@ impl Page {
             Self::Music => "music.svg",
             Self::Gifs => "gif.svg",
             Self::Clipboard => "clipboard.svg",
+            Self::Snip => "snip.svg",
             Self::Search => "search.svg",
             Self::Meter => "focus-chart.svg",
             Self::Pomodoro => "timer.svg",
@@ -129,7 +131,7 @@ struct Layout {
 impl Layout {
     fn new(height: f32) -> Self {
         let header = if height < 650. { 52. } else { 68. };
-        let group = if height < 650. { 22. } else { 30. };
+        let group = if height < 650. { 18. } else { 30. };
         let rows = GROUPS.iter().map(|(_, pages)| pages.len()).sum::<usize>() + 1;
         let step =
             ((height - header - group * GROUPS.len() as f32 - 22.) / rows as f32).clamp(24., 38.);

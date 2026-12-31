@@ -1,6 +1,49 @@
 #pragma once
 
 namespace snip {
+// HexNotch supplies the meter renderer and Windows toast publisher to the native worker.
+// The worker borrows the host only for this capture and any pins it owns.
+struct Host {
+    void *renderer;
+    void (*notify)(const wchar_t *, const wchar_t *);
+    BYTE *(*render)(void *, const wchar_t *, float, unsigned, SIZE *);
+};
+inline thread_local const Host *host{};
+
+inline SIZE captionSize(const wchar_t *text, float em) {
+    SIZE measured{};
+    host->render(host->renderer, text, em, 0, &measured);
+    return measured;
+}
+
+inline void caption(Graphics &g, const wchar_t *text, RECT area, float em, Color color,
+                    bool centered = true) {
+    SIZE measured{};
+    auto pixels = host->render(host->renderer, text, em, color.GetValue(), &measured);
+    if (pixels) {
+        // The worker owns the premultiplied mask until its next render call.
+        Bitmap mask(measured.cx, measured.cy, measured.cx * 4, PixelFormat32bppPARGB, pixels);
+        int x = area.left + (centered ? (width(area) - measured.cx) / 2 : 0);
+        int y = area.top + (height(area) - measured.cy) / 2;
+        auto state = g.Save();
+        g.SetClip(asRect(area), CombineModeIntersect);
+        g.DrawImage(&mask, Rect(x, y, measured.cx, measured.cy), 0, 0, measured.cx, measured.cy,
+                    UnitPixel);
+        g.Restore(state);
+    } else {
+        // Keep controls readable when DirectWrite cannot initialize.
+        Font fallback(L"Segoe UI", em, FontStyleRegular, UnitPixel);
+        SolidBrush brush(color);
+        StringFormat format;
+        format.SetAlignment(centered ? StringAlignmentCenter : StringAlignmentNear);
+        format.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(
+            text, -1, &fallback,
+            RectF(float(area.left), float(area.top), float(width(area)), float(height(area))),
+            &format, &brush);
+    }
+}
+
 struct Theme {
     UINT surface, ink, accent;
     bool rounded;
@@ -31,8 +74,10 @@ constexpr Command commands[] = {
     {Tool::Undo, L"Undo · Ctrl+Z"},
     {Tool::Redo, L"Redo · Ctrl+Y"},
     {Tool::Copy, L"Copy snip · Ctrl+C or Enter", 0, 66},
-    {Tool::Save, L"Save PNG · Ctrl+S"},
+    {Tool::Save, L"Save PNG · Ctrl+S   ·   Save As · Ctrl+Shift+S"},
     {Tool::Pin, L"Pin on desktop · Ctrl+P"},
+    {Tool::Displays, L"Choose a display"},
+    {Tool::Settings, L"Snip settings · Ctrl+,"},
     {Tool::Close, L"Cancel · Esc"},
 };
 
@@ -147,8 +192,22 @@ inline void glyph(Graphics &g, Tool tool, float x, float y, float scale, Color c
         path({{6, 8}, {10, 12}, {14, 8}});
         break;
     case Tool::Pin:
-        path({{8, 3}, {14, 3}, {13, 8}, {16, 12}, {6, 12}, {9, 8}, {8, 3}});
-        line(10, 12, 8, 17);
+        path({{7, 3}, {13, 3}, {12, 8}, {15, 12}, {5, 12}, {8, 8}, {7, 3}});
+        line(10, 12, 10, 17);
+        break;
+    case Tool::Displays:
+        g.DrawRectangle(&pen, 2.f, 3.f, 16.f, 11.f);
+        line(10, 14, 10, 17);
+        line(6, 17, 14, 17);
+        break;
+    case Tool::Settings:
+        g.DrawEllipse(&pen, 4.f, 4.f, 12.f, 12.f);
+        g.DrawEllipse(&pen, 8.f, 8.f, 4.f, 4.f);
+        for (int i = 0; i < 8; ++i) {
+            const float angle = i * .78539816f;
+            const float dx = std::cos(angle), dy = std::sin(angle);
+            line(10 + 6 * dx, 10 + 6 * dy, 10 + 8 * dx, 10 + 8 * dy);
+        }
         break;
     case Tool::Close:
         line(5, 5, 15, 15);
@@ -169,19 +228,37 @@ inline void glyph(Graphics &g, Tool tool, float x, float y, float scale, Color c
 }
 
 struct Toolbar {
-    RECT bounds{};
+    RECT bounds{}, grip{}, monitor{};
     RECT buttons[std::size(commands)]{};
+    // IDs remain stable when the user hides a button. Shortcuts stay available.
+    unsigned hidden{};
+    bool visible(size_t i) const {
+        return commands[i].tool != Tool::Displays && !(hidden & (1u << i));
+    }
+
+    int nextFocus(int from, bool back) const {
+        const int count = int(std::size(commands));
+        if (from < 0)
+            from = back ? 0 : -1;
+        do {
+            from = (from + count + (back ? -1 : 1)) % count;
+        } while (!visible(from));
+        return from;
+    }
     RECT palette{};
     RECT colors[std::size(swatches) + 2]{};
     float scale{1.f};
 
     int px(int dip) const { return std::max(1, int(std::round(float(dip) * scale))); }
 
-    void place(RECT crop, RECT monitor) {
-        const int inset = px(9), pad = px(5), row = px(34), gap = px(10);
+    void place(RECT crop, RECT display, std::optional<POINT> position) {
+        monitor = display;
+        const int inset = px(9), pad = px(5), row = px(34), gap = px(10), gripWidth = px(23);
         const int space = std::max(px(74), width(monitor) - 2 * inset);
-        int left = pad, top = pad, used = 0;
+        int left = pad + gripWidth, top = pad, used = 0;
         for (size_t i = 0; i < std::size(commands); ++i) {
+            if (!visible(i))
+                continue;
             int w = px(commands[i].units);
             if (left + w + pad > space && left > pad) {
                 top += row;
@@ -192,27 +269,34 @@ struct Toolbar {
             used = std::max(used, left + pad);
         }
         const int h = top + row + pad;
-        int x = std::clamp(int((crop.left + crop.right - used) / 2), int(monitor.left) + inset,
-                           std::max(int(monitor.left) + inset, int(monitor.right) - inset - used));
+        int x = (crop.left + crop.right - used) / 2;
         int y = crop.bottom + gap;
         if (y + h > monitor.bottom - inset)
             y = crop.top - gap - h;
         if (y < monitor.top + inset)
-            y = std::clamp(int(crop.bottom) - gap - h, int(monitor.top) + inset,
-                           std::max(int(monitor.top) + inset, int(monitor.bottom) - inset - h));
+            y = crop.bottom - gap - h;
+        if (position) {
+            x = position->x;
+            y = position->y;
+        }
+        x = std::clamp(x, int(monitor.left) + inset,
+                       std::max(int(monitor.left) + inset, int(monitor.right) - inset - used));
+        y = std::clamp(y, int(monitor.top) + inset,
+                       std::max(int(monitor.top) + inset, int(monitor.bottom) - inset - h));
         bounds = {x, y, x + used, y + h};
+        grip = {x + pad, y + pad, x + pad + gripWidth, y + pad + row};
         for (auto &button : buttons)
             OffsetRect(&button, x, y);
     }
 
-    void placePalette(POINT anchor, RECT monitor) {
+    void placePalette(POINT anchor, RECT display) {
         const int columns = 6, cell = px(30), pad = px(5), gap = px(8);
         const int w = columns * cell + 2 * pad, h = 2 * cell + 2 * pad;
-        int x = std::clamp(int(anchor.x) - w / 2, int(monitor.left) + gap,
-                           std::max(int(monitor.left) + gap, int(monitor.right) - w - gap));
+        int x = std::clamp(int(anchor.x) - w / 2, int(display.left) + gap,
+                           std::max(int(display.left) + gap, int(display.right) - w - gap));
         int y = anchor.y + gap;
-        if (y + h >= monitor.bottom)
-            y = std::max(int(monitor.top) + gap, int(anchor.y) - h - gap);
+        if (y + h >= display.bottom)
+            y = std::max(int(display.top) + gap, int(anchor.y) - h - gap);
         palette = {x, y, x + w, y + h};
         for (size_t i = 0; i < std::size(colors); ++i) {
             int a = x + pad + int(i % columns) * cell, b = y + pad + int(i / columns) * cell;
@@ -222,17 +306,26 @@ struct Toolbar {
 };
 
 inline void paintToolbar(Graphics &g, const Toolbar &bar, const Theme &theme, Tool active,
-                         int hover, int focus, COLORREF color, int size, bool undo, bool redo) {
+                         int hover, int focus, COLORREF color, int size, bool undo, bool redo,
+                         bool gripActive) {
     RECT shadow = bar.bounds;
     OffsetRect(&shadow, 0, bar.px(3));
     const float radius = theme.rounded ? float(bar.px(12)) : 0.f;
     panel(g, shadow, radius, Color(110, 0, 0, 0), Color(0, 0, 0, 0));
     panel(g, bar.bounds, radius, rgb(theme.surface), rgb(theme.ink, 48));
-    Font font(L"Segoe UI", 12.f * bar.scale, FontStyleBold, UnitPixel);
-    StringFormat centered;
-    centered.SetAlignment(StringAlignmentCenter);
-    centered.SetLineAlignment(StringAlignmentCenter);
+    if (gripActive)
+        panel(g, bar.grip, theme.rounded ? float(bar.px(7)) : 0.f, rgb(theme.ink, 24),
+              rgb(theme.ink, 30));
+    SolidBrush dots(rgb(theme.ink, gripActive ? 255 : 165));
+    const float gx = (bar.grip.left + bar.grip.right) / 2.f;
+    const float gy = (bar.grip.top + bar.grip.bottom) / 2.f;
+    for (int y : {-5, 0, 5})
+        for (int x : {-4, 1})
+            g.FillEllipse(&dots, gx + float(x) * bar.scale, gy + (float(y) - 1.4f) * bar.scale,
+                          2.8f * bar.scale, 2.8f * bar.scale);
     for (size_t i = 0; i < std::size(commands); ++i) {
+        if (!bar.visible(i))
+            continue;
         auto tool = commands[i].tool;
         auto r = bar.buttons[i];
         bool selected = tool == active;
@@ -257,16 +350,12 @@ inline void paintToolbar(Graphics &g, const Toolbar &bar, const Theme &theme, To
             g.DrawEllipse(&ring, cx - d / 2, cy - d / 2, d, d);
         } else if (tool == Tool::Size) {
             auto label = std::to_wstring(size) + L" px";
-            SolidBrush text(foreground);
-            RectF area(float(r.left), float(r.top), float(width(r)), float(height(r)));
-            g.DrawString(label.c_str(), -1, &font, area, &centered, &text);
+            caption(g, label.c_str(), r, 13.f * bar.scale, foreground);
         } else if (tool == Tool::Copy) {
             glyph(g, tool, float(r.left + bar.px(7)), cy - float(bar.px(9)), bar.scale * .9f,
                   foreground);
-            SolidBrush text(foreground);
-            RectF area(float(r.left + bar.px(24)), float(r.top), float(width(r) - bar.px(24)),
-                       float(height(r)));
-            g.DrawString(L"Copy", -1, &font, area, &centered, &text);
+            r.left += bar.px(24);
+            caption(g, L"Copy", r, 13.f * bar.scale, foreground);
         } else {
             glyph(g, tool, cx - 10 * bar.scale, cy - 10 * bar.scale, bar.scale, foreground);
         }

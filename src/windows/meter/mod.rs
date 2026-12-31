@@ -4,7 +4,7 @@ mod games;
 mod overlay;
 mod positioning;
 mod sensors;
-mod text;
+pub(super) mod text;
 
 use super::{display::Monitor, task_manager::sys};
 pub use games::{GameRules, foreground_executable, is_executable};

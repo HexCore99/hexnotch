@@ -10,7 +10,7 @@ use windows::{
 };
 
 type LayoutCache = HashMap<(bool, String), IDWriteTextLayout>;
-pub(super) struct TextRaster {
+pub(in crate::windows) struct TextRaster {
     factory: IDWriteFactory3,
     label: IDWriteTextFormat,
     number: IDWriteTextFormat,
@@ -41,10 +41,29 @@ impl TextRaster {
             let family = HSTRING::from(super::fonts::localized(
                 &collection.GetFontFamily(0)?.GetFamilyNames()?,
             )?);
+            Self::from_family(factory, family, Some(collection), size, weight)
+        }
+    }
+
+    /// System UI text uses the same rendering parameters and mask as the meter,
+    /// with the system font collection available for fallback glyphs.
+    pub fn system(size: f32, weight: u32) -> Result<Self> {
+        let factory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        Self::from_family(factory, HSTRING::from("Segoe UI"), None, size, weight)
+    }
+
+    fn from_family(
+        factory: IDWriteFactory3,
+        family: HSTRING,
+        collection: Option<IDWriteFontCollection1>,
+        size: f32,
+        weight: u32,
+    ) -> Result<Self> {
+        unsafe {
             let format = |em| -> Result<IDWriteTextFormat> {
                 let format = factory.CreateTextFormat(
                     &family,
-                    &collection,
+                    collection.as_deref(),
                     DWRITE_FONT_WEIGHT(weight as i32),
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
@@ -109,14 +128,19 @@ impl TextRaster {
             metrics.height.ceil() as i32,
         ))
     }
-    pub fn paint(&self, dc: HDC, size: SIZE, runs: &[(bool, &str, i32, i32)]) -> Result<()> {
+    fn render_mask(
+        &self,
+        dc: Option<HDC>,
+        size: SIZE,
+        runs: &[(bool, &str, i32, i32)],
+    ) -> Result<HDC> {
         unsafe {
             let mut surface = self.surface.borrow_mut();
             if surface.as_ref().is_none_or(|surface| surface.size != size) {
                 let target: IDWriteBitmapRenderTarget1 = self
                     .factory
                     .GetGdiInterop()?
-                    .CreateBitmapRenderTarget(Some(dc), size.cx as u32, size.cy as u32)?
+                    .CreateBitmapRenderTarget(dc, size.cx as u32, size.cy as u32)?
                     .cast()?;
                 target.SetPixelsPerDip(1.)?;
                 target.SetTextAntialiasMode(DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE)?;
@@ -149,9 +173,50 @@ impl TextRaster {
                         .Draw(None, &surface.renderer, x as f32, y as f32)?;
                 }
             }
-            BitBlt(dc, 0, 0, size.cx, size.cy, Some(memory), 0, 0, SRCCOPY)?;
+            Ok(memory)
         }
-        Ok(())
+    }
+
+    pub fn paint(&self, dc: HDC, size: SIZE, runs: &[(bool, &str, i32, i32)]) -> Result<()> {
+        let memory = self.render_mask(Some(dc), size, runs)?;
+        unsafe { BitBlt(dc, 0, 0, size.cx, size.cy, Some(memory), 0, 0, SRCCOPY) }
+    }
+
+    /// Return premultiplied pixels for the snip compositor. The DirectWrite surface
+    /// is thread-local and the caller owns the output for the duration of the draw.
+    pub fn caption(&self, text: &str, color: u32, pixels: &mut Vec<u32>) -> Result<SIZE> {
+        let (cx, cy) = self.metrics(false, text)?;
+        let size = SIZE {
+            cx: cx + 4,
+            cy: cy + 2,
+        };
+        let dc = self.render_mask(None, size, &[(false, text, 2, 1)])?;
+        unsafe {
+            let bitmap = GetCurrentObject(dc, OBJ_BITMAP);
+            let mut info = BITMAP::default();
+            if GetObjectW(
+                bitmap,
+                size_of::<BITMAP>() as i32,
+                Some((&raw mut info).cast()),
+            ) == 0
+                || info.bmBits.is_null()
+                || info.bmBitsPixel != 32
+                || info.bmWidthBytes != size.cx * 4
+                || info.bmHeight.abs() != size.cy
+            {
+                return Err(windows::core::Error::from_hresult(E_POINTER));
+            }
+            GdiFlush().ok()?;
+            let mask =
+                std::slice::from_raw_parts(info.bmBits.cast::<u32>(), (size.cx * size.cy) as usize);
+            pixels.clear();
+            pixels.extend(mask.iter().map(|sample| {
+                let a = (sample & 255) * (color >> 24) / 255;
+                let channel = |shift: u32| (((color >> shift) & 255) * a + 127) / 255;
+                (a << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+            }));
+            Ok(size)
+        }
     }
 }
 
