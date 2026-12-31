@@ -13,6 +13,7 @@ pub mod notifications;
 pub mod popups;
 pub mod screen_time;
 pub mod search;
+pub mod snip;
 pub mod startup;
 mod streams;
 pub mod switcher;

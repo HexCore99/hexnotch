@@ -156,6 +156,7 @@ impl Mode {
             | Shortcut::Meter
             | Shortcut::MeterInclude
             | Shortcut::MeterExclude
+            | Shortcut::Snip
             | Shortcut::Minimal => false,
             Shortcut::Calendar => calendar_open,
             Shortcut::Search | Shortcut::Music | Shortcut::Clipboard | Shortcut::Gifs => {
@@ -819,6 +820,7 @@ impl Notch {
                     while let Ok(command) = commands.recv().await {
                         if this
                             .update(cx, |notch, cx| match command {
+                                TrayCommand::Snip => notch.start_snip(cx),
                                 TrayCommand::Settings => notch.open_settings_page(None, cx),
                                 TrayCommand::Display(monitor) => {
                                     if let Err(error) = super::settings::update_settings(
@@ -1060,12 +1062,21 @@ impl Notch {
         }
     }
 
+    fn start_snip(&self, cx: &App) {
+        let settings = self.appearance.read(cx);
+        crate::windows::snip::start(settings.background, settings.corners);
+    }
+
     fn shortcut(&mut self, key: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window
             && handle
                 .update(cx, |v, w, cx| v.capture_registered(key, w, cx))
                 .unwrap_or(false)
         {
+            return;
+        }
+        if key == Shortcut::Snip {
+            self.start_snip(cx);
             return;
         }
         if key == Shortcut::Meter {

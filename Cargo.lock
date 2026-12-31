@@ -2110,6 +2110,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "bytemuck",
+ "cc",
  "chrono",
  "chrono-tz",
  "crossbeam-channel",

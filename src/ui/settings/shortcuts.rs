@@ -49,6 +49,7 @@ fn title(action: Command) -> &'static str {
         Command::Next => "Next page",
         Command::Previous => "Previous page",
         Command::Search => "Open file search",
+        Command::Snip => "Capture screen region",
         Command::Gifs => "Open GIFs",
         Command::Clipboard => "Open Clipboard",
         Command::Calendar => "Open Calendar",

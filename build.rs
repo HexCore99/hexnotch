@@ -22,6 +22,21 @@ fn main() {
     }
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=src/windows/snip.cpp");
+        println!("cargo:rerun-if-changed=src/windows/snip_annotations.h");
+        println!("cargo:rerun-if-changed=src/windows/snip_toolbar.h");
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .flag_if_supported("/EHsc")
+            .flag_if_supported("/utf-8")
+            .file("src/windows/snip.cpp")
+            .compile("hexnotch_snip");
+        for library in [
+            "uxtheme", "gdiplus", "comdlg32", "gdi32", "user32", "ole32", "shcore",
+        ] {
+            println!("cargo:rustc-link-lib={library}");
+        }
         println!("cargo:rerun-if-changed=assets/icons/hexnotch.ico");
         winresource::WindowsResource::new()
             .set_icon("assets/icons/hexnotch.ico")

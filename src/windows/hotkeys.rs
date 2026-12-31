@@ -36,6 +36,7 @@ pub enum Action {
     MeterExclude,
     Minimal,
     Gifs,
+    Snip,
 }
 
 pub enum Event {
@@ -90,7 +91,7 @@ unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) ->
     // away from the focused application or installing a global Escape hotkey.
     unsafe { CallNextHookEx(None, code, message, data) }
 }
-pub const ACTIONS: [Action; 13] = [
+pub const ACTIONS: [Action; 14] = [
     Action::Expand,
     Action::Shrink,
     Action::Next,
@@ -104,6 +105,7 @@ pub const ACTIONS: [Action; 13] = [
     Action::MeterExclude,
     Action::Minimal,
     Action::Gifs,
+    Action::Snip,
 ];
 pub type Bindings = [Option<Chord>; ACTIONS.len()];
 // Older settings contain fewer entries. New actions keep their defaults.
@@ -114,9 +116,10 @@ pub fn read_bindings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bindings,
     for (slot, chord) in bindings.iter_mut().zip(saved) {
         *slot = chord;
     }
-    let gif = Action::Gifs as usize;
-    if saved_len <= gif && bindings[..gif].contains(&bindings[gif]) {
-        bindings[gif] = None;
+    for index in saved_len..bindings.len() {
+        if bindings[..index].contains(&bindings[index]) {
+            bindings[index] = None;
+        }
     }
     Ok(bindings)
 }
@@ -148,6 +151,10 @@ pub fn default_bindings() -> Bindings {
         Action::Search => alt(32),
         Action::Clipboard => ctrl_shift(b'V'),
         Action::Gifs => ctrl_shift(b'G'),
+        Action::Snip => Some(Chord {
+            mods: MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0,
+            key: b'S'.into(),
+        }),
         Action::Music => ctrl_shift(b'M'),
         Action::Expand
         | Action::Shrink

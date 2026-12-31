@@ -1,0 +1,1248 @@
+#define NOMINMAX
+#define UNICODE
+#define _UNICODE
+#include <windows.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <commdlg.h>
+#include <cstddef>
+#include <cstring>
+#include <gdiplus.h>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <shellscalingapi.h>
+#include <string>
+#include <uxtheme.h>
+#include <vector>
+
+#include "snip_annotations.h"
+#include "snip_toolbar.h"
+
+namespace snip {
+namespace {
+constexpr wchar_t overlayClass[] = L"HexNotch.Snip.Overlay";
+constexpr wchar_t pinClass[] = L"HexNotch.Snip.Pin";
+std::atomic_bool selecting{};
+
+enum class Drag { None, Region, Move, Resize, Draw, Object };
+enum Edge { Left = 1, Top = 2, Right = 4, Bottom = 8 };
+
+void error(HWND owner, const wchar_t *message) {
+    MessageBoxW(owner, message, L"HexNotch Snip", MB_OK | MB_ICONERROR | MB_TOPMOST);
+}
+
+void activate(HWND window) {
+    if (IsWindow(window) && !SetForegroundWindow(window))
+        SwitchToThisWindow(window, TRUE);
+}
+
+bool copyImage(HWND owner, Bitmap &image) {
+    HBITMAP bitmap{};
+    if (image.GetHBITMAP(rgb(0), &bitmap) != Ok)
+        return false;
+    bool copied = false;
+    if (OpenClipboard(owner)) {
+        copied = EmptyClipboard() && SetClipboardData(CF_BITMAP, bitmap);
+        CloseClipboard();
+    }
+    if (!copied)
+        DeleteObject(bitmap);
+    return copied;
+}
+
+bool saveImage(HWND owner, Bitmap &image) {
+    wchar_t path[32768] = L"Snip.png";
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner = owner;
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = DWORD(std::size(path));
+    dialog.lpstrFilter = L"PNG image\0*.png\0";
+    dialog.lpstrDefExt = L"png";
+    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&dialog)) {
+        if (CommDlgExtendedError())
+            error(owner, L"Could not open the save dialog.");
+        return false;
+    }
+    constexpr CLSID png = {
+        0x557cf406, 0x1a04, 0x11d3, {0x9a, 0x73, 0x0, 0x0, 0xf8, 0x1e, 0xF3, 0x2e}};
+    // Keep the temporary file on the same volume so a completed PNG replaces the destination
+    // atomically.
+    std::wstring directory(path);
+    directory.resize(directory.find_last_of(L"\\/") + 1);
+    wchar_t temp[MAX_PATH]{};
+    if (!GetTempFileNameW(directory.c_str(), L"HNS", 0, temp) ||
+        image.Save(temp, &png, nullptr) != Ok ||
+        !MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (*temp)
+            DeleteFileW(temp);
+        error(owner, L"Could not save the PNG.");
+        return false;
+    }
+    return true;
+}
+
+struct PinnedImage {
+    HWND window{};
+    Image image;
+    float zoom{1.f};
+
+    ~PinnedImage() {
+        if (window)
+            DestroyWindow(window);
+    }
+
+    LRESULT message(UINT msg, WPARAM wp, LPARAM lp) {
+        switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            auto dc = BeginPaint(window, &ps);
+            RECT client{};
+            GetClientRect(window, &client);
+            {
+                Graphics g(dc);
+                g.SetInterpolationMode(zoom == 1.f ? InterpolationModeNearestNeighbor
+                                                   : InterpolationModeHighQualityBicubic);
+                g.DrawImage(image.get(), asRect(client), 0, 0, image->GetWidth(),
+                            image->GetHeight(), UnitPixel);
+            }
+            EndPaint(window, &ps);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(window, &p);
+            SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y));
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            const float maximum =
+                std::min(6.f, 16000.f / float(std::max(image->GetWidth(), image->GetHeight())));
+            zoom = std::clamp(zoom * std::pow(1.15f, GET_WHEEL_DELTA_WPARAM(wp) / 120.f),
+                              std::min(.08f, maximum), maximum);
+            SetWindowPos(window, nullptr, 0, 0, std::max(1, int(image->GetWidth() * zoom)),
+                         std::max(1, int(image->GetHeight() * zoom)),
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
+        case WM_CONTEXTMENU: {
+            auto menu = CreatePopupMenu();
+            if (!menu)
+                return 0;
+            AppendMenuW(menu, MF_STRING, 1, L"&Copy image");
+            AppendMenuW(menu, MF_STRING, 2, L"&Save PNG…");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, 3, L"C&lose pin");
+            POINT p{};
+            GetCursorPos(&p);
+            const auto chosen =
+                TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, window, nullptr);
+            DestroyMenu(menu);
+            if (chosen == 1 && !copyImage(window, *image))
+                error(window, L"Could not copy the pinned image.");
+            if (chosen == 2)
+                saveImage(window, *image);
+            if (chosen == 3)
+                DestroyWindow(window);
+            return 0;
+        }
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE || (wp == 'Q' && GetKeyState(VK_CONTROL) < 0)) {
+                DestroyWindow(window);
+                return 0;
+            }
+            break;
+        }
+        return DefWindowProcW(window, msg, wp, lp);
+    }
+};
+
+LRESULT CALLBACK pinProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+    try {
+        if (msg == WM_NCCREATE) {
+            auto *pin =
+                static_cast<PinnedImage *>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams);
+            pin->window = hwnd;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(pin));
+        }
+        auto *pin = reinterpret_cast<PinnedImage *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (pin && msg == WM_NCDESTROY) {
+            pin->window = nullptr;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
+        } else if (pin) {
+            return pin->message(msg, wp, lp);
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    } catch (...) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        return 0;
+    }
+}
+
+using MarkPtr = std::shared_ptr<const Mark>;
+struct Edit {
+    size_t index;
+    MarkPtr before, after;
+};
+
+struct Capture {
+    HWND window{}, input{};
+    HWND previousFocus{GetForegroundWindow()};
+    HBRUSH textBackground{};
+    HFONT textFont{};
+    const Theme theme;
+    Desktop desktop;
+    Toolbar bar;
+    RECT crop{}, startingCrop{}, monitor{}, sizeBadge{}, hintBadge{};
+    POINT anchor{}, pointer{}, paletteAnchor{};
+    Drag drag{Drag::None};
+    int edges{};
+    bool paletteOpen{}, sampling{}, hideTools{}, tracking{};
+    int hover{-1}, keyboard{-1}, pressed{-1};
+    Tool tool{Tool::Region};
+    int size{4}, wheelRemainder{};
+    COLORREF color{swatches[0]};
+    COLORREF customColors[16]{};
+    std::optional<Mark> draft;
+    std::optional<size_t> selected;
+    std::vector<MarkPtr> marks;
+    std::vector<Edit> edits;
+    size_t applied{};
+    std::unique_ptr<PinnedImage> pin;
+
+    explicit Capture(Theme theme) : theme(theme) {}
+
+    ~Capture() {
+        if (window)
+            DestroyWindow(window);
+        clearTextResources();
+        selecting.store(false);
+    }
+
+    void close(bool restoreFocus = true) {
+        const bool restore = restoreFocus && GetForegroundWindow() == window;
+        DestroyWindow(window);
+        if (restore)
+            activate(previousFocus);
+    }
+
+    POINT mouse() const {
+        POINT p{};
+        GetCursorPos(&p);
+        ScreenToClient(window, &p);
+        return p;
+    }
+
+    RECT monitorAt(POINT p, float *scale = nullptr) const {
+        p.x += desktop.screen.left;
+        p.y += desktop.screen.top;
+        auto handle = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO info{sizeof(info)};
+        if (!GetMonitorInfoW(handle, &info))
+            return desktop.local();
+        RECT r = info.rcMonitor;
+        OffsetRect(&r, -desktop.screen.left, -desktop.screen.top);
+        UINT xDpi = 96, yDpi = 96;
+        if (scale && SUCCEEDED(GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &xDpi, &yDpi)))
+            *scale = xDpi / 96.f;
+        return r;
+    }
+
+    bool showsBar() const {
+        return hasArea(crop) && drag != Drag::Region && drag != Drag::Move &&
+               drag != Drag::Resize && !hideTools;
+    }
+
+    void invalidate(RECT r, int pad = 3) const {
+        InflateRect(&r, pad, pad);
+        InvalidateRect(window, &r, FALSE);
+    }
+
+    RECT sampleBadgeAt(POINT p) const {
+        const RECT screen = monitorAt(p);
+        const int w = bar.px(204), h = bar.px(28), gap = bar.px(13);
+        const LONG x = std::clamp(p.x + gap, screen.left, std::max(screen.left, screen.right - w));
+        const LONG y = std::clamp(p.y + gap, screen.top, std::max(screen.top, screen.bottom - h));
+        return {x, y, x + w, y + h};
+    }
+
+    void invalidateToolbar() const {
+        RECT area = bar.bounds;
+        area.left = monitor.left;
+        area.right = monitor.right;
+        invalidate(area, bar.px(34));
+    }
+
+    void layout() {
+        if (hasArea(crop)) {
+            POINT where{(crop.left + crop.right) / 2, (crop.top + crop.bottom) / 2};
+            monitor = monitorAt(where, &bar.scale);
+            bar.place(crop, monitor);
+            const int w = bar.px(114), h = bar.px(26), gap = bar.px(7);
+            int x = std::clamp(int(crop.left), int(monitor.left) + gap,
+                               std::max(int(monitor.left) + gap, int(monitor.right) - w - gap));
+            int y = crop.top - h - gap;
+            if (y < monitor.top + gap ||
+                (showsBar() && y < bar.bounds.bottom && y + h > bar.bounds.top))
+                y = std::clamp(int(crop.top) + gap, int(monitor.top) + gap,
+                               std::max(int(monitor.top) + gap, int(monitor.bottom) - h - gap));
+            sizeBadge = {x, y, x + w, y + h};
+        } else {
+            monitor = monitorAt(pointer, &bar.scale);
+            const int w = bar.px(342), h = bar.px(38), gap = bar.px(18);
+            const int x = int(monitor.left) + (width(monitor) - w) / 2;
+            hintBadge = {x, monitor.top + gap, x + w, monitor.top + gap + h};
+        }
+        if (paletteOpen)
+            bar.placePalette(paletteAnchor, monitorAt(paletteAnchor));
+    }
+
+    void relayout(RECT next) {
+        if (EqualRect(&crop, &next))
+            return;
+        const auto repaint = [&] {
+            if (hasArea(crop)) {
+                invalidate(crop, bar.px(8));
+                invalidate(sizeBadge);
+                if (showsBar())
+                    invalidate(bar.bounds, bar.px(6));
+            } else {
+                invalidate(hintBadge);
+            }
+        };
+        repaint();
+        crop = next;
+        layout();
+        repaint();
+    }
+
+    int buttonAt(POINT p) const {
+        if (!showsBar() || paletteOpen)
+            return -1;
+        for (size_t i = 0; i < std::size(commands); ++i) {
+            if (PtInRect(&bar.buttons[i], p))
+                return int(i);
+        }
+        return -1;
+    }
+
+    POINT clampPoint(POINT p, RECT r) const {
+        return {std::clamp(p.x, r.left, r.right), std::clamp(p.y, r.top, r.bottom)};
+    }
+
+    int edgeAt(POINT p) const {
+        if (!hasArea(crop))
+            return 0;
+        const int pad = bar.px(6);
+        RECT expanded = crop;
+        InflateRect(&expanded, pad, pad);
+        if (!PtInRect(&expanded, p))
+            return 0;
+        int hit = 0;
+        if (std::abs(p.x - crop.left) <= pad || std::abs(p.x - crop.right) <= pad)
+            hit |= std::abs(p.x - crop.left) < std::abs(p.x - crop.right) ? Left : Right;
+        if (std::abs(p.y - crop.top) <= pad || std::abs(p.y - crop.bottom) <= pad)
+            hit |= std::abs(p.y - crop.top) < std::abs(p.y - crop.bottom) ? Top : Bottom;
+        if (tool != Tool::Region && PtInRect(&crop, p)) {
+            const bool middleX = std::abs(p.x - (crop.left + crop.right) / 2) <= pad;
+            const bool middleY = std::abs(p.y - (crop.top + crop.bottom) / 2) <= pad;
+            if (((hit == Left || hit == Right) && !middleY) ||
+                ((hit == Top || hit == Bottom) && !middleX))
+                return 0;
+        }
+        return hit;
+    }
+
+    RECT moveRegion(RECT source, LONG dx, LONG dy) const {
+        const RECT area = desktop.local();
+        OffsetRect(&source, std::clamp(dx, -source.left, area.right - source.right),
+                   std::clamp(dy, -source.top, area.bottom - source.bottom));
+        return source;
+    }
+
+    RECT resizeRegion(RECT source, int which, LONG dx, LONG dy) const {
+        const RECT area = desktop.local();
+        if (which & Left)
+            source.left = std::clamp(source.left + dx, area.left, source.right - 1);
+        if (which & Right)
+            source.right = std::clamp(source.right + dx, source.left + 1, area.right);
+        if (which & Top)
+            source.top = std::clamp(source.top + dy, area.top, source.bottom - 1);
+        if (which & Bottom)
+            source.bottom = std::clamp(source.bottom + dy, source.top + 1, area.bottom);
+        return source;
+    }
+    void paintBadge(Graphics &g, RECT rect, const std::wstring &label) const {
+        panel(g, rect, theme.rounded ? float(bar.px(8)) : 0.f, rgb(theme.surface),
+              rgb(theme.ink, 55));
+        Font font(L"Segoe UI", 12.f * bar.scale, FontStyleBold, UnitPixel);
+        SolidBrush text(rgb(theme.ink));
+        StringFormat center;
+        center.SetAlignment(StringAlignmentCenter);
+        center.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(
+            label.c_str(), -1, &font,
+            RectF(float(rect.left), float(rect.top), float(width(rect)), float(height(rect))),
+            &center, &text);
+    }
+
+    void paintAnnotations(Graphics &g, RECT visible, bool preview) const {
+        // A solid redaction remains opaque when effects sampling the desktop are added later.
+        for (bool covers : {false, true}) {
+            for (size_t i = 0; i < marks.size(); ++i) {
+                const auto &mark = *marks[i];
+                if ((mark.tool == Tool::Cover) != covers || (drag == Drag::Object && selected == i))
+                    continue;
+                RECT intersection{}, bounds = mark.bounds();
+                if (IntersectRect(&intersection, &visible, &bounds))
+                    paintMark(g, mark, desktop);
+            }
+            if (preview && draft && (draft->tool == Tool::Cover) == covers &&
+                (draft->tool != Tool::Text || !draft->text.empty()))
+                paintMark(g, *draft, desktop);
+        }
+    }
+
+    void paint(HDC dc, RECT dirty) {
+        BitBlt(dc, dirty.left, dirty.top, width(dirty), height(dirty), desktop.dc, dirty.left,
+               dirty.top, SRCCOPY);
+        Graphics g(dc);
+        g.SetClip(asRect(dirty));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        const bool area = hasArea(crop);
+        Region outside(asRect(dirty));
+        if (area)
+            outside.Exclude(asRect(crop));
+        SolidBrush shade(Color(122, 7, 8, 17));
+        g.FillRegion(&shade, &outside);
+        if (!area) {
+            paintBadge(g, hintBadge, L"Drag to capture   ·   Ctrl+A desktop   ·   Esc close");
+        } else {
+            auto clipped = g.Save();
+            g.SetClip(asRect(crop), CombineModeIntersect);
+            paintAnnotations(g, dirty, true);
+            if (selected && drag != Drag::Object) {
+                Pen outline(rgb(theme.accent), 1.f);
+                outline.SetDashStyle(DashStyleDash);
+                g.DrawRectangle(&outline, asRect(marks[*selected]->bounds()));
+            }
+            g.Restore(clipped);
+            const float border = float(bar.px(1));
+            Pen shadow(Color(206, 10, 11, 21), border + 2.f);
+            Pen edge(rgb(theme.accent), border);
+            g.DrawRectangle(&shadow, asRect(crop));
+            g.DrawRectangle(&edge, asRect(crop));
+            if (drag == Drag::None || drag == Drag::Resize) {
+                const int half = bar.px(3);
+                const LONG xs[] = {crop.left, (crop.left + crop.right) / 2, crop.right};
+                const LONG ys[] = {crop.top, (crop.top + crop.bottom) / 2, crop.bottom};
+                SolidBrush handles(rgb(theme.ink));
+                for (int y = 0; y < 3; ++y) {
+                    for (int x = 0; x < 3; ++x) {
+                        if ((x == 1 && y == 1) || (x == 1 && width(crop) < 6 * half) ||
+                            (y == 1 && height(crop) < 6 * half))
+                            continue;
+                        g.FillRectangle(&handles, int(xs[x]) - half, int(ys[y]) - half, 2 * half,
+                                        2 * half);
+                    }
+                }
+            }
+            paintBadge(g, sizeBadge,
+                       std::to_wstring(width(crop)) + L" × " + std::to_wstring(height(crop)));
+        }
+        if (showsBar()) {
+            paintToolbar(g, bar, theme, tool, hover, keyboard, color, size, applied > 0,
+                         applied < edits.size());
+            const int hint = hover >= 0 ? hover : keyboard;
+            if (hint >= 0 && !paletteOpen && !sampling && drag == Drag::None && !input) {
+                Font font(L"Segoe UI", 12.f * bar.scale, FontStyleBold, UnitPixel);
+                RectF measured;
+                g.MeasureString(commands[hint].hint, -1, &font, PointF(), &measured);
+                const int w =
+                    std::min(int(measured.Width) + bar.px(22), width(monitor) - bar.px(16));
+                const int h = bar.px(26), gap = bar.px(6);
+                auto r = bar.buttons[hint];
+                int x = std::clamp(int((r.left + r.right - w) / 2), int(monitor.left) + gap,
+                                   std::max(int(monitor.left) + gap, int(monitor.right) - w - gap));
+                int y = bar.bounds.bottom + gap;
+                if (y + h > monitor.bottom)
+                    y = bar.bounds.top - h - gap;
+                paintBadge(g, {x, y, x + w, y + h}, commands[hint].hint);
+            }
+        }
+        if (paletteOpen)
+            paintPalette(g);
+        if (sampling) {
+            wchar_t label[48]{};
+            COLORREF sample = desktop.sample(pointer);
+            swprintf_s(label, L"#%02X%02X%02X  ·  Shift+click to copy", GetRValue(sample),
+                       GetGValue(sample), GetBValue(sample));
+            paintBadge(g, sampleBadgeAt(pointer), label);
+        }
+    }
+
+    void paintPalette(Graphics &g) const {
+        panel(g, bar.palette, theme.rounded ? float(bar.px(9)) : 0.f, rgb(theme.surface),
+              rgb(theme.ink, 65));
+        for (size_t i = 0; i < std::size(bar.colors); ++i) {
+            auto r = bar.colors[i];
+            const float x = (r.left + r.right) / 2.f, y = (r.top + r.bottom) / 2.f;
+            if (i < std::size(swatches)) {
+                const float d = float(bar.px(17));
+                SolidBrush swatch(ink(swatches[i]));
+                Pen ring(rgb(theme.ink, color == swatches[i] ? 255 : 85),
+                         color == swatches[i] ? 2.f : 1.f);
+                g.FillEllipse(&swatch, x - d / 2, y - d / 2, d, d);
+                g.DrawEllipse(&ring, x - d / 2, y - d / 2, d, d);
+            } else {
+                glyph(g, i == std::size(swatches) ? Tool::Sample : Tool::CustomColor,
+                      x - bar.px(10), y - bar.px(10), bar.scale, rgb(theme.ink));
+            }
+            if (PtInRect(&r, pointer)) {
+                InflateRect(&r, -2, -2);
+                Pen ring(rgb(theme.accent), 1);
+                g.DrawRectangle(&ring, asRect(r));
+            }
+        }
+    }
+
+    void apply(const Edit &edit, bool forward) {
+        const auto &prior = forward ? edit.before : edit.after;
+        const auto &next = forward ? edit.after : edit.before;
+        if (prior && next)
+            marks[edit.index] = next;
+        else if (next)
+            marks.insert(marks.begin() + edit.index, next);
+        else
+            marks.erase(marks.begin() + edit.index);
+    }
+
+    void record(Edit edit) {
+        edits.erase(edits.begin() + applied, edits.end());
+        apply(edit, true);
+        edits.push_back(std::move(edit));
+        applied = edits.size();
+        // Bound the extra snapshots kept for undo and redo.
+        if (applied > 64) {
+            edits.erase(edits.begin());
+            --applied;
+        }
+    }
+
+    void commitDraft() {
+        if (draft->tool == Tool::Pixelate && !refreshPixelation(*draft, desktop)) {
+            error(window, L"Could not render the effect.");
+            draft.reset();
+            return;
+        }
+        auto mark = std::make_shared<Mark>(std::move(*draft));
+        draft.reset();
+        if (drag == Drag::Object && selected)
+            record({*selected, marks[*selected], std::move(mark)});
+        else
+            record({marks.size(), {}, std::move(mark)});
+    }
+
+    void clearTextResources() {
+        if (textBackground)
+            DeleteObject(textBackground);
+        if (textFont)
+            DeleteObject(textFont);
+        textBackground = nullptr;
+        textFont = nullptr;
+    }
+
+    void finishText(bool keep) {
+        if (!input)
+            return;
+        if (keep && draft) {
+            int n = std::min(8192, GetWindowTextLengthW(input));
+            std::wstring value(size_t(n) + 1, L'\0');
+            value.resize(GetWindowTextW(input, value.data(), n + 1));
+            if (!value.empty()) {
+                draft->text = std::move(value);
+                commitDraft();
+            }
+        }
+        draft.reset();
+        HWND field = input;
+        input = nullptr;
+        DestroyWindow(field);
+        clearTextResources();
+        SetFocus(window);
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    void beginText(POINT p) {
+        const int fontSize = textSize(*draft);
+        const int w = std::max(1L, std::min(560L, crop.right - p.x));
+        const int h = std::max(1L, std::min(long(fontSize * 4), crop.bottom - p.y));
+        Color backdrop = contrast(color);
+        textBackground = CreateSolidBrush(RGB(backdrop.GetR(), backdrop.GetG(), backdrop.GetB()));
+        textFont = CreateFontW(-fontSize, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                               DEFAULT_PITCH, L"Segoe UI");
+        input =
+            CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL,
+                            p.x, p.y, w, h, window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!input) {
+            clearTextResources();
+            draft.reset();
+            error(window, L"Could not open the text field.");
+            return;
+        }
+        SendMessageW(input, EM_SETLIMITTEXT, 8192, 0);
+        SendMessageW(input, WM_SETFONT, reinterpret_cast<WPARAM>(textFont), TRUE);
+        SetFocus(input);
+    }
+
+    void startPalette(POINT p) {
+        paletteOpen = !paletteOpen;
+        paletteAnchor = p;
+        layout();
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    void copyColor() {
+        wchar_t value[8]{};
+        swprintf_s(value, L"#%02X%02X%02X", GetRValue(color), GetGValue(color), GetBValue(color));
+        HGLOBAL buffer = GlobalAlloc(GMEM_MOVEABLE, sizeof(value));
+        if (!buffer)
+            return;
+        auto *data = GlobalLock(buffer);
+        if (!data) {
+            GlobalFree(buffer);
+            return;
+        }
+        std::memcpy(data, value, sizeof(value));
+        GlobalUnlock(buffer);
+        bool copied = false;
+        if (OpenClipboard(window)) {
+            copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, buffer);
+            CloseClipboard();
+        }
+        if (!copied)
+            GlobalFree(buffer);
+    }
+
+    void paletteClick(POINT p) {
+        paletteOpen = false;
+        for (size_t i = 0; i < std::size(bar.colors); ++i) {
+            if (!PtInRect(&bar.colors[i], p))
+                continue;
+            if (i < std::size(swatches))
+                color = swatches[i];
+            else if (i == std::size(swatches))
+                sampling = true;
+            else {
+                CHOOSECOLORW choice{sizeof(choice)};
+                choice.hwndOwner = window;
+                choice.rgbResult = color;
+                choice.lpCustColors = customColors;
+                choice.Flags = CC_RGBINIT | CC_FULLOPEN;
+                if (ChooseColorW(&choice))
+                    color = choice.rgbResult;
+            }
+            break;
+        }
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    Image flatten() const {
+        auto image = desktop.crop(crop);
+        if (!image)
+            return {};
+        Graphics g(image.get());
+        g.TranslateTransform(float(-crop.left), float(-crop.top));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        paintAnnotations(g, crop, false);
+        if (g.GetLastStatus() != Ok)
+            return {};
+        return image;
+    }
+
+    void output(Tool action) {
+        if (!hasArea(crop))
+            return;
+        auto image = flatten();
+        if (!image) {
+            error(window, L"Could not render this snip.");
+            return;
+        }
+        if (action == Tool::Copy) {
+            if (!copyImage(window, *image)) {
+                error(window, L"Could not copy the snip. Try again.");
+                return;
+            }
+        } else if (action == Tool::Save) {
+            if (!saveImage(window, *image))
+                return;
+        } else {
+            auto next = std::make_unique<PinnedImage>();
+            next->image = std::move(image);
+            if (!CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW, pinClass, L"HexNotch | Pinned snip", WS_POPUP,
+                    desktop.screen.left + crop.left, desktop.screen.top + crop.top, width(crop),
+                    height(crop), nullptr, nullptr, GetModuleHandleW(nullptr), next.get())) {
+                error(window, L"Could not pin this snip.");
+                return;
+            }
+            pin = std::move(next);
+        }
+        close(!pin);
+        if (pin) {
+            SetWindowPos(pin->window, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            activate(pin->window);
+        }
+    }
+
+    void command(Tool action, POINT p) {
+        if (action == Tool::Close) {
+            close();
+            return;
+        }
+        finishText(true);
+        paletteOpen = false;
+        if (action <= Tool::Invert) {
+            tool = action;
+            selected.reset();
+        } else if (action == Tool::Color) {
+            startPalette(p);
+        } else if (action == Tool::Size) {
+            size = size == 24 ? 1 : size + 1;
+        } else if (action == Tool::Undo && applied > 0) {
+            selected.reset();
+            apply(edits[--applied], false);
+        } else if (action == Tool::Redo && applied < edits.size()) {
+            selected.reset();
+            apply(edits[applied++], true);
+        } else if (action == Tool::Copy || action == Tool::Save || action == Tool::Pin) {
+            output(action);
+        }
+        if (window)
+            InvalidateRect(window, nullptr, FALSE);
+    }
+    void down(POINT p) {
+        keyboard = -1;
+        if (sampling) {
+            color = desktop.sample(p);
+            sampling = false;
+            if (GetKeyState(VK_SHIFT) < 0)
+                copyColor();
+            InvalidateRect(window, nullptr, FALSE);
+            return;
+        }
+        if (paletteOpen) {
+            paletteClick(p);
+            return;
+        }
+        finishText(true);
+        SetFocus(window);
+        pressed = buttonAt(p);
+        if (pressed >= 0) {
+            SetCapture(window);
+            return;
+        }
+        if (showsBar() && PtInRect(&bar.bounds, p))
+            return;
+        anchor = clampPoint(p, desktop.local());
+        startingCrop = crop;
+        if (PtInRect(&crop, p) && GetKeyState(VK_MENU) < 0) {
+            selected.reset();
+            for (size_t i = marks.size(); i > 0; --i) {
+                RECT r = marks[i - 1]->bounds();
+                if (PtInRect(&r, p)) {
+                    selected = i - 1;
+                    draft = *marks[i - 1];
+                    drag = Drag::Object;
+                    break;
+                }
+            }
+            if (!selected) {
+                InvalidateRect(window, nullptr, FALSE);
+                return;
+            }
+        } else if ((edges = edgeAt(p)) != 0) {
+            selected.reset();
+            drag = Drag::Resize;
+        } else if (!PtInRect(&crop, p)) {
+            selected.reset();
+            drag = Drag::Region;
+        } else if (tool == Tool::Region) {
+            selected.reset();
+            drag = Drag::Move;
+        } else {
+            selected.reset();
+            draft.emplace();
+            draft->tool = tool;
+            draft->points.push_back(clampPoint(p, crop));
+            draft->color = color;
+            draft->size = size;
+            if (tool == Tool::Text) {
+                beginText(p);
+                return;
+            }
+            if (tool == Tool::Step) {
+                for (const auto &mark : marks)
+                    if (mark->tool == Tool::Step)
+                        draft->number = std::max(draft->number, mark->number + 1);
+                commitDraft();
+                InvalidateRect(window, nullptr, FALSE);
+                return;
+            }
+            drag = Drag::Draw;
+        }
+        hover = -1;
+        SetCapture(window);
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    void motion(POINT p) {
+        if (!tracking) {
+            TRACKMOUSEEVENT tracker{sizeof(tracker), TME_LEAVE, window, 0};
+            tracking = TrackMouseEvent(&tracker) != FALSE;
+        }
+        POINT previous = pointer;
+        pointer = p;
+        if (sampling) {
+            invalidate(sampleBadgeAt(previous));
+            invalidate(sampleBadgeAt(p));
+            return;
+        }
+        if (paletteOpen) {
+            invalidate(bar.palette);
+            return;
+        }
+        const LONG dx = p.x - anchor.x, dy = p.y - anchor.y;
+        switch (drag) {
+        case Drag::Region: {
+            POINT end = clampPoint(p, desktop.local());
+            if (GetKeyState(VK_SHIFT) < 0) {
+                long extent = std::max(std::abs(end.x - anchor.x), std::abs(end.y - anchor.y));
+                auto area = desktop.local();
+                extent = std::min(extent, end.x < anchor.x ? anchor.x : area.right - anchor.x);
+                extent = std::min(extent, end.y < anchor.y ? anchor.y : area.bottom - anchor.y);
+                end = {anchor.x + (end.x < anchor.x ? -extent : extent),
+                       anchor.y + (end.y < anchor.y ? -extent : extent)};
+            }
+            RECT next = between(anchor, end);
+            relayout(hasArea(next) ? next : startingCrop);
+            return;
+        }
+        case Drag::Move:
+            relayout(moveRegion(startingCrop, dx, dy));
+            return;
+        case Drag::Resize:
+            relayout(resizeRegion(startingCrop, edges, dx, dy));
+            return;
+        case Drag::Object: {
+            invalidate(draft->bounds());
+            const auto &original = *marks[*selected];
+            for (size_t i = 0; i < draft->points.size(); ++i)
+                draft->points[i] = {original.points[i].x + dx, original.points[i].y + dy};
+            draft->rasterArea = original.rasterArea;
+            OffsetRect(&draft->rasterArea, dx, dy);
+            invalidate(draft->bounds());
+            return;
+        }
+        case Drag::Draw: {
+            POINT at = clampPoint(p, crop);
+            auto last = draft->points.back();
+            if (at.x == last.x && at.y == last.y)
+                return;
+            if (tool == Tool::Pen || tool == Tool::Marker) {
+                draft->points.push_back(at);
+                invalidate(between(last, at), size * 2 + 3);
+            } else {
+                invalidate(draft->bounds());
+                if (draft->points.size() == 1)
+                    draft->points.push_back(at);
+                else
+                    draft->points.back() = at;
+                invalidate(draft->bounds());
+            }
+            return;
+        }
+        case Drag::None:
+            break;
+        }
+        if (!hasArea(crop)) {
+            RECT next = monitorAt(p);
+            if (!EqualRect(&next, &monitor)) {
+                invalidate(hintBadge);
+                layout();
+                invalidate(hintBadge);
+            }
+        }
+        int next = buttonAt(p);
+        if (next != hover) {
+            hover = next;
+            invalidateToolbar();
+        }
+    }
+
+    void up(POINT p) {
+        if (pressed >= 0) {
+            const int clicked = pressed;
+            pressed = -1;
+            ReleaseCapture();
+            if (clicked == buttonAt(p))
+                command(commands[clicked].tool, p);
+            return;
+        }
+        if (drag == Drag::None)
+            return;
+        motion(p);
+        if (drag == Drag::Draw &&
+            (tool == Tool::Pen || tool == Tool::Marker ||
+             (draft->points.size() > 1 &&
+              (!drawsBox(tool) || hasArea(between(draft->points.front(), draft->points.back()))))))
+            commitDraft();
+        else if (drag == Drag::Object && (p.x != anchor.x || p.y != anchor.y))
+            commitDraft();
+        draft.reset();
+        drag = Drag::None;
+        ReleaseCapture();
+        layout();
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    void resetSelection() {
+        marks.clear();
+        edits.clear();
+        applied = 0;
+        selected.reset();
+        paletteOpen = sampling = false;
+        tool = Tool::Region;
+        hideTools = false;
+        hover = keyboard = -1;
+        relayout({});
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    bool key(WPARAM key) {
+        const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+        if (input) {
+            if (key == VK_ESCAPE || (key == VK_RETURN && ctrl) || key == VK_TAB) {
+                finishText(key != VK_ESCAPE);
+                return true;
+            }
+            return false;
+        }
+        if (key == VK_ESCAPE) {
+            if (paletteOpen || sampling) {
+                paletteOpen = sampling = false;
+                InvalidateRect(window, nullptr, FALSE);
+            } else if (drag != Drag::None) {
+                ReleaseCapture();
+            } else if (selected) {
+                selected.reset();
+                InvalidateRect(window, nullptr, FALSE);
+            } else {
+                close();
+            }
+            return true;
+        }
+        if (drag != Drag::None || pressed >= 0)
+            return true;
+        if (key == VK_RETURN) {
+            if (keyboard >= 0 && showsBar()) {
+                const auto r = bar.buttons[keyboard];
+                command(commands[keyboard].tool, {(r.left + r.right) / 2, (r.top + r.bottom) / 2});
+            } else {
+                command(Tool::Copy, pointer);
+            }
+        } else if (key == VK_TAB && showsBar()) {
+            const int count = int(std::size(commands));
+            if (keyboard < 0)
+                keyboard = shift ? count - 1 : 0;
+            else
+                keyboard = (keyboard + count + (shift ? -1 : 1)) % count;
+            hover = -1;
+        } else if (ctrl) {
+            switch (key) {
+            case 'A':
+                relayout(desktop.local());
+                break;
+            case 'C':
+                command(Tool::Copy, pointer);
+                break;
+            case 'S':
+                command(Tool::Save, pointer);
+                break;
+            case 'P':
+                command(Tool::Pin, pointer);
+                break;
+            case 'Z':
+                command(shift ? Tool::Redo : Tool::Undo, pointer);
+                break;
+            case 'Y':
+                command(Tool::Redo, pointer);
+                break;
+            case 'Q':
+                close();
+                break;
+            case 'M':
+                command(Tool::Region, pointer);
+                break;
+            case VK_BACK:
+                resetSelection();
+                break;
+            default:
+                if (!shift || key < VK_LEFT || key > VK_DOWN || !hasArea(crop))
+                    return false;
+                LONG dx = (key == VK_LEFT ? -1 : key == VK_RIGHT ? 1 : 0);
+                LONG dy = (key == VK_UP ? -1 : key == VK_DOWN ? 1 : 0);
+                auto next = resizeRegion(crop, Right | Bottom, dx, dy);
+                relayout(resizeRegion(next, Left | Top, -dx, -dy));
+                break;
+            }
+        } else if (key >= VK_LEFT && key <= VK_DOWN && hasArea(crop)) {
+            LONG dx = (key == VK_LEFT ? -1 : key == VK_RIGHT ? 1 : 0);
+            LONG dy = (key == VK_UP ? -1 : key == VK_DOWN ? 1 : 0);
+            relayout(shift ? resizeRegion(crop, Right | Bottom, dx, dy) : moveRegion(crop, dx, dy));
+        } else if (key == VK_DELETE && selected) {
+            record({*selected, marks[*selected], {}});
+            selected.reset();
+        } else if (key == VK_SPACE && hasArea(crop)) {
+            hideTools = !hideTools;
+            paletteOpen = false;
+            hover = keyboard = -1;
+            layout();
+        } else if (key == 'G') {
+            paletteOpen = false;
+            sampling = !sampling;
+        } else if (key == VK_ADD || key == VK_OEM_PLUS || key == VK_SUBTRACT ||
+                   key == VK_OEM_MINUS) {
+            size = std::clamp(size + ((key == VK_ADD || key == VK_OEM_PLUS) ? 1 : -1), 1, 24);
+        } else {
+            auto match = std::find_if(std::begin(commands), std::end(commands),
+                                      [=](const Command &item) { return item.shortcut == key; });
+            if (match == std::end(commands))
+                return false;
+            command(match->tool, pointer);
+        }
+        if (window)
+            InvalidateRect(window, nullptr, FALSE);
+        return true;
+    }
+
+    LPCWSTR cursor(POINT p) const {
+        if (sampling)
+            return IDC_CROSS;
+        if (paletteOpen || (showsBar() && PtInRect(&bar.bounds, p)))
+            return IDC_HAND;
+        int edge = drag == Drag::Resize ? edges : edgeAt(p);
+        if (edge == (Left | Top) || edge == (Right | Bottom))
+            return IDC_SIZENWSE;
+        if (edge == (Left | Bottom) || edge == (Right | Top))
+            return IDC_SIZENESW;
+        if (edge & (Left | Right))
+            return IDC_SIZEWE;
+        if (edge & (Top | Bottom))
+            return IDC_SIZENS;
+        if (PtInRect(&crop, p)) {
+            if (tool == Tool::Region || drag == Drag::Object || GetKeyState(VK_MENU) < 0)
+                return IDC_SIZEALL;
+            if (tool == Tool::Text)
+                return IDC_IBEAM;
+        }
+        return IDC_CROSS;
+    }
+    LRESULT message(UINT msg, WPARAM wp, LPARAM lp) {
+        switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            auto dc = BeginPaint(window, &ps);
+            HDC frame{};
+            auto buffered =
+                BeginBufferedPaint(dc, &ps.rcPaint, BPBF_COMPATIBLEBITMAP, nullptr, &frame);
+            try {
+                if (hasArea(ps.rcPaint))
+                    paint(buffered ? frame : dc, ps.rcPaint);
+            } catch (...) {
+                if (buffered)
+                    EndBufferedPaint(buffered, FALSE);
+                EndPaint(window, &ps);
+                throw;
+            }
+            if (buffered)
+                EndBufferedPaint(buffered, TRUE);
+            EndPaint(window, &ps);
+            return 0;
+        }
+        case WM_SETCURSOR:
+            if (reinterpret_cast<HWND>(wp) == window) {
+                SetCursor(LoadCursorW(nullptr, cursor(mouse())));
+                return TRUE;
+            }
+            break;
+        case WM_CTLCOLOREDIT:
+            if (input && reinterpret_cast<HWND>(lp) == input && textBackground) {
+                auto dc = reinterpret_cast<HDC>(wp);
+                Color backdrop = contrast(color);
+                SetTextColor(dc, color);
+                SetBkColor(dc, RGB(backdrop.GetR(), backdrop.GetG(), backdrop.GetB()));
+                return reinterpret_cast<LRESULT>(textBackground);
+            }
+            break;
+        case WM_LBUTTONDOWN:
+            down({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+            return 0;
+        case WM_MOUSEMOVE:
+            motion({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+            return 0;
+        case WM_LBUTTONUP:
+            up({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+            return 0;
+        case WM_MOUSELEAVE:
+            tracking = false;
+            if (hover >= 0) {
+                hover = -1;
+                invalidateToolbar();
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            pressed = -1;
+            if (drag != Drag::None) {
+                if (drag == Drag::Region || drag == Drag::Move || drag == Drag::Resize)
+                    relayout(startingCrop);
+                drag = Drag::None;
+                draft.reset();
+                layout();
+                InvalidateRect(window, nullptr, FALSE);
+            }
+            return 0;
+        case WM_RBUTTONUP:
+            if (drag == Drag::None && !sampling) {
+                finishText(true);
+                startPalette(mouse());
+            }
+            return 0;
+        case WM_MOUSEWHEEL:
+            if (drag == Drag::None) {
+                wheelRemainder += GET_WHEEL_DELTA_WPARAM(wp);
+                size = std::clamp(size + wheelRemainder / WHEEL_DELTA, 1, 24);
+                wheelRemainder %= WHEEL_DELTA;
+                if (showsBar())
+                    invalidate(bar.bounds);
+            }
+            return 0;
+        case WM_DISPLAYCHANGE:
+        case WM_CLOSE:
+            close();
+            return 0;
+        }
+        return DefWindowProcW(window, msg, wp, lp);
+    }
+};
+
+LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+    try {
+        if (msg == WM_NCCREATE) {
+            auto *capture =
+                static_cast<Capture *>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams);
+            capture->window = hwnd;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(capture));
+        }
+        auto *capture = reinterpret_cast<Capture *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (capture && msg == WM_NCDESTROY) {
+            capture->window = nullptr;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
+        } else if (capture) {
+            return capture->message(msg, wp, lp);
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    } catch (...) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        return 0;
+    }
+}
+
+bool registerWindow(const wchar_t *name, WNDPROC proc, LPCWSTR cursor) {
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpfnWndProc = proc;
+    wc.lpszClassName = name;
+    wc.hCursor = LoadCursorW(nullptr, cursor);
+    return RegisterClassW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+void run(Theme theme) {
+    std::optional<Capture> active(std::in_place, theme);
+    if (!registerWindow(overlayClass, overlayProc, IDC_CROSS) ||
+        !registerWindow(pinClass, pinProc, IDC_SIZEALL) || !active->desktop.capture()) {
+        error(nullptr, L"Could not capture the desktop.");
+        return;
+    }
+    RECT r = active->desktop.screen;
+    if (!CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, overlayClass,
+                         L"HexNotch | Screen capture", WS_POPUP | WS_CLIPCHILDREN, r.left, r.top,
+                         width(r), height(r), nullptr, nullptr, GetModuleHandleW(nullptr),
+                         &*active)) {
+        error(nullptr, L"Could not open the screen capture overlay.");
+        return;
+    }
+    active->pointer = active->mouse();
+    active->layout();
+    ShowWindow(active->window, SW_SHOW);
+    activate(active->window);
+    std::unique_ptr<PinnedImage> pinned;
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        bool handled = active && active->window && msg.message == WM_KEYDOWN &&
+                       GetAncestor(msg.hwnd, GA_ROOT) == active->window && active->key(msg.wParam);
+        if (!handled) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (active && !active->window) {
+            pinned = std::move(active->pin);
+            active.reset();
+        }
+        if (!active && (!pinned || !pinned->window))
+            break;
+    }
+}
+} // namespace
+} // namespace snip
+
+extern "C" void hexnotch_snip(unsigned surface, unsigned ink, unsigned accent, int rounded) {
+    if (snip::selecting.exchange(true))
+        return;
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const auto com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token{};
+    if (Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok) {
+        const bool buffered = SUCCEEDED(BufferedPaintInit());
+        try {
+            snip::run({surface, ink, accent, rounded != 0});
+        } catch (...) {
+            snip::error(nullptr, L"Could not complete the screen capture.");
+        }
+        if (buffered)
+            BufferedPaintUnInit();
+        Gdiplus::GdiplusShutdown(token);
+    } else {
+        snip::selecting.store(false);
+        snip::error(nullptr, L"Could not start the screen capture.");
+    }
+    if (SUCCEEDED(com))
+        CoUninitialize();
+}

@@ -22,9 +22,11 @@ const SETTINGS: usize = 1;
 const QUIT: usize = 2;
 const NORMAL: usize = 3;
 const MINIMAL: usize = 4;
+const SNIP: usize = 5;
 const DISPLAY_FIRST: usize = 100;
 
 pub enum Command {
+    Snip,
     Settings,
     Quit,
     Display(Option<String>),
@@ -187,6 +189,7 @@ impl Tray {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
             self.menu_open.set(true);
+            let _ = AppendMenuW(menu, MF_STRING, SNIP, w!("Capture screen &region"));
             let _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("&Settings"));
             if let Err(error) = append_mode_menu(menu, minimal) {
                 crate::diagnostic_error!("Could not create the tray notch mode menu: {error}");
@@ -234,6 +237,7 @@ impl Tray {
             let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             self.menu_open.set(false);
             let command = match selected.0 as usize {
+                SNIP => Command::Snip,
                 SETTINGS => Command::Settings,
                 QUIT => Command::Quit,
                 NORMAL => Command::Minimal(false),
