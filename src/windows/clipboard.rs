@@ -1,6 +1,7 @@
 use std::{
     cell::Cell,
-    ffi::OsString,
+    ffi::{OsString, c_void},
+    mem::MaybeUninit,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::PathBuf,
     rc::Rc,
@@ -15,8 +16,10 @@ use windows::Win32::{
             OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener,
             SetClipboardData,
         },
+        Diagnostics::Debug::ReadProcessMemory,
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
+        Threading::GetCurrentProcess,
     },
     UI::{
         Input::KeyboardAndMouse::{
@@ -201,13 +204,8 @@ impl Watch {
         self.pending.set(false);
     }
 
-    pub fn read(&self) -> Result<Option<Payload>> {
-        if !self.pending.get() {
-            return Ok(None);
-        }
-        let _open = Open::new(self.hwnd)?;
-        self.pending.set(false);
-        Ok(read_open())
+    pub fn take_pending(&self) -> bool {
+        self.pending.replace(false)
     }
 
     pub fn remember_foreground(&self) {
@@ -262,7 +260,7 @@ impl Watch {
 
     fn publish(&self, formats: Vec<(u32, ClipboardMemory)>, expected: u32) -> Result<u32> {
         let marker = ClipboardMemory::new(&[1])?;
-        let _open = Open::new(self.hwnd)?;
+        let _open = Open::new(Some(self.hwnd))?;
         if expected != sequence() {
             return Err(windows::core::Error::from(
                 windows::Win32::Foundation::E_ABORT,
@@ -618,8 +616,8 @@ fn registered(name: &str) -> u32 {
 struct Open;
 
 impl Open {
-    fn new(hwnd: HWND) -> Result<Self> {
-        unsafe { OpenClipboard(Some(hwnd))? };
+    fn new(hwnd: Option<HWND>) -> Result<Self> {
+        unsafe { OpenClipboard(hwnd)? };
         Ok(Self)
     }
 }
@@ -632,6 +630,13 @@ impl Drop for Open {
 
 fn available(format: u32) -> bool {
     format != 0 && unsafe { IsClipboardFormatAvailable(format).is_ok() }
+}
+
+// A clipboard owner can render a format on demand. Keep that wait and the
+// subsequent copies off the event loop. The calling thread opens and closes it.
+pub fn read_history() -> Result<Option<Payload>> {
+    let _open = Open::new(None)?;
+    Ok(read_open())
 }
 
 fn read_open() -> Option<Payload> {
@@ -680,20 +685,52 @@ fn bytes(format: u32, max: usize) -> Option<Vec<u8>> {
     if !available(format) {
         return None;
     }
-    unsafe {
-        let handle = HGLOBAL(GetClipboardData(format).ok()?.0);
-        let len = GlobalSize(handle);
-        if len == 0 || len > max {
-            return None;
-        }
-        let data = GlobalLock(handle);
-        if data.is_null() {
-            return None;
-        }
-        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec();
-        let _ = GlobalUnlock(handle);
-        Some(bytes)
+    let handle = HGLOBAL(unsafe { GetClipboardData(format) }.ok()?.0);
+    copy_global_bytes(handle, max)
+}
+
+fn copy_global_bytes(handle: HGLOBAL, max: usize) -> Option<Vec<u8>> {
+    let len = unsafe { GlobalSize(handle) };
+    if len == 0 || len > max {
+        return None;
     }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).ok()?;
+    let source = unsafe { GlobalLock(handle) };
+    if source.is_null() {
+        return None;
+    }
+    let copied = read_clipboard_buffer(source, &mut bytes.spare_capacity_mut()[..len]);
+    let _ = unsafe { GlobalUnlock(handle) };
+    if !copied {
+        return None;
+    }
+    // Windows filled exactly the reserved prefix.
+    unsafe { bytes.set_len(len) };
+    Some(bytes)
+}
+
+fn read_clipboard_buffer(source: *const c_void, output: &mut [MaybeUninit<u8>]) -> bool {
+    let len = output.len();
+    let destination = output.as_mut_ptr();
+    // The CF_DIB address in the crash dump overlapped our destination.
+    // Reject aliases and let Windows
+    // probe the remaining foreign memory instead of creating a Rust slice.
+    if source.addr().abs_diff(destination.addr()) < len {
+        return false;
+    }
+    let mut read = 0;
+    let copied = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            source,
+            destination.cast(),
+            len,
+            Some(&mut read),
+        )
+        .is_ok()
+    };
+    copied && read == len
 }
 
 fn read_paths() -> Option<Vec<PathBuf>> {
@@ -781,6 +818,22 @@ mod tests {
         }
         drop(enc);
         bytes
+    }
+
+    #[test]
+    fn clipboard_copy_rejects_reused_and_unreadable_addresses() {
+        let mut output = [MaybeUninit::uninit(); 8];
+        let address = output.as_ptr().cast::<c_void>();
+        assert!(!read_clipboard_buffer(address, &mut output));
+        assert!(!read_clipboard_buffer(
+            std::ptr::without_provenance(1),
+            &mut output,
+        ));
+
+        let original = b"CF_DIB test buffer";
+        let memory = ClipboardMemory::new(original).unwrap();
+        assert_eq!(copy_global_bytes(memory.0, 1024).unwrap(), original);
+        assert!(copy_global_bytes(memory.0, 4).is_none());
     }
 
     #[test]

@@ -632,60 +632,55 @@ impl Clipboard {
                 cx.spawn_in(window, async move |notch, cx| {
                     let executor = cx.background_executor().clone();
                     while changes.recv().await.is_ok() {
-                        let Ok((epoch, persistent)) = notch.update(cx, |notch, _| {
-                            (
-                                notch.clipboard.capture_epoch,
-                                notch.clipboard.options.persistent,
-                            )
+                        let Ok(request) = notch.update(cx, |notch, _| {
+                            let clipboard = &notch.clipboard;
+                            clipboard
+                                .watch
+                                .as_ref()
+                                .filter(|watch| watch.take_pending())?;
+                            Some((clipboard.capture_epoch, clipboard.options.persistent))
                         }) else {
-                            return;
+                            break;
                         };
-                        for attempt in 0..4 {
-                            let Ok(read) = notch.update(cx, |notch, _| {
-                                let clipboard = &notch.clipboard;
-                                clipboard
-                                    .watch
-                                    .as_ref()
-                                    .filter(|_| clipboard.capture_epoch == epoch)
-                                    .map_or(Ok(None), |watch| watch.read())
-                            }) else {
-                                return;
-                            };
-                            match read {
-                                Ok(Some(payload)) => {
-                                    let prepared = executor
-                                        .spawn(
-                                            async move { Prepared::prepare(payload, persistent) },
-                                        )
-                                        .await;
-                                    if let Some(prepared) = prepared {
-                                        let _ = notch.update(cx, |notch, cx| {
-                                            if notch.clipboard.capture_epoch == epoch {
-                                                let clipboard = &mut notch.clipboard;
-                                                if clipboard.history.insert(
-                                                    prepared,
-                                                    clipboard.options.limit() as usize,
-                                                    MAX_BYTES,
-                                                ) {
-                                                    clipboard.save_history(cx);
-                                                } else {
-                                                    notch.clipboard_message(
-                                                        "Clipboard history is full",
-                                                        cx,
-                                                    );
-                                                }
-                                                cx.notify();
-                                            }
-                                        });
+                        let Some((epoch, persistent)) = request else {
+                            continue;
+                        };
+                        let worker = executor.clone();
+                        let prepared = executor
+                            .spawn(async move {
+                                for attempt in 0..4 {
+                                    match native::read_history() {
+                                        Ok(payload) => {
+                                            return payload.and_then(|data| {
+                                                Prepared::prepare(data, persistent)
+                                            });
+                                        }
+                                        Err(_) if attempt < 3 => {
+                                            worker.timer(Duration::from_millis(35)).await;
+                                        }
+                                        Err(_) => break,
                                     }
-                                    break;
                                 }
-                                Ok(None) => break,
-                                Err(_) if attempt < 3 => {
-                                    executor.timer(Duration::from_millis(35)).await
+                                None
+                            })
+                            .await;
+                        if let Some(prepared) = prepared {
+                            let _ = notch.update(cx, |notch, cx| {
+                                let clipboard = &mut notch.clipboard;
+                                if clipboard.capture_epoch != epoch {
+                                    return;
                                 }
-                                Err(_) => break,
-                            }
+                                if clipboard.history.insert(
+                                    prepared,
+                                    clipboard.options.limit() as usize,
+                                    MAX_BYTES,
+                                ) {
+                                    clipboard.save_history(cx);
+                                } else {
+                                    notch.clipboard_message("Clipboard history is full", cx);
+                                }
+                                cx.notify();
+                            });
                         }
                     }
                 })
