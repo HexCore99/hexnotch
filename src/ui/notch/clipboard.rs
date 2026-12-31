@@ -29,9 +29,12 @@ use crate::windows::clipboard::{self as native, GifData, ImageKind, Payload, Wat
 
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(3);
-const GRID_COLUMNS: usize = 3;
-const GRID_GAP: f32 = 5.;
-const CARD_HEIGHT: f32 = 72.;
+// Fit whole rows under the toolbar at the user's chosen notch height.
+fn row_height(available: f32, images: bool) -> f32 {
+    let target = if images { 69. } else { 44. };
+    let rows = (available / target).round().max(1.);
+    (available / rows).clamp(34., target + 8.)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Category {
@@ -1095,7 +1098,9 @@ impl Notch {
                 let restored = match item {
                     Some(Restored::Payload(data)) => watch.restore(&data, sequence),
                     Some(Restored::Gif(transfer)) => watch.copy_gif(transfer, sequence),
-                    None if whatsapp => return n.clipboard_message("Couldn’t encode video for WhatsApp", cx),
+                    None if whatsapp => {
+                        return n.clipboard_message("Couldn’t encode video for WhatsApp", cx);
+                    }
                     None => return n.clipboard_message("Couldn’t load image", cx),
                 };
                 let Ok(restored) = restored else {
@@ -1126,6 +1131,9 @@ impl Notch {
         let entries = clipboard
             .history
             .filtered(clipboard.category, clipboard.search.read(cx).value());
+        let status = clipboard.status.or(clipboard
+            .storage_error
+            .then_some("Couldn't update clipboard history on disk"));
         let list = if entries.is_empty() {
             super::filters::empty(
                 theme,
@@ -1143,31 +1151,25 @@ impl Notch {
                 },
             )
         } else {
-            let width =
-                (body_width - crate::ui::scrollbar::GUTTER - GRID_GAP * (GRID_COLUMNS - 1) as f32)
-                    / GRID_COLUMNS as f32;
-            let notch = cx.entity();
-            let rows = uniform_list(
-                "clipboard-list",
-                entries.len().div_ceil(GRID_COLUMNS),
-                move |range, window, cx| {
-                    let view = notch.read(cx);
-                    let history = &view.clipboard.history;
-                    range
-                        .map(|row| {
-                            let tiles = entries.iter().skip(row * GRID_COLUMNS).take(GRID_COLUMNS);
-                            div()
-                                .w_full()
-                                .h(px(CARD_HEIGHT + GRID_GAP))
-                                .flex()
-                                .gap(px(GRID_GAP))
-                                .children(tiles.map(|&i| {
-                                    view.clipboard_row(&history.entries[i], width, &notch, window)
-                                }))
-                        })
-                        .collect()
-                },
+            let clip_height = row_height(
+                height - 48. - if status.is_some() { 24. } else { 0. },
+                clipboard.category == Category::Images,
             );
+            let notch = cx.entity();
+            let rows = uniform_list("clipboard-list", entries.len(), move |range, window, cx| {
+                let view = notch.read(cx);
+                let history = &view.clipboard.history;
+                range
+                    .map(|row| {
+                        div().w_full().h(px(clip_height)).child(view.clipboard_row(
+                            &history.entries[entries[row]],
+                            clip_height,
+                            &notch,
+                            window,
+                        ))
+                    })
+                    .collect()
+            });
             let handle = clipboard.scroll.0.borrow().base_handle.clone();
             clipboard.wheel.advance(&handle, window, cx);
             clipboard.wheel.wrap(
@@ -1228,13 +1230,15 @@ impl Notch {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(clipboard.search.clone()))
                     .child(filters)
                     .child(
                         div()
                             .flex()
-                            .gap(px(3.))
+                            .flex_none()
+                            .items_center()
+                            .gap(px(1.))
                             .child(
                                 button(
                                     theme,
@@ -1278,73 +1282,86 @@ impl Notch {
                             ),
                     ),
             )
-            .when_some(
-                clipboard.status.or(clipboard
-                    .storage_error
-                    .then_some("Couldn't update clipboard history on disk")),
-                |panel, status| {
-                    panel.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme.warning()))
-                            .child(status),
-                    )
-                },
-            )
+            .when_some(status, |panel, status| {
+                panel.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.warning()))
+                        .child(status),
+                )
+            })
             .child(clipboard.reveal.apply(list, window, cx))
     }
 
     fn clipboard_row(
         &self,
         entry: &Entry,
-        body_width: f32,
+        height: f32,
         entity: &Entity<Self>,
         window: &Window,
     ) -> Stateful<Div> {
         let theme = self.palette;
         let id = entry.id;
-        let kind = entry.data.category.kind();
-        let text_card = entry.data.category == Category::Text;
+        let category = entry.data.category;
         let symbol = match entry.data.category {
             Category::Links => "open-external.svg",
             Category::Files => "search-folder.svg",
             Category::Images => "search-image.svg",
             _ => "search-document.svg",
         };
-        let tint = crate::icons::color(symbol, theme.light());
         let title = entry.data.title.clone();
         let missing = entry.data.missing;
+        let preview = if let Some(thumbnail) = &entry.thumbnail {
+            let h = height - 11.;
+            let w = (h * 1.85).min(118.);
+            div()
+                .flex_none()
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(5.))
+                .overflow_hidden()
+                .bg(rgba(theme.overlay(0x10)))
+                .child(
+                    img(self.list_images.visible(Page::Clipboard, thumbnail.clone()))
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+        } else {
+            div()
+                .flex_none()
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(theme.icon(symbol, 17.))
+        };
+
         div()
             .id(("clipboard-row", id))
+            .group("clip-row")
             .when(self.clipboard.dragging == Some(id), |row| row.opacity(0.62))
-            .relative()
-            .w(px(body_width))
-            .h(px(CARD_HEIGHT))
+            .w_full()
+            .h(px(height - 3.))
             .flex_none()
             .flex()
-            .items_start()
-            .gap(px(3.))
-            .rounded(px(12.))
-            .bg(rgb(theme.card))
+            .items_center()
+            .rounded(px(9.))
             .text_color(rgb(theme.ink()))
-            .border_1()
-            .border_color(rgba(theme.overlay(0x16)))
-            .when(entry.pinned, |d| {
-                d.border_color(rgba(theme.accent() << 8 | 0x99))
-            })
-            .overflow_hidden()
-            .hover(|row| row.bg(rgb(theme.hover)).border_color(rgb(theme.accent())))
+            .bg(rgb(theme.card))
+            .hover(|row| row.bg(rgb(theme.hover)))
             .child(
                 div()
                     .id(("paste-clipboard", id))
                     .flex_1()
                     .min_w_0()
-                    .relative()
-                    .when(entry.thumbnail.is_none(), |d| d.px(px(9.)).pt(px(5.)))
                     .h_full()
-                    .group("clipboard-content")
+                    .flex()
+                    .items_center()
+                    .pl(px(9.))
+                    .gap(px(9.))
                     .cursor_pointer()
+                    .tooltip(crate::ui::settings::tip("Click to paste · Drag to copy"))
                     .on_mouse_down(
                         MouseButton::Left,
                         window.listener_for(entity, move |notch, event: &MouseDownEvent, _, _| {
@@ -1363,71 +1380,41 @@ impl Notch {
                             }
                         }),
                     )
-                    .when(entry.thumbnail.is_none(), |d| {
-                        d.child(
-                            div()
-                                .h(px(21.))
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .pr(px(40.))
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(tint))
-                                .child(theme.icon(symbol, 13.).flex_none())
-                                .child(div().flex_1().min_w_0().child(drag_caption(kind))),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::NORMAL)
-                                .when(text_card, |text| {
-                                    text.whitespace_normal().line_height(px(14.)).line_clamp(3)
-                                })
-                                .when(!text_card, |text| text.truncate())
-                                .child(title.clone()),
-                        )
-                    })
-                    .when_some(entry.thumbnail.clone(), |row, thumbnail| {
-                        row.h(px(CARD_HEIGHT - 2.))
-                            .child(
-                                img(self.list_images.visible(Page::Clipboard, thumbnail))
-                                    .size_full()
-                                    .object_fit(ObjectFit::Cover),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .w_full()
-                                    .h(px(29.))
-                                    .bg(gpui::rgba((theme.card << 8) | 0xee))
-                                    .flex()
-                                    .items_center()
-                                    .pl(px(5.))
-                                    .pr(px(52.))
-                                    .text_size(px(10.))
-                                    .child(drag_caption(title)),
-                            )
-                    })
+                    .child(preview)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_size(px(13.))
+                            .line_height(px(16.))
+                            .when(category == Category::Text, |d| {
+                                d.whitespace_normal().line_clamp(2)
+                            })
+                            .when(category != Category::Text, |d| d.truncate())
+                            .when(category == Category::Images, |d| {
+                                d.text_color(rgb(theme.muted())).text_size(px(12.))
+                            })
+                            .child(title),
+                    )
                     .when(missing != 0, |row| {
                         row.child(
                             div()
+                                .flex_none()
                                 .text_size(px(11.))
                                 .text_color(rgb(theme.warning()))
                                 .child(format!("{missing} unavailable")),
                         )
                     }),
             )
+            // Reserve a stable hit area so revealing controls cannot reflow a clip.
             .child(
                 div()
-                    .absolute()
-                    .occlude()
-                    .right(px(4.))
-                    .top(px(4.))
+                    .flex_none()
                     .flex()
-                    .gap(px(1.))
+                    .items_center()
+                    .gap(px(2.))
+                    .px(px(5.))
                     .child(
                         button(
                             theme,
@@ -1470,31 +1457,6 @@ impl Notch {
     }
 }
 
-// Swap the label in place so hovering never shifts the preview or its controls.
-fn drag_caption(label: impl Into<SharedString>) -> Div {
-    div()
-        .relative()
-        .min_w_0()
-        .w_full()
-        .child(
-            div()
-                .truncate()
-                .group_hover("clipboard-content", |s| s.opacity(0.))
-                .child(label.into()),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .truncate()
-                .opacity(0.)
-                .group_hover("clipboard-content", |s| s.opacity(1.))
-                .child("Click to paste · Drag to copy"),
-        )
-}
-
 fn file_title(paths: &[PathBuf]) -> String {
     let names = paths
         .iter()
@@ -1520,20 +1482,32 @@ fn button(
     small: bool,
     active: bool,
 ) -> Stateful<Div> {
+    let accent = crate::icons::color(icon, theme.light());
     div()
         .id(label)
         .tooltip(crate::ui::settings::tip(label))
         .flex_none()
-        .size(px(if small { 21. } else { 30. }))
+        .size(px(if small { 25. } else { 30. }))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .rounded(px(if small { 7. } else { 10. }))
-        .when(!small, |d| d.bg(rgb(theme.card)))
-        .when(active, |d| d.bg(rgb(theme.selected)))
-        .hover(|d| d.bg(rgb(theme.hover)))
-        .child(theme.icon(icon, if small { 13. } else { 15. }))
+        .rounded(px(8.))
+        .when(small && !active, |d| {
+            d.invisible().group_hover("clip-row", |d| d.visible())
+        })
+        .when(active && !small, |d| d.bg(rgb(theme.selected)))
+        .hover(|d| d.bg(rgb(theme.control)))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(if small { 14. } else { 16. }))
+                .text_color(rgb(if small || active {
+                    accent
+                } else {
+                    theme.muted()
+                })),
+        )
 }
 
 #[cfg(test)]
