@@ -35,7 +35,7 @@ fn main() {
             .compile("hexnotch_snip");
         for library in [
             "uxtheme", "gdiplus", "comdlg32", "gdi32", "user32", "ole32", "shcore", "shell32",
-            "uuid", "dwmapi", "comctl32",
+            "uuid",
         ] {
             println!("cargo:rustc-link-lib={library}");
         }

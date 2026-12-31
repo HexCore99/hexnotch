@@ -1,26 +1,38 @@
 use crate::appearance::{Background, Corners};
 use crate::windows::meter::text::TextRaster;
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+use std::{
+    ffi::{OsString, c_void},
+    os::windows::ffi::OsStringExt,
+    path::PathBuf,
+};
 use windows::{
     Win32::Foundation::SIZE,
     core::{PCWSTR, Result},
 };
 
 mod toast;
+pub use toast::handle_activation;
+pub(super) use toast::{PREFIX as FOLDER_PROTOCOL, open_folder};
 
 // Mirrors snip::Host. The entire native loop, including pins, runs on this thread.
 #[repr(C)]
 struct Host {
     renderer: *mut std::ffi::c_void,
-    notify: unsafe extern "C" fn(PCWSTR, PCWSTR),
+    notify: unsafe extern "C" fn(PCWSTR, PCWSTR, PCWSTR),
     render: unsafe extern "C" fn(*mut std::ffi::c_void, PCWSTR, f32, u32, *mut SIZE) -> *mut u32,
+    events: *const c_void,
+    request: unsafe extern "C" fn(*const c_void, usize, PCWSTR) -> bool,
+    shelf_enabled: bool,
+    fullscreen: bool,
 }
 
 unsafe extern "C" {
     fn hexnotch_snip(surface: u32, ink: u32, accent: u32, rounded: i32, host: &Host);
     fn hexnotch_snip_preferences(fields: &mut Fields, write: i32) -> i32;
     fn hexnotch_snip_preview(pattern: PCWSTR, output: *mut u16, count: usize);
-    fn hexnotch_snip_tool(index: usize, output: *mut u16, count: usize) -> bool;
+    fn hexnotch_snip_key_count() -> usize;
+    fn hexnotch_snip_key(index: usize, code: u32, info: *mut KeyInfo);
+    fn hexnotch_snip_tools(output: *mut Tool, capacity: usize) -> usize;
 }
 
 #[derive(Default)]
@@ -75,7 +87,56 @@ unsafe extern "C" fn draw(
     .unwrap_or_default()
 }
 
-pub fn start(background: Background, corners: Corners) {
+pub enum Request {
+    Settings(ResumeCapture),
+    Shelf(PathBuf),
+}
+
+// Dropping the guard on settings close (or a failed open) resumes the same crop.
+pub struct ResumeCapture(usize);
+
+impl Drop for ResumeCapture {
+    fn drop(&mut self) {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{PostMessageW, WM_APP},
+        };
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.0 as *mut c_void)),
+                WM_APP + 1,
+                Default::default(),
+                Default::default(),
+            );
+        }
+    }
+}
+
+// The sender lives on the capture thread for the duration of hexnotch_snip.
+// Paths must be owned before returning to the native window procedure.
+unsafe extern "C" fn request(events: *const c_void, overlay: usize, file: PCWSTR) -> bool {
+    std::panic::catch_unwind(|| {
+        let event = if file.is_null() {
+            Request::Settings(ResumeCapture(overlay))
+        } else {
+            Request::Shelf(PathBuf::from(OsString::from_wide(unsafe {
+                file.as_wide()
+            })))
+        };
+        unsafe { &*events.cast::<async_channel::Sender<Request>>() }
+            .try_send(event)
+            .is_ok()
+    })
+    .unwrap_or(false)
+}
+
+pub fn start(
+    background: Background,
+    corners: Corners,
+    shelf_enabled: bool,
+    fullscreen: bool,
+) -> async_channel::Receiver<Request> {
+    let (events, receiver) = async_channel::unbounded::<Request>();
     let (surface, ink, accent) = (background.color(), background.ink(), background.accent());
     let rounded = i32::from(corners == Corners::Rounded);
     // Native windows, their DirectWrite resources and their message loop belong to this worker.
@@ -87,20 +148,27 @@ pub fn start(background: Background, corners: Corners) {
                 renderer: (&raw mut captions).cast(),
                 notify: toast::publish,
                 render: draw,
+                events: (&raw const events).cast(),
+                request,
+                shelf_enabled,
+                fullscreen,
             };
             unsafe { hexnotch_snip(surface, ink, accent, rounded, &host) }
         })
     {
         crate::diagnostic_error!("Could not start screen capture: {error}");
     }
+    receiver
 }
 
+const KEY_CAPACITY: usize = 80;
 #[repr(C)]
 struct Fields {
     folder: [u16; 32768],
     pattern: [u16; 161],
     hidden: u32,
     direct: u32,
+    keys: [u32; KEY_CAPACITY],
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -109,6 +177,7 @@ pub struct Preferences {
     pub pattern: String,
     pub hidden: u32,
     pub direct: bool,
+    pub keys: [u32; KEY_CAPACITY],
 }
 
 fn trim_zero(buffer: &[u16]) -> &[u16] {
@@ -122,6 +191,7 @@ impl Preferences {
             pattern: [0; 161],
             hidden: 0,
             direct: 0,
+            keys: [0; KEY_CAPACITY],
         };
         unsafe { hexnotch_snip_preferences(&mut fields, 0) };
         Self {
@@ -129,6 +199,7 @@ impl Preferences {
             pattern: String::from_utf16_lossy(trim_zero(&fields.pattern)),
             hidden: fields.hidden,
             direct: fields.direct != 0,
+            keys: fields.keys,
         }
     }
 
@@ -139,6 +210,7 @@ impl Preferences {
             pattern: [0; 161],
             hidden: self.hidden,
             direct: self.direct.into(),
+            keys: self.keys,
         };
         let folder = self.folder.as_os_str().encode_wide().collect::<Vec<_>>();
         let pattern = self.pattern.encode_utf16().collect::<Vec<_>>();
@@ -166,14 +238,72 @@ pub fn preview(pattern: &str) -> String {
     String::from_utf16_lossy(trim_zero(&result))
 }
 
-pub fn tools() -> Vec<String> {
-    (0..32)
-        .map_while(|index| {
-            let mut name = [0; 64];
-            unsafe { hexnotch_snip_tool(index, name.as_mut_ptr(), name.len()) }
-                .then(|| String::from_utf16_lossy(trim_zero(&name)))
-        })
-        .collect()
+#[repr(C)]
+struct KeyInfo {
+    name: [u16; 64],
+    group: [u16; 32],
+    label: [u16; 64],
+    default: u32,
+    context: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Shortcut {
+    pub title: String,
+    pub group: String,
+    pub label: String,
+    pub default: u32,
+    pub context: u32,
+}
+
+impl Preferences {
+    pub fn shortcuts(&self) -> Vec<Shortcut> {
+        let count = unsafe { hexnotch_snip_key_count() };
+        assert!(count <= KEY_CAPACITY);
+        (0..count)
+            .map(|i| {
+                let mut item = KeyInfo {
+                    name: [0; 64],
+                    group: [0; 32],
+                    label: [0; 64],
+                    default: 0,
+                    context: 0,
+                };
+                unsafe { hexnotch_snip_key(i, self.keys[i], &mut item) };
+                let text = |v: &[u16]| String::from_utf16_lossy(trim_zero(v));
+                Shortcut {
+                    title: text(&item.name),
+                    group: text(&item.group),
+                    label: text(&item.label),
+                    default: item.default,
+                    context: item.context,
+                }
+            })
+            .collect()
+    }
+}
+
+#[repr(C)]
+pub struct Tool {
+    name: [u16; 64],
+    pub pixels: [u8; 40 * 40 * 4],
+}
+
+impl Tool {
+    pub fn name(&self) -> String {
+        String::from_utf16_lossy(trim_zero(&self.name))
+    }
+}
+
+pub fn tools() -> Vec<Tool> {
+    let mut tools = Vec::with_capacity(32);
+    tools.resize_with(32, || Tool {
+        name: [0; 64],
+        pixels: [0; 40 * 40 * 4],
+    });
+    let count = unsafe { hexnotch_snip_tools(tools.as_mut_ptr(), tools.len()) };
+    tools.truncate(count);
+    tools
 }
 
 #[cfg(test)]
@@ -181,8 +311,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn display_picker_is_separate_from_customizable_edit_tools() {
-        let names = tools();
+    fn all_capture_actions_have_unique_defaults_within_their_keyboard_context() {
+        let prefs = Preferences::load();
+        let items = prefs.shortcuts();
+        assert!(items.len() >= 55);
+        for (index, item) in items.iter().enumerate() {
+            assert!(!item.title.is_empty() && !item.group.is_empty());
+            assert!(
+                prefs.keys[index] == 0 || !item.label.is_empty(),
+                "{}",
+                item.title
+            );
+            if item.default != 0 {
+                assert!(
+                    items[..index]
+                        .iter()
+                        .all(|other| item.default != other.default
+                            || item.context & other.context == 0),
+                    "{}",
+                    item.title
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_icons_and_shortcuts_follow_the_native_command_order() {
+        let tools = tools();
+        let names: Vec<_> = tools.iter().map(Tool::name).collect();
+        assert_eq!(names.last().unwrap(), "Add to Shelf");
+        assert!(
+            tools
+                .iter()
+                .all(|tool| tool.pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0))
+        );
         assert!(names.iter().any(|n| n == "Text"));
         assert!(names.iter().any(|n| n == "Save PNG"));
         assert!(

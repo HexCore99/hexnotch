@@ -1,4 +1,4 @@
-use crate::ui::button::PressFeedback;
+use crate::ui::{button::PressFeedback, notifications::render_image};
 use std::{
     collections::HashSet,
     fs, io,
@@ -21,6 +21,8 @@ const REFRESH_INTERVAL: Duration = Duration::from_millis(750);
 
 struct FileIcon {
     folder: bool,
+    thumbnail: bool,
+    modified: Option<std::time::SystemTime>,
     image: Option<Arc<RenderImage>>,
 }
 
@@ -35,6 +37,7 @@ pub(super) struct Shelf {
     items: Vec<Item>,
     selected: HashSet<usize>,
     next_id: usize,
+    pub(super) preview: Option<usize>,
     refresh: Option<Task<()>>,
     mode: TransferMode,
     status: Option<&'static str>,
@@ -64,6 +67,7 @@ impl Shelf {
     }
 
     fn prune(&mut self, missing: &HashSet<usize>) {
+        self.preview = self.preview.filter(|id| !missing.contains(id));
         self.items.retain(|item| !missing.contains(&item.id));
         self.selected.retain(|id| !missing.contains(id));
     }
@@ -112,16 +116,60 @@ fn path_is_missing(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
+// Only decode PNG files on the shelf worker. Never read a cloud placeholder
+// just because the shelf is visible, and bound the peak cost of large captures.
+fn png_preview(path: &Path, metadata: &fs::Metadata) -> Option<Arc<RenderImage>> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    if !metadata.is_file()
+        || !path.extension()?.eq_ignore_ascii_case("png")
+        || metadata.file_attributes()
+            & (FILE_ATTRIBUTE_OFFLINE.0
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0
+                | FILE_ATTRIBUTE_REPARSE_POINT.0)
+            != 0
+    {
+        return None;
+    }
+    let mut reader = image::ImageReader::open(path).ok()?;
+    reader.set_format(image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32768);
+    limits.max_image_height = Some(32768);
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    let bounded = if image.width() > 512 || image.height() > 256 {
+        image.thumbnail(512, 256)
+    } else {
+        image
+    };
+    Some(render_image(bounded.into_rgba8()))
+}
+
 fn load_file_icon(path: &Path, metadata: &fs::Metadata) -> FileIcon {
     use std::os::windows::fs::FileTypeExt;
-
+    let preview = png_preview(path, metadata);
     FileIcon {
         folder: metadata.is_dir() || metadata.file_type().is_symlink_dir(),
-        image: read_file_icon(path).and_then(|pixels| render_icon_pixels(&pixels)),
+        thumbnail: preview.is_some(),
+        modified: metadata.modified().ok(),
+        image: preview
+            .or_else(|| read_file_icon(path).and_then(|pixels| render_icon_pixels(&pixels))),
     }
 }
 
 impl Notch {
+    pub(super) fn add_to_shelf(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.shelf.preview = None;
+        self.shelf.add(paths);
+        self.shelf.status = None;
+        self.finish_shelf_intake(true, cx);
+        self.refresh_shelf(cx);
+    }
+
     pub(super) fn shelf_drop(&mut self, event: DropEvent, window: &Window, cx: &mut Context<Self>) {
         if !matches!(event, DropEvent::Entered) {
             let inside = crate::windows::window::cursor_in_client_bounds(
@@ -146,10 +194,7 @@ impl Notch {
             }
             DropEvent::Left => self.finish_shelf_intake(false, cx),
             DropEvent::Dropped(paths) if self.appearance.read(cx).page_visible(Page::FileShelf) => {
-                self.shelf.add(paths);
-                self.shelf.status = None;
-                self.finish_shelf_intake(true, cx);
-                self.refresh_shelf(cx);
+                self.add_to_shelf(paths, cx);
             }
             _ => self.finish_shelf_intake(false, cx),
         }
@@ -160,6 +205,7 @@ impl Notch {
             self.refresh_shelf(cx);
             return;
         }
+        self.shelf.preview = None;
         self.shelf.refresh = None;
         self.shelf.selected = Default::default();
         self.shelf.gesture = None;
@@ -185,7 +231,13 @@ impl Notch {
                         .shelf
                         .items
                         .iter()
-                        .map(|item| (item.id, item.path.clone(), item.icon.is_none()))
+                        .map(|item| {
+                            (
+                                item.id,
+                                item.path.clone(),
+                                item.icon.as_ref().map(|icon| icon.modified),
+                            )
+                        })
                         .collect::<Vec<_>>()
                 }) else {
                     break;
@@ -198,9 +250,9 @@ impl Notch {
                     .spawn(async move {
                         let mut missing = HashSet::new();
                         let mut icons = Vec::new();
-                        for (id, path, needs_icon) in items {
+                        for (id, path, loaded) in items {
                             match fs::symlink_metadata(&path) {
-                                Ok(metadata) if needs_icon => {
+                                Ok(metadata) if loaded != Some(metadata.modified().ok()) => {
                                     icons.push((id, load_file_icon(&path, &metadata)))
                                 }
                                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -351,6 +403,69 @@ impl Notch {
 
         let shelf = &self.shelf;
         let body_width = (width - 2.0 * PAGE_ARROW_WIDTH).max(1.0);
+        if shelf.incoming.is_none()
+            && let Some(id) = shelf.preview
+            && let Some(item) = shelf.items.iter().find(|item| item.id == id)
+            && let Some(icon) = item.icon.as_ref().filter(|icon| icon.thumbnail)
+            && let Some(image) = &icon.image
+        {
+            let name = item
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let close = cx.listener(|view, _, _, cx| {
+                view.shelf.preview = None;
+                cx.notify();
+            });
+            return div()
+                .id("file-shelf")
+                .w(px(body_width))
+                .h(px(height))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .py(px(5.))
+                .gap(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.ink()))
+                                .child(name),
+                        )
+                        .child(shelf_button(theme, "Back", false, true).on_press(close)),
+                )
+                .child(
+                    div()
+                        .id("shelf-image-preview")
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .rounded_md()
+                        .overflow_hidden()
+                        .bg(rgb(theme.card))
+                        .cursor_pointer()
+                        .child(
+                            img(self.list_images.visible(Page::FileShelf, image.clone()))
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .on_click(cx.listener(|notch, _, _, cx| {
+                            notch.shelf.preview = None;
+                            cx.notify();
+                        })),
+                );
+        }
         let columns = Shelf::columns(width);
         let card_width = ((body_width - (columns - 1) as f32 * GAP) / columns as f32).floor();
         let can_drag = shelf.native.is_some() && !shelf.dragging && shelf.incoming.is_none();
@@ -569,8 +684,9 @@ impl Notch {
         let theme = self.palette;
         let selected = self.shelf.selected.contains(&id);
         let file_icon = item.icon.as_ref();
+        let thumbnail = file_icon.is_some_and(|icon| icon.thumbnail);
         let icon = if let Some(image) = file_icon.and_then(|icon| icon.image.clone()) {
-            div().size(px(36.0)).child(
+            div().size_full().child(
                 img(self.list_images.visible(Page::FileShelf, image))
                     .size_full()
                     .object_fit(ObjectFit::Contain),
@@ -639,7 +755,8 @@ impl Notch {
                     .when(can_drag, |card| card.cursor(CursorStyle::OpenHand))
                     .child(
                         div()
-                            .size(px(36.0))
+                            .when(thumbnail, |area| area.w_full().h(px(49.)))
+                            .when(!thumbnail, |area| area.size(px(36.)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -653,6 +770,20 @@ impl Notch {
                             .truncate()
                             .child(name),
                     )
+                    .when(thumbnail, |card| {
+                        card.cursor_pointer().on_click(window.listener_for(
+                            entity,
+                            move |notch, event: &ClickEvent, _, cx| {
+                                if !event.modifiers().control
+                                    && !notch.shelf.dragging
+                                    && notch.shelf.incoming.is_none()
+                                {
+                                    notch.shelf.preview = Some(id);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         window.listener_for(entity, move |notch, event: &MouseDownEvent, _, cx| {
@@ -683,8 +814,7 @@ impl Notch {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_press(window.listener_for(entity, move |notch, _, _, cx| {
                         if !notch.shelf.dragging {
-                            notch.shelf.items.retain(|item| item.id != id);
-                            notch.shelf.selected.remove(&id);
+                            notch.shelf.prune(&HashSet::from([id]));
                             notch.shelf.status = None;
                             cx.notify();
                         }
@@ -720,7 +850,7 @@ fn shelf_button(
         } else {
             theme.ink()
         }))
-        .when(label != "Select all", |d| {
+        .when(!matches!(label, "Select all" | "Back"), |d| {
             let icon = match label {
                 "Clear" => "trash.svg",
                 "Copy" => "copy.svg",
@@ -742,6 +872,22 @@ mod tests {
     use super::{Shelf, path_is_missing};
     use gpui::point;
     use std::{collections::HashSet, fs, io, path::PathBuf};
+
+    #[test]
+    fn shelf_images_are_bounded_and_invalid_png_falls_back_to_file_icon() -> io::Result<()> {
+        use super::png_preview;
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("test.PNG");
+        let fixture = image::RgbaImage::from_pixel(835, 326, image::Rgba([251, 61, 82, 255]));
+        fixture.save(&path).unwrap();
+        let thumb = png_preview(&path, &fs::metadata(&path)?).unwrap();
+        let size = thumb.size(0);
+        assert_eq!(size.width.0, 512);
+        assert!((198..=201).contains(&size.height.0));
+        fs::write(&path, b"invalid")?;
+        assert!(png_preview(&path, &fs::metadata(&path)?).is_none());
+        Ok(())
+    }
 
     #[test]
     fn stages_each_path_once_and_keeps_large_selections() {

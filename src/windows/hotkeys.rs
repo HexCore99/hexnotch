@@ -37,6 +37,7 @@ pub enum Action {
     Minimal,
     Gifs,
     Snip,
+    SnipFullscreen,
 }
 
 pub enum Event {
@@ -91,7 +92,7 @@ unsafe extern "system" fn on_escape(code: i32, message: WPARAM, data: LPARAM) ->
     // away from the focused application or installing a global Escape hotkey.
     unsafe { CallNextHookEx(None, code, message, data) }
 }
-pub const ACTIONS: [Action; 14] = [
+pub const ACTIONS: [Action; 15] = [
     Action::Expand,
     Action::Shrink,
     Action::Next,
@@ -106,6 +107,7 @@ pub const ACTIONS: [Action; 14] = [
     Action::Minimal,
     Action::Gifs,
     Action::Snip,
+    Action::SnipFullscreen,
 ];
 pub type Bindings = [Option<Chord>; ACTIONS.len()];
 // Older settings contain fewer entries. New actions keep their defaults.
@@ -151,9 +153,9 @@ pub fn default_bindings() -> Bindings {
         Action::Search => alt(32),
         Action::Clipboard => ctrl_shift(b'V'),
         Action::Gifs => ctrl_shift(b'G'),
-        Action::Snip => Some(Chord {
+        Action::Snip | Action::SnipFullscreen => Some(Chord {
             mods: MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0,
-            key: b'S'.into(),
+            key: if action == Action::Snip { b'S' } else { b'A' }.into(),
         }),
         Action::Music => ctrl_shift(b'M'),
         Action::Expand
@@ -168,6 +170,11 @@ pub fn default_bindings() -> Bindings {
 
 impl Chord {
     pub fn parse(k: &gpui::Keystroke) -> Option<Self> {
+        let chord = Self::from_keystroke(k)?;
+        chord.label().map(|_| chord)
+    }
+
+    fn from_keystroke(k: &gpui::Keystroke) -> Option<Self> {
         let m = k.modifiers;
         let mut mods = 0;
         for (enabled, flag) in [
@@ -186,6 +193,26 @@ impl Chord {
             "right" => 39,
             "down" => 40,
             "space" => 32,
+            "tab" => 9,
+            "escape" => 27,
+            "backspace" => 8,
+            "delete" => 46,
+            "home" => 36,
+            "end" => 35,
+            "pageup" => 33,
+            "pagedown" => 34,
+            "insert" => 45,
+            "," | "<" => 188,
+            "." | ">" => 190,
+            "-" | "_" => 189,
+            "=" | "+" => 187,
+            ";" | ":" => 186,
+            "/" | "?" => 191,
+            "'" | "\"" => 222,
+            "[" | "{" => 219,
+            "]" | "}" => 221,
+            "\\" | "|" => 220,
+            "`" | "~" => 192,
             "enter" => 13,
             c if c.len() == 1 && c.as_bytes()[0].is_ascii_alphanumeric() => {
                 c.as_bytes()[0].to_ascii_uppercase() as u32
@@ -195,11 +222,28 @@ impl Chord {
                     .strip_prefix('f')?
                     .parse::<u32>()
                     .ok()
-                    .filter(|n| (1..=11).contains(n))?
+                    .filter(|n| (1..=24).contains(n))?
             }
         };
-        let chord = Self { mods, key };
-        chord.label().map(|_| chord)
+        Some(Self { mods, key })
+    }
+
+    // Capture-local keys include plain letters, punctuation, navigation and
+    // function keys. They never need RegisterHotKey or its modifier restrictions.
+    pub fn capture_code(k: &gpui::Keystroke) -> Option<u32> {
+        let binding = Self::from_keystroke(k)?;
+        if binding.mods & MOD_WIN.0 != 0 {
+            return None;
+        }
+        let mut code = binding.packed();
+        if code == (MOD_SHIFT.0 << 8) | 187 {
+            code = 187;
+        }
+        Some(code)
+    }
+
+    pub fn packed(self) -> u32 {
+        self.key | self.mods << 8
     }
 
     pub fn label(self) -> Option<String> {
@@ -415,6 +459,18 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_upgrade_preserves_the_existing_capture_and_avoids_conflicts() {
+        let mut previous = default_bindings();
+        let full = Action::SnipFullscreen as usize;
+        let region = Action::Snip as usize;
+        previous[region] = previous[full];
+        let json = serde_json::to_string(&previous[..full]).unwrap();
+        let migrated = read_bindings(&mut serde_json::Deserializer::from_str(&json)).unwrap();
+        assert_eq!(migrated[region], previous[region]);
+        assert!(migrated[full].is_none());
+    }
+
+    #[test]
     fn existing_shortcut_takes_priority_over_gif_default() {
         let mut legacy = default_bindings();
         legacy[Action::Clipboard as usize] = legacy[Action::Gifs as usize];
@@ -425,6 +481,24 @@ mod tests {
             loaded[Action::Clipboard as usize],
             legacy[Action::Clipboard as usize]
         );
+    }
+
+    #[test]
+    fn capture_keys_use_the_native_virtual_key_and_modifier_bytes() {
+        for (text, expected) in [
+            ("h", b'H' as u32),
+            ("ctrl-h", 0x248),
+            ("ctrl-shift-s", 0x653),
+            ("f7", 118),
+            ("tab", 9),
+            ("shift-right", 0x427),
+            ("alt-backspace", 0x108),
+            ("ctrl-,", 0x2bc),
+            ("escape", 27),
+        ] {
+            let key = gpui::Keystroke::parse(text).unwrap();
+            assert_eq!(Chord::capture_code(&key), Some(expected), "{text}");
+        }
     }
 
     #[test]

@@ -5,13 +5,12 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <commdlg.h>
-#include <commctrl.h>
 #include <cstddef>
 #include <cstring>
-#include <dwmapi.h>
 #include <filesystem>
 #include <gdiplus.h>
 #include <shlobj.h>
@@ -21,6 +20,7 @@
 #include <optional>
 #include <shellscalingapi.h>
 #include <string>
+#include <string_view>
 #include <uxtheme.h>
 #include <vector>
 
@@ -43,7 +43,12 @@ void activate(HWND window) {
 }
 
 void notify(const wchar_t *title, const std::wstring &detail) {
-    host->notify(title, detail.c_str());
+    host->notify(title, detail.c_str(), nullptr);
+}
+
+void notifySaved(const std::wstring &file, bool shelf = false) {
+    const auto name = std::filesystem::path(file).filename().wstring();
+    host->notify(shelf ? L"Added to File Shelf" : L"Screenshot saved", name.c_str(), file.c_str());
 }
 
 bool copyImage(HWND owner, Bitmap &image) {
@@ -71,7 +76,7 @@ bool saveImage(HWND owner, Bitmap &image, const Preferences &prefs, std::wstring
     std::error_code ec;
     if (direct &&
         (name.empty() || !folder.is_absolute() || !std::filesystem::is_directory(folder, ec))) {
-        error(owner, L"Check the folder and file name in Snip settings (Ctrl+,).");
+        error(owner, L"Check the folder and file name in Snipping settings.");
         return false;
     }
     const auto &pattern = name.empty() ? defaultPattern : prefs.pattern;
@@ -112,7 +117,7 @@ bool saveImage(HWND owner, Bitmap &image, const Preferences &prefs, std::wstring
                 if (MoveFileExW(temp, path.c_str(),
                                 MOVEFILE_WRITE_THROUGH |
                                     (direct ? 0 : MOVEFILE_REPLACE_EXISTING))) {
-                    saved = path.filename().wstring();
+                    saved = path.wstring();
                     return true;
                 }
                 const auto reason = GetLastError();
@@ -124,7 +129,7 @@ bool saveImage(HWND owner, Bitmap &image, const Preferences &prefs, std::wstring
         }
         DeleteFileW(temp);
     }
-    error(owner, L"Could not save the PNG. Check the folder or use Ctrl+Shift+S for Save As.");
+    error(owner, L"Could not save the PNG. Check the folder or use Save As.");
     return false;
 }
 
@@ -132,6 +137,7 @@ struct PinnedImage {
     HWND window{};
     Image image;
     float zoom{1.f};
+    Shortcuts bindings;
 
     ~PinnedImage() {
         if (window)
@@ -195,14 +201,15 @@ struct PinnedImage {
             } else if (chosen == 2) {
                 std::wstring saved;
                 if (saveImage(window, *image, Preferences::load(), saved))
-                    notify(L"Screenshot saved", saved);
+                    notifySaved(saved);
             }
             if (chosen == 3)
                 DestroyWindow(window);
             return 0;
         }
+        case WM_SYSKEYDOWN:
         case WM_KEYDOWN:
-            if (wp == VK_ESCAPE || (wp == 'Q' && GetKeyState(VK_CONTROL) < 0)) {
+            if (auto action = bindings.match(wp); action == size_t(Tool::Close) || action == Exit) {
                 DestroyWindow(window);
                 return 0;
             }
@@ -247,9 +254,10 @@ struct Capture {
     HBRUSH textBackground{};
     HFONT textFont{};
     const Theme theme;
-    Preferences preferences{Preferences::load()};
+    Shortcuts bindings;
     std::vector<RECT> displays;
     RECT displayButton{}, settingsButton{};
+    std::wstring helpText, displayTitle;
     Desktop desktop;
     Toolbar bar;
     RECT crop{}, startingCrop{}, monitor{}, sizeBadge{}, hintBadge{};
@@ -271,7 +279,11 @@ struct Capture {
     size_t applied{};
     std::unique_ptr<PinnedImage> pin;
 
-    explicit Capture(Theme theme) : theme(theme) { bar.hidden = preferences.hidden; }
+    explicit Capture(Theme theme) : theme(theme) {
+        const auto prefs = Preferences::load();
+        bar.hidden = prefs.hidden;
+        bindings = prefs.shortcuts;
+    }
 
     ~Capture() {
         if (window)
@@ -388,12 +400,13 @@ struct Capture {
             if (i == 0)
                 label += L"  ·  Primary";
             if (i < 9)
-                label += L"\t" + std::to_wstring(i + 1);
+                label += bindings.suffix(FirstScreen + i, L"\t");
             AppendMenuW(menu, MF_STRING | (EqualRect(&r, &crop) ? MF_CHECKED : 0), i + 1,
                         label.c_str());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, displays.size() + 1, L"All displays\tCtrl+A");
+        const auto all = L"All displays" + bindings.suffix(AllScreens, L"\t");
+        AppendMenuW(menu, MF_STRING, displays.size() + 1, all.c_str());
         if (!hasArea(crop))
             p = {displayButton.left, hintBadge.bottom + px(6)};
         ClientToScreen(window, &p);
@@ -405,22 +418,6 @@ struct Capture {
                                                            : desktop.local());
     }
 
-    void openSettings(POINT p) {
-        preferences = Preferences::load();
-        float dpi = 1.f;
-        RECT display = monitorAt(p, &dpi);
-        const RECT area = hasArea(crop) ? crop : display;
-        OffsetRect(&display, desktop.screen.left, desktop.screen.top);
-        SnipSettings settings(theme, preferences, {width(area), height(area)}, display, dpi);
-        if (settings.show(window) && window) {
-            bar.hidden = preferences.hidden;
-            hover = keyboard = -1;
-            gripHover = false;
-            layout();
-            InvalidateRect(window, nullptr, FALSE);
-        }
-    }
-
     void paintHint(Graphics &g) const {
         panel(g, hintBadge, theme.rounded ? 12.f * scale : 0.f, rgb(theme.surface),
               rgb(theme.ink, 55));
@@ -429,7 +426,7 @@ struct Capture {
         };
         const LONG mid = (hintBadge.top + hintBadge.bottom) / 2;
         label({hintBadge.left, hintBadge.top, displayButton.left, hintBadge.bottom},
-              L"Drag to capture   ·   Esc close", rgb(theme.ink));
+              helpText.c_str(), rgb(theme.ink));
         const bool hot = hover >= 0 && commands[hover].tool == Tool::Displays;
         panel(g, displayButton, theme.rounded ? 7.f * scale : 0.f, rgb(theme.accent, hot ? 72 : 38),
               rgb(theme.accent, hot ? 230 : 110));
@@ -437,8 +434,7 @@ struct Capture {
               rgb(theme.ink));
         RECT title = displayButton;
         title.left += px(24);
-        label(title, displays.size() > 1 ? L"Displays  ·  F2  ▾" : L"Full screen  ·  F2",
-              rgb(theme.ink));
+        label(title, displayTitle.c_str(), rgb(theme.ink));
         if (hover >= 0 && commands[hover].tool == Tool::Settings)
             panel(g, settingsButton, theme.rounded ? 7.f * scale : 0.f, rgb(theme.ink, 28),
                   rgb(theme.ink, 45));
@@ -467,12 +463,23 @@ struct Capture {
             sizeBadge = {x, y, x + w, y + h};
         } else {
             monitor = monitorAt(pointer, &scale);
-            const int w = px(410), h = px(46), gap = px(44);
+            // A customized chord can be much wider than the default F2 or Esc.
+            helpText = L"Drag to capture";
+            if (bindings.keys[size_t(Tool::Close)])
+                helpText += bindings.suffix(size_t(Tool::Close)) + L" close";
+            displayTitle = (displays.size() > 1 ? L"Displays" : L"Full screen") +
+                           bindings.suffix(size_t(Tool::Displays)) + (displays.size() > 1 ? L"  ▾" : L"");
+            const auto required = [&](const std::wstring &text, int padding) {
+                return int(captionSize(text.c_str(), 14.f * scale).cx) + px(padding);
+            };
+            const int intro = std::max(px(214), required(helpText, 32));
+            const int button = std::max(px(147), required(displayTitle, 40));
+            const int w = intro + button + px(49), h = px(46), gap = px(44);
             const int x = int(monitor.left) + (width(monitor) - w) / 2;
             hintBadge = {x, monitor.top + gap, x + w, monitor.top + gap + h};
             const int y = hintBadge.top + px(5);
-            displayButton = {x + px(214), y, x + px(361), y + px(36)};
-            settingsButton = {x + px(368), y, x + px(404), y + px(36)};
+            displayButton = {x + intro, y, x + intro + button, y + px(36)};
+            settingsButton = {x + w - px(42), y, x + w - px(6), y + px(36)};
         }
         if (paletteOpen)
             bar.placePalette(paletteAnchor, monitorAt(paletteAnchor));
@@ -649,9 +656,9 @@ struct Capture {
             const int hint = hover >= 0 ? hover : keyboard;
             if ((hint >= 0 || gripHover) && !paletteOpen && !sampling && drag == Drag::None &&
                 !input) {
-                const wchar_t *label =
-                    gripHover ? L"Drag toolbar · right-click to reset" : commands[hint].hint;
-                const auto measured = captionSize(label, 13.f * bar.scale);
+                const auto label =
+                    gripHover ? L"Drag toolbar · right-click to reset" : bindings.hint(hint);
+                const auto measured = captionSize(label.c_str(), 13.f * bar.scale);
                 const RECT display = bar.monitor;
                 const int w = std::min(int(measured.cx) + bar.px(22), width(display) - bar.px(16));
                 const int h = bar.px(26), gap = bar.px(6);
@@ -894,12 +901,25 @@ struct Capture {
                 error(window, L"Could not copy the snip. Try again.");
                 return;
             }
-        } else if (action == Tool::Save) {
-            if (!saveImage(window, *image, Preferences::load(), saved, forceDialog))
+        } else if (action == Tool::Save || action == Tool::Shelf) {
+            auto prefs = Preferences::load();
+            if (action == Tool::Shelf) {
+                if (!host->shelfEnabled) {
+                    error(window, L"Enable File Shelf in HexNotch Settings under Pages.");
+                    return;
+                }
+                prefs.direct = true;
+            }
+            if (!saveImage(window, *image, prefs, saved, forceDialog))
                 return;
+            if (action == Tool::Shelf && !host->request(host->events, nullptr, saved.c_str())) {
+                error(window, L"The PNG was saved but the Shelf is unavailable.");
+                return;
+            }
         } else {
             auto next = std::make_unique<PinnedImage>();
             next->image = std::move(image);
+            next->bindings = bindings;
             if (!CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW, pinClass, L"HexNotch | Pinned snip", WS_POPUP,
                     desktop.screen.left + crop.left, desktop.screen.top + crop.top, width(crop),
@@ -915,8 +935,8 @@ struct Capture {
                          SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
             activate(pin->window);
             notify(L"Snip pinned", L"Drag to move  ·  Scroll to zoom");
-        } else if (action == Tool::Save) {
-            notify(L"Screenshot saved", saved);
+        } else if (action == Tool::Shelf || action == Tool::Save) {
+            notifySaved(saved, action == Tool::Shelf);
         } else {
             notify(L"Copied to clipboard",
                    std::to_wstring(width(crop)) + L" × " + std::to_wstring(height(crop)) + L" px");
@@ -933,7 +953,11 @@ struct Capture {
         if (action == Tool::Displays) {
             pickDisplay(p);
         } else if (action == Tool::Settings) {
-            openSettings(p);
+            // Keep the frozen desktop and annotations alive while GPUI owns focus.
+            ShowWindow(window, SW_HIDE);
+            if (!host->request(host->events, window, nullptr))
+                ShowWindow(window, SW_SHOW);
+            return;
         } else if (action <= Tool::Invert) {
             tool = action;
             selected.reset();
@@ -947,7 +971,8 @@ struct Capture {
         } else if (action == Tool::Redo && applied < edits.size()) {
             selected.reset();
             apply(edits[applied++], true);
-        } else if (action == Tool::Copy || action == Tool::Save || action == Tool::Pin) {
+        } else if (action == Tool::Copy || action == Tool::Save || action == Tool::Pin ||
+                   action == Tool::Shelf) {
             output(action);
         }
         if (window)
@@ -1173,16 +1198,19 @@ struct Capture {
         InvalidateRect(window, nullptr, FALSE);
     }
 
-    bool key(WPARAM key) {
-        const bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+    bool key(WPARAM vk) {
+        const auto action = bindings.match(vk, input != nullptr);
+        const bool cancel = action == size_t(Tool::Close);
         if (input) {
-            if (key == VK_ESCAPE || (key == VK_RETURN && ctrl) || key == VK_TAB) {
-                finishText(key != VK_ESCAPE);
+            if (cancel || action == CommitText || action == TextTab) {
+                finishText(!cancel);
                 return true;
             }
             return false;
         }
-        if (key == VK_ESCAPE) {
+        if (action == KeyCount)
+            return false;
+        if (cancel) {
             if (paletteOpen || sampling) {
                 paletteOpen = sampling = false;
                 InvalidateRect(window, nullptr, FALSE);
@@ -1198,88 +1226,65 @@ struct Capture {
         }
         if (drag != Drag::None || pressed >= 0)
             return true;
-        if (key == VK_F2) {
-            command(Tool::Displays, pointer);
-        } else if (!ctrl && key >= '1' && key <= '9' && key - '1' < displays.size()) {
-            selectScreen(displays[key - '1']);
-        } else if (key == VK_RETURN) {
+        if (action < std::size(commands)) {
+            auto where = pointer;
+            if (commands[action].tool == Tool::Color && showsBar() && bar.visible(action)) {
+                const auto btn = bar.buttons[action];
+                where = {(btn.left + btn.right) / 2, btn.bottom};
+            }
+            command(commands[action].tool, where);
+        } else if (action == SaveAs) {
+            output(Tool::Save, true);
+        } else if (action == AllScreens) {
+            selectScreen(desktop.local());
+        } else if (action == Adjust) {
+            command(Tool::Region, pointer);
+        } else if (action == Exit) {
+            close();
+        } else if (action == Reset) {
+            resetSelection();
+        } else if (action == RedoAlternate) {
+            command(Tool::Redo, pointer);
+        } else if (action == Confirm) {
             if (keyboard >= 0 && showsBar()) {
                 const auto r = bar.buttons[keyboard];
                 command(commands[keyboard].tool, {(r.left + r.right) / 2, (r.top + r.bottom) / 2});
             } else {
                 command(Tool::Copy, pointer);
             }
-        } else if (key == VK_TAB && showsBar()) {
-            keyboard = bar.nextFocus(keyboard, shift);
+        } else if ((action == Next || action == Previous) && showsBar()) {
+            keyboard = bar.nextFocus(keyboard, action == Previous);
             hover = -1;
-        } else if (ctrl) {
-            switch (key) {
-            case 'A':
-                selectScreen(desktop.local());
-                break;
-            case 'C':
-                command(Tool::Copy, pointer);
-                break;
-            case VK_OEM_COMMA:
-                command(Tool::Settings, pointer);
-                break;
-            case 'S':
-                if (shift)
-                    output(Tool::Save, true);
-                else
-                    command(Tool::Save, pointer);
-                break;
-            case 'P':
-                command(Tool::Pin, pointer);
-                break;
-            case 'Z':
-                command(shift ? Tool::Redo : Tool::Undo, pointer);
-                break;
-            case 'Y':
-                command(Tool::Redo, pointer);
-                break;
-            case 'Q':
-                close();
-                break;
-            case 'M':
-                command(Tool::Region, pointer);
-                break;
-            case VK_BACK:
-                resetSelection();
-                break;
-            default:
-                if (!shift || key < VK_LEFT || key > VK_DOWN || !hasArea(crop))
-                    return false;
-                LONG dx = (key == VK_LEFT ? -1 : key == VK_RIGHT ? 1 : 0);
-                LONG dy = (key == VK_UP ? -1 : key == VK_DOWN ? 1 : 0);
+        } else if (action >= FirstScreen && action < MoveLeft) {
+            const auto index = action - FirstScreen;
+            if (index < displays.size())
+                selectScreen(displays[index]);
+        } else if (action >= MoveLeft && hasArea(crop)) {
+            const auto direction = (action - MoveLeft) % 4;
+            const LONG dx = direction == 0 ? -1 : direction == 2 ? 1 : 0;
+            const LONG dy = direction == 1 ? -1 : direction == 3 ? 1 : 0;
+            if (action >= CenterLeft) {
                 auto next = resizeRegion(crop, Right | Bottom, dx, dy);
                 relayout(resizeRegion(next, Left | Top, -dx, -dy));
-                break;
+            } else {
+                relayout(action >= GrowLeft ? resizeRegion(crop, Right | Bottom, dx, dy)
+                                           : moveRegion(crop, dx, dy));
             }
-        } else if (key >= VK_LEFT && key <= VK_DOWN && hasArea(crop)) {
-            LONG dx = (key == VK_LEFT ? -1 : key == VK_RIGHT ? 1 : 0);
-            LONG dy = (key == VK_UP ? -1 : key == VK_DOWN ? 1 : 0);
-            relayout(shift ? resizeRegion(crop, Right | Bottom, dx, dy) : moveRegion(crop, dx, dy));
-        } else if (key == VK_DELETE && selected) {
+        } else if (action == DeleteMark && selected) {
             record({*selected, marks[*selected], {}});
             selected.reset();
-        } else if (key == VK_SPACE && hasArea(crop)) {
+        } else if (action == ToggleBar && hasArea(crop)) {
             hideTools = !hideTools;
             paletteOpen = false;
             hover = keyboard = -1;
             layout();
-        } else if (key == 'G') {
+        } else if (action == PickColor) {
             paletteOpen = false;
             sampling = !sampling;
-        } else if (key == VK_ADD || key == VK_OEM_PLUS || key == VK_SUBTRACT ||
-                   key == VK_OEM_MINUS) {
-            size = std::clamp(size + ((key == VK_ADD || key == VK_OEM_PLUS) ? 1 : -1), 1, 24);
+        } else if (action == Thicker || action == Thinner) {
+            size = std::clamp(size + (action == Thicker ? 1 : -1), 1, 24);
         } else {
-            auto match = std::find_if(std::begin(commands), std::end(commands),
-                                      [=](const Command &item) { return item.shortcut == key; });
-            if (match == std::end(commands))
-                return false;
-            command(match->tool, pointer);
+            return false;
         }
         if (window)
             InvalidateRect(window, nullptr, FALSE);
@@ -1406,6 +1411,20 @@ struct Capture {
                     invalidate(bar.bounds);
             }
             return 0;
+        case WM_APP + 1: { // ResumeCapture dropped when HexNotch settings closed.
+            if (IsWindowVisible(window))
+                return 0;
+            const auto prefs = Preferences::load();
+            bar.hidden = prefs.hidden;
+            bindings = prefs.shortcuts;
+            hover = keyboard = -1;
+            gripHover = false;
+            layout();
+            ShowWindow(window, SW_SHOW);
+            activate(window);
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
         case WM_DISPLAYCHANGE:
         case WM_CLOSE:
             close();
@@ -1464,13 +1483,16 @@ void run(Theme theme) {
         return;
     }
     active->pointer = active->mouse();
-    active->layout();
+    if (host->fullscreen)
+        active->selectScreen(active->desktop.local());
+    else
+        active->layout();
     ShowWindow(active->window, SW_SHOW);
     activate(active->window);
     std::unique_ptr<PinnedImage> pinned;
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        bool handled = active && active->window && msg.message == WM_KEYDOWN &&
+        bool handled = active && active->window && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
                        GetAncestor(msg.hwnd, GA_ROOT) == active->window && active->key(msg.wParam);
         if (!handled) {
             TranslateMessage(&msg);
@@ -1492,6 +1514,7 @@ void run(Theme theme) {
 struct SnipFields {
     wchar_t folder[32768], pattern[161];
     unsigned hidden, direct;
+    unsigned keys[snip::KeyCapacity];
 };
 
 extern "C" int hexnotch_snip_preferences(SnipFields *fields, int write) noexcept {
@@ -1503,13 +1526,42 @@ extern "C" int hexnotch_snip_preferences(SnipFields *fields, int write) noexcept
             wcsncpy_s(fields->pattern, prefs.pattern.c_str(), _TRUNCATE);
             fields->hidden = prefs.hidden;
             fields->direct = unsigned(prefs.direct);
+            std::copy_n(prefs.shortcuts.keys.begin(), KeyCount, fields->keys);
             return 0;
         }
         Preferences next{fields->folder, fields->pattern, fields->hidden & optionalMask,
                          fields->direct != 0};
+        std::copy_n(fields->keys, KeyCount, next.shortcuts.keys.begin());
         return int(applyPreferences(next, {1920, 1080}));
     } catch (...) {
         return int(PreferenceResult::Storage);
+    }
+}
+
+// Rust checks the count before exchanging fields. Return labels from the
+// same source that drives the native keyboard and tooltip paths.
+extern "C" size_t hexnotch_snip_key_count() noexcept { return snip::KeyCount; }
+
+struct SnipKey {
+    wchar_t name[64], group[32], label[64];
+    unsigned defaultKey, context;
+};
+
+extern "C" void hexnotch_snip_key(size_t index, unsigned code, SnipKey *info) noexcept {
+    if (index >= snip::KeyCount)
+        return;
+    const auto &key = snip::keySpecs[index];
+    info->defaultKey = key.defaultKey;
+    // Text entry uses its own keyboard context. Cancel also exits the editor.
+    info->context = index == size_t(snip::Tool::Close) ? 3 :
+                    (index == snip::CommitText || index == snip::TextTab) ? 2 : 1;
+    wcsncpy_s(info->name, key.name, _TRUNCATE);
+    wcsncpy_s(info->group, key.group, _TRUNCATE);
+    try {
+        auto label = snip::shortcutName(code);
+        wcsncpy_s(info->label, label.c_str(), _TRUNCATE);
+    } catch (...) {
+        info->label[0] = 0;
     }
 }
 
@@ -1525,15 +1577,33 @@ extern "C" void hexnotch_snip_preview(const wchar_t *pattern, wchar_t *result,
     }
 }
 
-extern "C" bool hexnotch_snip_tool(size_t index, wchar_t *result, size_t count) noexcept {
-    if (index >= snip::optionalCount)
-        return false;
+// Render the same glyphs as the capture toolbar. The caller owns the BGRA pixels.
+struct SnipTool {
+    wchar_t name[64];
+    unsigned pixels[40 * 40];
+};
+
+extern "C" size_t hexnotch_snip_tools(SnipTool *tools, size_t capacity) noexcept {
+    using namespace snip;
+    GdiplusStartupInput input;
+    ULONG_PTR token{};
+    if (GdiplusStartup(&token, &input, nullptr) != Ok)
+        return 0;
+    size_t count = 0;
     try {
-        auto name = snip::toolName(index);
-        return wcsncpy_s(result, count, name.c_str(), _TRUNCATE) == 0;
+        for (; count < std::min(capacity, optionalCount); ++count) {
+            auto &item = tools[count];
+            wcsncpy_s(item.name, commands[count].hint, _TRUNCATE);
+            Bitmap mask(40, 40, 160, PixelFormat32bppPARGB, reinterpret_cast<BYTE *>(item.pixels));
+            Graphics g(&mask);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            glyph(g, commands[count].tool, 0, 0, 2.f, Color(255, 238, 244, 255));
+        }
     } catch (...) {
-        return false;
+        count = 0;
     }
+    GdiplusShutdown(token);
+    return count;
 }
 
 extern "C" void hexnotch_snip(unsigned surface, unsigned ink, unsigned accent, int rounded,

@@ -24,7 +24,10 @@ fn main() {
         let _ = windows::task_manager::run_worker();
         return;
     }
-    if windows::file_drag::run_desktop_worker() || windows::notifications::run_click_worker() {
+    if windows::snip::handle_activation()
+        || windows::file_drag::run_desktop_worker()
+        || windows::notifications::run_click_worker()
+    {
         return;
     }
     let mut settings = AppearanceSettings::load();

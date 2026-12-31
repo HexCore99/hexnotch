@@ -5,8 +5,12 @@ namespace snip {
 // The worker borrows the host only for this capture and any pins it owns.
 struct Host {
     void *renderer;
-    void (*notify)(const wchar_t *, const wchar_t *);
+    void (*notify)(const wchar_t *, const wchar_t *, const wchar_t *);
     BYTE *(*render)(void *, const wchar_t *, float, unsigned, SIZE *);
+    void *events;
+    bool (*request)(void *, HWND, const wchar_t *);
+    bool shelfEnabled;
+    bool fullscreen;
 };
 inline thread_local const Host *host{};
 
@@ -52,33 +56,37 @@ struct Theme {
 struct Command {
     Tool tool;
     const wchar_t *hint;
-    wchar_t shortcut{};
+    unsigned shortcut{};
     int units{32};
 };
 
+// Low byte: virtual key. Upper byte: Win32 MOD_* bits.
+constexpr unsigned control = MOD_CONTROL << 8, shiftKey = MOD_SHIFT << 8;
+
 constexpr Command commands[] = {
-    {Tool::Region, L"Adjust region · S · Alt+drag to move an annotation", L'S'},
-    {Tool::Pen, L"Pencil · P", L'P'},
-    {Tool::Line, L"Line · D", L'D'},
-    {Tool::Arrow, L"Arrow · A", L'A'},
-    {Tool::Rectangle, L"Rectangle · R", L'R'},
-    {Tool::Ellipse, L"Ellipse · C", L'C'},
-    {Tool::Marker, L"Highlighter · M", L'M'},
-    {Tool::Text, L"Text · T · Ctrl+Enter to place", L'T'},
-    {Tool::Step, L"Numbered step · N", L'N'},
-    {Tool::Pixelate, L"Pixelate · B", L'B'},
-    {Tool::Cover, L"Solid redaction · X", L'X'},
-    {Tool::Invert, L"Invert colors · I", L'I'},
-    {Tool::Color, L"Color palette · right-click"},
-    {Tool::Size, L"Stroke size · scroll or use + and −", 0, 43},
-    {Tool::Undo, L"Undo · Ctrl+Z"},
-    {Tool::Redo, L"Redo · Ctrl+Y"},
-    {Tool::Copy, L"Copy snip · Ctrl+C or Enter", 0, 66},
-    {Tool::Save, L"Save PNG · Ctrl+S   ·   Save As · Ctrl+Shift+S"},
-    {Tool::Pin, L"Pin on desktop · Ctrl+P"},
-    {Tool::Displays, L"Choose a display"},
-    {Tool::Settings, L"Snip settings · Ctrl+,"},
-    {Tool::Close, L"Cancel · Esc"},
+    {Tool::Region, L"Adjust region", L'S'},
+    {Tool::Pen, L"Pencil", L'P'},
+    {Tool::Line, L"Line", L'D'},
+    {Tool::Arrow, L"Arrow", L'A'},
+    {Tool::Rectangle, L"Rectangle", L'R'},
+    {Tool::Ellipse, L"Ellipse", L'C'},
+    {Tool::Marker, L"Highlighter", L'M'},
+    {Tool::Text, L"Text", L'T'},
+    {Tool::Step, L"Numbered step", L'N'},
+    {Tool::Pixelate, L"Pixelate", L'B'},
+    {Tool::Cover, L"Solid redaction", L'X'},
+    {Tool::Invert, L"Invert colors", L'I'},
+    {Tool::Color, L"Color palette"},
+    {Tool::Size, L"Stroke size", 0, 43},
+    {Tool::Undo, L"Undo", control | 'Z'},
+    {Tool::Redo, L"Redo", control | 'Y'},
+    {Tool::Copy, L"Copy snip", control | 'C', 66},
+    {Tool::Save, L"Save PNG", control | 'S'},
+    {Tool::Pin, L"Pin on desktop", control | 'P'},
+    {Tool::Shelf, L"Add to Shelf", control | 'H'},
+    {Tool::Displays, L"Choose a display", VK_F2},
+    {Tool::Settings, L"Snip settings", control | VK_OEM_COMMA},
+    {Tool::Close, L"Cancel", VK_ESCAPE},
 };
 
 constexpr COLORREF swatches[] = {
@@ -195,6 +203,21 @@ inline void glyph(Graphics &g, Tool tool, float x, float y, float scale, Color c
         path({{7, 3}, {13, 3}, {12, 8}, {15, 12}, {5, 12}, {8, 8}, {7, 3}});
         line(10, 12, 10, 17);
         break;
+    case Tool::Shelf:
+        g.DrawRectangle(&pen, 2.f, 3.f, 16.f, 4.f);
+        path({{4, 7}, {4, 17}, {16, 17}, {16, 7}});
+        line(8, 11, 12, 11);
+        break;
+    case Tool::Color:
+        g.FillEllipse(&fill, 3.f, 3.f, 14.f, 14.f);
+        break;
+    case Tool::Size:
+        line(3, 5, 17, 5);
+        pen.SetWidth(2.5f);
+        line(3, 10, 17, 10);
+        pen.SetWidth(4.f);
+        line(4, 16, 16, 16);
+        break;
     case Tool::Displays:
         g.DrawRectangle(&pen, 2.f, 3.f, 16.f, 11.f);
         line(10, 14, 10, 17);
@@ -233,7 +256,8 @@ struct Toolbar {
     // IDs remain stable when the user hides a button. Shortcuts stay available.
     unsigned hidden{};
     bool visible(size_t i) const {
-        return commands[i].tool != Tool::Displays && !(hidden & (1u << i));
+        return commands[i].tool != Tool::Displays &&
+               (commands[i].tool != Tool::Shelf || host->shelfEnabled) && !(hidden & (1u << i));
     }
 
     int nextFocus(int from, bool back) const {

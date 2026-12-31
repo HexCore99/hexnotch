@@ -248,6 +248,17 @@ fn dispatch(toast: &Toast, claimed: &AtomicBool) -> Result<Activation> {
     };
     let (app_id, args) = match body_action(original.0.clone(), &original.1) {
         Some(BodyAction::Protocol { link, target }) => {
+            // Our own folder links can be handled directly on this background worker.
+            if target.is_none() && link.starts_with(super::snip::FOLDER_PROTOCOL) {
+                if claimed.swap(true, Ordering::AcqRel) {
+                    return Ok(Activation::Finished(OpenOutcome::Stale));
+                }
+                if !super::snip::open_folder(&link) {
+                    return Ok(Activation::Finished(OpenOutcome::Cancelled));
+                }
+                dismiss_after_delivery(toast, &original);
+                return Ok(Activation::Finished(OpenOutcome::ProtocolAccepted));
+            }
             return Ok(Activation::Protocol {
                 link,
                 target,

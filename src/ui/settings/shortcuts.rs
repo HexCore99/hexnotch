@@ -7,11 +7,17 @@ use crate::windows::hotkeys::{ACTIONS, Action as Command, Chord, Hotkeys};
 use gpui::{prelude::*, *};
 use std::rc::Rc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    Global(Command),
+    Snip(usize),
+}
+
 pub(super) struct Shortcuts {
     settings: Entity<AppearanceSettings>,
     manager: Rc<Hotkeys>,
-    focus: FocusHandle,
-    pub recording: Option<Command>,
+    pub(super) focus: FocusHandle,
+    pub recording: Option<Target>,
     error: Option<&'static str>,
 }
 
@@ -31,7 +37,9 @@ impl Shortcuts {
     }
 
     pub(super) fn sync_visibility(&mut self, games: bool) {
-        if !games && self.recording.is_some_and(game_rule_shortcut) {
+        if !games
+            && matches!(self.recording, Some(Target::Global(command)) if game_rule_shortcut(command))
+        {
             self.recording = None;
             self.error = None;
         }
@@ -50,6 +58,7 @@ fn title(action: Command) -> &'static str {
         Command::Previous => "Previous page",
         Command::Search => "Open file search",
         Command::Snip => "Capture screen region",
+        Command::SnipFullscreen => "Capture full screen",
         Command::Gifs => "Open GIFs",
         Command::Clipboard => "Open Clipboard",
         Command::Calendar => "Open Calendar",
@@ -61,8 +70,23 @@ fn title(action: Command) -> &'static str {
     }
 }
 
+fn snip_binding_in_use(chord: Chord) -> bool {
+    crate::windows::snip::Preferences::load()
+        .keys
+        .contains(&chord.packed())
+}
+
 impl SettingsView {
     fn set_binding(&mut self, action: Command, chord: Option<Chord>, cx: &mut Context<Self>) {
+        if let Some(key) = chord
+            && snip_binding_in_use(key)
+        {
+            self.shortcuts.recording = None;
+            self.shortcuts.error =
+                Some("Used by a snipping action. Change it in Snipping → Shortcuts first.");
+            cx.notify();
+            return;
+        }
         let s = &mut self.shortcuts;
         s.recording = None;
         let old = s.settings.read(cx).shortcuts;
@@ -85,12 +109,17 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if matches!(self.page, Page::Shortcuts | Page::Meter)
+        if matches!(self.page, Page::Shortcuts | Page::Meter | Page::Snip)
             && self.shortcuts.focus.is_focused(window)
             && window.is_window_active()
             && let Some(target) = self.shortcuts.recording
         {
-            self.set_binding(target, self.shortcuts.manager.active(action), cx);
+            match target {
+                Target::Global(command) => {
+                    self.set_binding(command, self.shortcuts.manager.active(action), cx)
+                }
+                Target::Snip(index) => self.edit_snip_key(index, None, cx),
+            }
             return true;
         }
         false
@@ -101,6 +130,16 @@ impl SettingsView {
             return;
         };
         cx.stop_propagation();
+        if let Target::Snip(index) = action {
+            if !event.is_held {
+                let key = Chord::capture_code(&event.keystroke);
+                self.edit_snip_key(index, key, cx);
+            }
+            return;
+        }
+        let Target::Global(action) = action else {
+            return;
+        };
         if event.keystroke.key == "escape" {
             self.shortcuts.recording = None;
             self.shortcuts.error = None;
@@ -113,6 +152,10 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(super) fn global_bindings(&self, cx: &App) -> crate::windows::hotkeys::Bindings {
+        self.shortcuts.settings.read(cx).shortcuts
+    }
+
     pub(super) fn shortcuts_panel(&self, cx: &Context<Self>) -> Stateful<Div> {
         let s = &self.shortcuts;
         let settings = s.settings.read(cx);
@@ -120,7 +163,9 @@ impl SettingsView {
         let games = settings.meter.games;
         let meter_page = self.page == Page::Meter;
         let visible = ACTIONS.into_iter().filter(|&action| {
-            if game_rule_shortcut(action) {
+            if self.page == Page::Snip {
+                matches!(action, Command::Snip | Command::SnipFullscreen)
+            } else if game_rule_shortcut(action) {
                 games
             } else {
                 !meter_page || action == Command::Meter
@@ -131,7 +176,7 @@ impl SettingsView {
         });
         let rows = visible.map(|action| {
             let binding = bindings[action as usize];
-            let recording = s.recording == Some(action);
+            let recording = s.recording == Some(Target::Global(action));
             let conflict = binding != s.manager.active(action);
             let label = if recording {
                 "Press keys…".to_owned()
@@ -171,7 +216,7 @@ impl SettingsView {
                             .child(label)
                             .on_press(cx.listener(move |v, _, window, cx| {
                                 v.shortcuts.focus.focus(window, cx);
-                                v.shortcuts.recording = Some(action);
+                                v.shortcuts.recording = Some(Target::Global(action));
                                 v.shortcuts.error = None;
                                 cx.notify();
                             })),

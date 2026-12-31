@@ -32,6 +32,9 @@ Source: "..\target\hexnotch-v{#AppVersion}-windows-x64.exe"; DestDir: "{app}"; D
 [Icons]
 Name: "{userprograms}\HexNotch"; Filename: "{app}\HexNotch.exe"
 
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\hexnotch-snip"; Flags: uninsdeletekey
+
 [Run]
 Filename: "{app}\HexNotch.exe"; Description: "Launch HexNotch"; Flags: nowait postinstall skipifsilent
 

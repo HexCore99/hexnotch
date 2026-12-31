@@ -5,11 +5,10 @@ inline void error(HWND owner, const wchar_t *message) {
     MessageBoxW(owner, message, L"HexNotch Snip", MB_OK | MB_ICONERROR | MB_TOPMOST);
 }
 
-// Settings are scoped to the capture worker. A newly opened pin can outlive its capture.
+// GPUI settings and capture workers share these preferences.
 constexpr wchar_t defaultPattern[] = L"Snip_{date}_{time}";
-constexpr size_t optionalCount =
-    size_t(Tool::Displays); // Region through Pin. Display, settings and close stay reachable.
-static_assert(optionalCount <= 20, "Update the settings grid before adding more checkboxes.");
+constexpr size_t optionalCount = size_t(Tool::Displays);
+static_assert(optionalCount < 32);
 static_assert(commands[optionalCount].tool == Tool::Displays);
 constexpr unsigned optionalMask = (1u << optionalCount) - 1;
 
@@ -30,10 +29,186 @@ inline std::wstring settingsFile() {
     return std::wstring(root) + L"\\wi-notch\\snip.ini";
 }
 
+// Keep the native dispatch order and the GPUI recorder on one binding table.
+// The first entries are the toolbar commands, including hidden tools.
+enum Extra : size_t {
+    SaveAs = std::size(commands), AllScreens, Reset, Adjust, Exit, Confirm, Next, Previous,
+    CommitText, TextTab, RedoAlternate, ToggleBar, DeleteMark, PickColor, Thicker, Thinner,
+    FirstScreen, MoveLeft = FirstScreen + 9, GrowLeft = MoveLeft + 4, CenterLeft = GrowLeft + 4,
+    KeyCount = CenterLeft + 4
+};
+
+struct KeySpec {
+    const wchar_t *name;
+    unsigned defaultKey;
+    const wchar_t *group;
+};
+
+constexpr auto keySpecs = [] {
+    std::array<KeySpec, KeyCount> entries{};
+    for (size_t i = 0; i < std::size(commands); ++i) {
+        const auto item = commands[i];
+        auto group = item.tool <= Tool::Size ? L"Tools" : item.tool <= Tool::Redo ? L"Editing"
+                           : item.tool <= Tool::Shelf ? L"Export" : L"Capture";
+        entries[i] = {item.hint, item.shortcut, group};
+    }
+    entries[SaveAs] = {L"Save As", control | shiftKey | 'S', L"Export"};
+    entries[AllScreens] = {L"Full screen · all displays", control | 'A', L"Capture"};
+    entries[Reset] = {L"Reset selection", control | VK_BACK, L"Capture"};
+    entries[Adjust] = {L"Adjust selection", control | 'M', L"Capture"};
+    entries[Exit] = {L"Exit capture", control | 'Q', L"Capture"};
+    entries[Confirm] = {L"Copy or activate focused tool", VK_RETURN, L"Capture"};
+    entries[Next] = {L"Focus next tool", VK_TAB, L"Editing"};
+    entries[Previous] = {L"Focus previous tool", shiftKey | VK_TAB, L"Editing"};
+    entries[CommitText] = {L"Place text", control | VK_RETURN, L"Editing"};
+    entries[TextTab] = {L"Place text (alternate)", VK_TAB, L"Editing"};
+    entries[RedoAlternate] = {L"Redo (alternate)", control | shiftKey | 'Z', L"Editing"};
+    entries[ToggleBar] = {L"Toggle toolbar", VK_SPACE, L"Editing"};
+    entries[DeleteMark] = {L"Delete annotation", VK_DELETE, L"Editing"};
+    entries[PickColor] = {L"Sample color", 'G', L"Editing"};
+    entries[Thicker] = {L"Increase stroke size", VK_OEM_PLUS, L"Editing"};
+    entries[Thinner] = {L"Decrease stroke size", VK_OEM_MINUS, L"Editing"};
+    constexpr const wchar_t *screens[] = {L"Display 1", L"Display 2", L"Display 3", L"Display 4",
+        L"Display 5", L"Display 6", L"Display 7", L"Display 8", L"Display 9"};
+    for (unsigned i = 0; i < std::size(screens); ++i)
+        entries[FirstScreen + i] = {screens[i], '1' + i, L"Displays"};
+    constexpr const wchar_t *directions[] = {L"Left", L"Up", L"Right", L"Down"};
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned key = VK_LEFT + i;
+        entries[MoveLeft + i] = {directions[i], key, L"Move selection"};
+        entries[GrowLeft + i] = {directions[i], shiftKey | key, L"Resize selection"};
+        entries[CenterLeft + i] = {directions[i], control | shiftKey | key, L"Resize from center"};
+    }
+    return entries;
+}();
+
+constexpr size_t KeyCapacity = 80; // mirrors snip.rs::KEY_CAPACITY
+static_assert(KeyCount <= KeyCapacity);
+static_assert([] {
+    for (size_t i = 0; i < std::size(commands); ++i)
+        if (size_t(commands[i].tool) != i) return false;
+    return true;
+}());
+
+inline unsigned chord(WPARAM key) {
+    unsigned mods = 0;
+    if (GetKeyState(VK_CONTROL) < 0)
+        mods |= MOD_CONTROL;
+    if (GetKeyState(VK_SHIFT) < 0)
+        mods |= MOD_SHIFT;
+    if (GetKeyState(VK_MENU) < 0)
+        mods |= MOD_ALT;
+    // Both the numpad and the shifted main-keyboard + adjust the same stroke.
+    if (key == VK_OEM_PLUS && mods == MOD_SHIFT) mods = 0;
+    if (key == VK_ADD) key = VK_OEM_PLUS;
+    if (key == VK_SUBTRACT) key = VK_OEM_MINUS;
+    return (mods << 8) | unsigned(key);
+}
+
+inline std::wstring shortcutName(unsigned code) {
+    if (!code)
+        return {};
+    std::wstring label;
+    if (code & control) label += L"Ctrl+";
+    if (code & (MOD_ALT << 8)) label += L"Alt+";
+    if (code & shiftKey) label += L"Shift+";
+    const auto vk = code & 255;
+    switch (vk) {
+    case VK_LEFT: return label + L"Left";
+    case VK_RIGHT: return label + L"Right";
+    case VK_UP: return label + L"Up";
+    case VK_DOWN: return label + L"Down";
+    case VK_DELETE: return label + L"Delete";
+    case VK_INSERT: return label + L"Insert";
+    case VK_HOME: return label + L"Home";
+    case VK_END: return label + L"End";
+    case VK_PRIOR: return label + L"Page Up";
+    case VK_NEXT: return label + L"Page Down";
+    case VK_ESCAPE: return label + L"Esc";
+    case VK_RETURN: return label + L"Enter";
+    case VK_OEM_PLUS: return label + L"=";
+    case VK_OEM_MINUS: return label + L"−";
+    case VK_OEM_COMMA: return label + L",";
+    }
+    auto scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
+    wchar_t buffer[64]{};
+    GetKeyNameTextW(LONG((scan & 255) << 16) | ((scan & 0xff00) ? 1 << 24 : 0), buffer, 64);
+    return label + buffer;
+}
+
+struct Shortcuts {
+    std::array<unsigned, KeyCount> keys{};
+    Shortcuts() {
+        for (size_t i = 0; i < KeyCount; ++i)
+            keys[i] = keySpecs[i].defaultKey;
+    }
+
+    std::wstring hint(size_t i) const {
+        auto text = std::wstring(keySpecs[i].name) + suffix(i);
+        switch (commands[i].tool) {
+        case Tool::Save: if (keys[SaveAs]) text += L"   ·   Save As" + suffix(SaveAs); break;
+        case Tool::Text: if (keys[CommitText]) text += suffix(CommitText) + L" to place"; break;
+        case Tool::Region: text += L" · Alt+drag to move an annotation"; break;
+        case Tool::Color: text += L" · right-click"; break;
+        case Tool::Size: text += L" · scroll" + suffix(Thicker) + suffix(Thinner); break;
+        case Tool::Copy: if (keys[Confirm]) text += suffix(Confirm, L" or "); break;
+        default: break;
+        }
+        return text;
+    }
+    std::wstring suffix(size_t i, const wchar_t *separator = L" · ") const {
+        return keys[i] ? separator + shortcutName(keys[i]) : L"";
+    }
+    size_t match(WPARAM vk, bool editing = false) const {
+        const auto code = chord(vk);
+        // Text entry has its own shortcuts so regular tool keys can still type.
+        if (editing) {
+            for (auto id : {size_t(Tool::Close), size_t(CommitText), size_t(TextTab)})
+                if (code == keys[id]) return id;
+            return KeyCount;
+        }
+        for (size_t i = 0; i < KeyCount; ++i)
+            if (i != CommitText && i != TextTab && keys[i] == code)
+                return i;
+        return KeyCount;
+    }
+    static std::wstring settingName(size_t index) {
+        return std::wstring(keySpecs[index].group) + L"." + keySpecs[index].name;
+    }
+    void load(const std::wstring &file) {
+        // Read the section once. Shortcut edits are independent of the filename and folder.
+        wchar_t section[8192]{};
+        GetPrivateProfileSectionW(L"Shortcuts", section, DWORD(std::size(section)), file.c_str());
+        for (wchar_t *at = section; *at; at += wcslen(at) + 1) {
+            const auto sep = wcschr(at, L'=');
+            if (!sep) continue;
+            wchar_t *end{};
+            auto value = wcstoul(sep + 1, &end, 10);
+            if (*end || end == sep + 1 || value > 0x7ff)
+                continue;
+            for (size_t i = 0; i < KeyCount; ++i) {
+                if (std::wstring_view(at, sep - at) == settingName(i)) {
+                    keys[i] = value;
+                    break;
+                }
+            }
+        }
+    }
+    std::wstring serialize() const {
+        std::wstring section = L"\r\n[Shortcuts]\r\n";
+        for (size_t i = 0; i < KeyCount; ++i) {
+            if (keys[i] != keySpecs[i].defaultKey)
+                section += settingName(i) + L"=" + std::to_wstring(keys[i]) + L"\r\n";
+        }
+        return section;
+    }
+};
+
 struct Preferences {
     std::wstring folder{downloads()}, pattern{defaultPattern};
     unsigned hidden{};
     bool direct{};
+    Shortcuts shortcuts;
 
     static Preferences load() {
         Preferences prefs;
@@ -50,6 +225,7 @@ struct Preferences {
         read(L"Pattern", prefs.pattern);
         prefs.hidden = GetPrivateProfileIntW(L"Snip", L"Hidden", 0, file.c_str()) & optionalMask;
         prefs.direct = GetPrivateProfileIntW(L"Snip", L"Direct", 0, file.c_str()) != 0;
+        prefs.shortcuts.load(file);
         return prefs;
     }
 
@@ -63,7 +239,7 @@ struct Preferences {
         // A UTF-16 BOM keeps non-ASCII folder and file names intact in profile APIs.
         const std::wstring data = L"\ufeff[Snip]\r\nFolder=" + folder + L"\r\nPattern=" + pattern +
                                   L"\r\nHidden=" + std::to_wstring(hidden) + L"\r\nDirect=" +
-                                  std::to_wstring(int(direct)) + L"\r\n";
+                                  std::to_wstring(int(direct)) + L"\r\n" + shortcuts.serialize();
         auto temp = file + L".tmp";
         HANDLE out = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -116,39 +292,6 @@ inline std::wstring fileName(const std::wstring &pattern, SIZE dimensions, SYSTE
     return name + L".png";
 }
 
-inline std::wstring chooseFolder(HWND owner, const std::wstring &current) {
-    IFileOpenDialog *dialog{};
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(&dialog))))
-        return {};
-    std::wstring result;
-    FILEOPENDIALOGOPTIONS flags{};
-    dialog->GetOptions(&flags);
-    dialog->SetOptions(flags | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    dialog->SetTitle(L"Choose screenshot folder");
-    IShellItem *item{};
-    if (SUCCEEDED(SHCreateItemFromParsingName(current.c_str(), nullptr, IID_PPV_ARGS(&item)))) {
-        dialog->SetFolder(item);
-        item->Release();
-    }
-    if (SUCCEEDED(dialog->Show(owner)) && SUCCEEDED(dialog->GetResult(&item))) {
-        PWSTR path{};
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-            result = path;
-            CoTaskMemFree(path);
-        }
-        item->Release();
-    }
-    dialog->Release();
-    return result;
-}
-
-// Both the standalone dialog and HexNotch's GPUI page use these names, rules and file.
-inline std::wstring toolName(size_t index) {
-    std::wstring label = commands[index].hint;
-    return label.substr(0, label.find(L" ·"));
-}
-
 enum class PreferenceResult { Ok, Folder, Pattern, Storage };
 inline PreferenceResult applyPreferences(const Preferences &next, SIZE dimensions) {
     const auto attr = GetFileAttributesW(next.folder.c_str());
@@ -162,255 +305,4 @@ inline PreferenceResult applyPreferences(const Preferences &next, SIZE dimension
         return PreferenceResult::Pattern;
     return next.persist() ? PreferenceResult::Ok : PreferenceResult::Storage;
 }
-
-struct SnipSettings {
-    enum { Folder = 100, Browse, Pattern, Preview, Direct, DefaultTools, FirstTool = 200 };
-    const Theme &theme;
-    Preferences &prefs;
-    SIZE dimensions;
-    RECT work;
-    float scale;
-    HWND dialog{};
-    HFONT font{}, bold{};
-    HBRUSH surface{};
-
-    SnipSettings(const Theme &theme, Preferences &prefs, SIZE dimensions, RECT work, float dpi)
-        : theme(theme), prefs(prefs), dimensions(dimensions), work(work),
-          scale(std::min({dpi, width(work) / 612.f, height(work) / 535.f})) {}
-    ~SnipSettings() {
-        DeleteObject(font);
-        DeleteObject(bold);
-        DeleteObject(surface);
-    }
-
-    int px(int units) const { return int(std::round(scale * float(units))); }
-
-    // Let Windows own focus, keyboard toggles, accessibility state and the checkbox
-    // indicator. Only replace its GDI caption with the same mask as the overlay.
-    static LRESULT CALLBACK checkbox(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR,
-                                     DWORD_PTR data) noexcept {
-        if (msg != WM_PAINT)
-            return DefSubclassProc(hwnd, msg, wp, lp);
-        auto &self = *reinterpret_cast<SnipSettings *>(data);
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(hwnd, &ps);
-        RECT r{};
-        GetClientRect(hwnd, &r);
-        FillRect(dc, &r, self.surface);
-        int inset = self.px(20);
-        int saved = SaveDC(dc);
-        IntersectClipRect(dc, 0, 0, inset, r.bottom);
-        DefSubclassProc(hwnd, WM_PRINTCLIENT, WPARAM(dc), PRF_CLIENT);
-        RestoreDC(dc, saved);
-        r.left = inset;
-        wchar_t value[128]{};
-        GetWindowTextW(hwnd, value, int(std::size(value)));
-        {
-            Graphics g(dc);
-            caption(g, value, r, 13.5f * self.scale, rgb(self.theme.ink), false);
-        }
-        if (GetFocus() == hwnd && !(SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))
-            DrawFocusRect(dc, &r);
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-
-    HWND control(int id, const wchar_t *type, const wchar_t *label, DWORD style, int x, int y,
-                 int w, int h, bool strong = false) const {
-        if (!_wcsicmp(type, L"STATIC"))
-            style = SS_OWNERDRAW;
-        HWND child = CreateWindowExW(0, type, label, WS_VISIBLE | WS_CHILD | style, px(x), px(y),
-                                     px(w), px(h), dialog, reinterpret_cast<HMENU>(INT_PTR(id)),
-                                     GetModuleHandleW(nullptr), nullptr);
-        if (!child)
-            throw std::runtime_error("snip settings control");
-        // Visual styles otherwise force black checkbox captions over a dark HexNotch surface.
-        if ((style & BS_TYPEMASK) == BS_AUTOCHECKBOX && !_wcsicmp(type, L"BUTTON")) {
-            SetWindowTheme(child, L"", L"");
-            SetWindowSubclass(child, checkbox, 1, reinterpret_cast<DWORD_PTR>(this));
-        }
-        SendMessageW(child, WM_SETFONT, WPARAM(strong ? bold : font), FALSE);
-        if (!_wcsicmp(type, L"EDIT"))
-            SendMessageW(child, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
-                         MAKELPARAM(px(7), px(7)));
-        return child;
-    }
-
-    std::wstring field(int id) const {
-        auto edit = GetDlgItem(dialog, id);
-        std::wstring text(size_t(GetWindowTextLengthW(edit)) + 1, L'\0');
-        text.resize(GetWindowTextW(edit, text.data(), int(text.size())));
-        return text;
-    }
-
-    void preview() const {
-        SYSTEMTIME date{};
-        GetLocalTime(&date);
-        auto name = fileName(field(Pattern), dimensions, date, 1);
-        SetDlgItemTextW(dialog, Preview,
-                        name.empty() ? L"Enter a valid file name and check the tokens."
-                                     : (L"Preview    " + name).c_str());
-    }
-
-    void init() {
-        auto makeFont = [&](int weight) {
-            return CreateFontW(-px(15), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                               DEFAULT_PITCH, L"Segoe UI Variable Text");
-        };
-        font = makeFont(FW_NORMAL);
-        bold = makeFont(FW_SEMIBOLD);
-        Color face = rgb(theme.surface);
-        surface = CreateSolidBrush(RGB(face.GetR(), face.GetG(), face.GetB()));
-        const COLORREF caption = RGB(face.GetR(), face.GetG(), face.GetB());
-        const Color ink = rgb(theme.ink);
-        const COLORREF title = RGB(ink.GetR(), ink.GetG(), ink.GetB());
-        // Windows 11 supports themed title bars. Earlier versions retain system chrome.
-        DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
-        DwmSetWindowAttribute(dialog, DWMWA_TEXT_COLOR, &title, sizeof(title));
-        RECT r{0, 0, px(582), px(486)};
-        AdjustWindowRectExForDpi(&r, GetWindowLongW(dialog, GWL_STYLE), FALSE,
-                                 GetWindowLongW(dialog, GWL_EXSTYLE), GetDpiForWindow(dialog));
-        SetWindowPos(dialog, HWND_TOP, work.left + (width(work) - width(r)) / 2,
-                     work.top + (height(work) - height(r)) / 2, width(r), height(r),
-                     SWP_NOACTIVATE);
-        constexpr DWORD button = WS_TABSTOP | BS_PUSHBUTTON;
-        constexpr DWORD check = WS_TABSTOP | BS_AUTOCHECKBOX;
-        constexpr DWORD edit = WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL;
-        control(-1, L"STATIC", L"Save folder", 0, 22, 16, 486, 21, true);
-        auto path = control(Folder, L"EDIT", prefs.folder.c_str(), edit, 22, 42, 436, 27);
-        SendMessageW(path, EM_SETLIMITTEXT, 32700, 0);
-        control(Browse, L"BUTTON", L"Browse…", button, 466, 41, 94, 29);
-        control(-1, L"STATIC", L"File name", 0, 22, 84, 490, 20, true);
-        auto pattern = control(Pattern, L"EDIT", prefs.pattern.c_str(), edit, 22, 109, 538, 27);
-        SendMessageW(pattern, EM_SETLIMITTEXT, 160, 0);
-        control(-1, L"STATIC", L"Use {date}, {time}, {width}, {height} or {n} for a sequence.", 0,
-                22, 142, 538, 21);
-        control(Preview, L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, 22, 165, 538, 22);
-        preview();
-        control(Direct, L"BUTTON", L"Save directly to this folder without asking", check, 22, 194,
-                538, 26);
-        CheckDlgButton(dialog, Direct, prefs.direct ? BST_CHECKED : BST_UNCHECKED);
-        control(-1, L"STATIC", L"Toolbar", 0, 22, 240, 320, 23, true);
-        control(DefaultTools, L"BUTTON", L"Show all", button, 468, 233, 92, 29);
-        for (size_t i = 0; i < optionalCount; ++i) {
-            auto name = toolName(i);
-            control(FirstTool + int(i), L"BUTTON", name.c_str(), check, 22 + int(i % 4) * 135,
-                    273 + int(i / 4) * 29, 132, 27);
-            CheckDlgButton(dialog, FirstTool + int(i),
-                           (prefs.hidden & (1u << i)) ? BST_UNCHECKED : BST_CHECKED);
-        }
-        control(-1, L"STATIC", L"Hidden tools keep their shortcuts.", 0, 22, 439, 270, 23);
-        control(IDCANCEL, L"BUTTON", L"Cancel", button, 358, 431, 90, 34);
-        control(IDOK, L"BUTTON", L"Apply", WS_TABSTOP | BS_DEFPUSHBUTTON, 456, 431, 104, 34, true);
-    }
-
-    void apply() {
-        Preferences next = prefs;
-        next.folder = field(Folder);
-        next.pattern = field(Pattern);
-        next.direct = IsDlgButtonChecked(dialog, Direct) == BST_CHECKED;
-        next.hidden = 0;
-        for (size_t i = 0; i < optionalCount; ++i)
-            if (IsDlgButtonChecked(dialog, FirstTool + int(i)) != BST_CHECKED)
-                next.hidden |= 1u << i;
-        switch (applyPreferences(next, dimensions)) {
-        case PreferenceResult::Folder:
-            error(dialog, L"Choose an existing folder with an absolute path.");
-            SetFocus(GetDlgItem(dialog, Folder));
-            return;
-        case PreferenceResult::Pattern:
-            error(dialog, L"Enter a valid file name using the listed tokens.");
-            SetFocus(GetDlgItem(dialog, Pattern));
-            return;
-        case PreferenceResult::Storage:
-            error(dialog, L"Could not store the snipping preferences.");
-            return;
-        case PreferenceResult::Ok:
-            break;
-        }
-        prefs = std::move(next);
-        EndDialog(dialog, IDOK);
-    }
-
-    static INT_PTR CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
-        auto *self = reinterpret_cast<SnipSettings *>(GetWindowLongPtrW(hwnd, DWLP_USER));
-        try {
-            if (msg == WM_INITDIALOG) {
-                self = reinterpret_cast<SnipSettings *>(lp);
-                SetWindowLongPtrW(hwnd, DWLP_USER, lp);
-                self->dialog = hwnd;
-                self->init();
-                return TRUE;
-            }
-            if (!self)
-                return FALSE;
-            if (msg == WM_DRAWITEM) {
-                auto &item = *reinterpret_cast<DRAWITEMSTRUCT *>(lp);
-                if (item.CtlType != ODT_STATIC)
-                    return FALSE;
-                // Several labels share ID -1. Read the specific control being painted.
-                wchar_t value[512]{};
-                GetWindowTextW(item.hwndItem, value, int(std::size(value)));
-                FillRect(item.hDC, &item.rcItem, self->surface);
-                Graphics g(item.hDC);
-                caption(g, value, item.rcItem, 14.f * self->scale, rgb(self->theme.ink), false);
-                return TRUE;
-            }
-            if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN || msg == WM_CTLCOLORDLG) {
-                auto dc = reinterpret_cast<HDC>(wp);
-                auto color = rgb(self->theme.ink);
-                SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, RGB(color.GetR(), color.GetG(), color.GetB()));
-                return reinterpret_cast<INT_PTR>(self->surface);
-            }
-            if (msg == WM_COMMAND) {
-                switch (LOWORD(wp)) {
-                case IDCANCEL:
-                    EndDialog(hwnd, IDCANCEL);
-                    return TRUE;
-                case IDOK:
-                    self->apply();
-                    return TRUE;
-                case Pattern:
-                    if (HIWORD(wp) == EN_CHANGE)
-                        self->preview();
-                    return TRUE;
-                case Browse: {
-                    auto path = chooseFolder(hwnd, self->field(Folder));
-                    if (!path.empty())
-                        SetDlgItemTextW(hwnd, Folder, path.c_str());
-                    return TRUE;
-                }
-                case DefaultTools:
-                    for (int i = 0; i < int(optionalCount); ++i)
-                        CheckDlgButton(hwnd, FirstTool + i, BST_CHECKED);
-                    return TRUE;
-                }
-            }
-        } catch (...) {
-            EndDialog(hwnd, IDCANCEL);
-            error(GetParent(hwnd), L"Could not open the snip settings.");
-        }
-        return FALSE;
-    }
-
-    bool show(HWND owner) {
-        // Use a real modal dialog for Tab navigation, default actions and screen readers.
-        struct Template {
-            DLGTEMPLATE dialog;
-            WORD menu, windowClass;
-            wchar_t title[32];
-        };
-        alignas(DWORD) Template data{};
-        data.dialog.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
-        data.dialog.dwExtendedStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-        wcscpy_s(data.title, L"HexNotch | Snip settings");
-        auto result = DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &data.dialog, owner, proc,
-                                              reinterpret_cast<LPARAM>(this));
-        if (result == -1)
-            error(owner, L"Could not open the snip settings.");
-        return result == IDOK;
-    }
-};
 } // namespace snip

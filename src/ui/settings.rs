@@ -142,6 +142,7 @@ pub struct SettingsView {
     gifs_page: Entity<gifs::GifsPage>,
     clipboard_page: Entity<clipboard::ClipboardPage>,
     snip_page: Option<Entity<snip::SnipPage>>,
+    snip_shortcuts: bool,
     prayer_page: Entity<PrayerPage>,
     pomodoro_page: Entity<PomodoroPage>,
     shortcuts: shortcuts::Shortcuts,
@@ -197,7 +198,7 @@ impl SettingsView {
                 cx.new(|cx| {
                     cx.observe(&updates, |_, _, cx| cx.notify()).detach();
                     cx.observe(&appearance, |view: &mut Self, settings, cx| {
-                        if matches!(view.page, Page::Meter | Page::Shortcuts) {
+                        if matches!(view.page, Page::Meter | Page::Shortcuts | Page::Snip) {
                             view.shortcuts
                                 .sync_visibility(settings.read(cx).meter.games);
                             cx.notify();
@@ -225,6 +226,7 @@ impl SettingsView {
                         music_page: cx.new(|_| music::MusicPage::new(appearance.clone())),
                         gifs_page: cx.new(|cx| gifs::GifsPage::new(notch.clone(), cx)),
                         snip_page: None,
+                        snip_shortcuts: false,
                         clipboard_page: cx
                             .new(|_| clipboard::ClipboardPage::new(appearance.clone())),
                         prayer_page: cx.new(|cx| PrayerPage::new(appearance.clone(), cx)),
@@ -256,6 +258,10 @@ impl SettingsView {
         }
         if page != Page::Snip {
             self.snip_page = None;
+        }
+        if self.snip_shortcuts {
+            self.scrolls.remove(&Page::Snip);
+            self.snip_shortcuts = false;
         }
         self.shortcuts.recording = None;
         if self.page != page {
@@ -310,11 +316,7 @@ impl Render for SettingsView {
             Page::Music => self.music_page.clone().into_any_element(),
             Page::Gifs => self.gifs_page.clone().into_any_element(),
             Page::Clipboard => self.clipboard_page.clone().into_any_element(),
-            Page::Snip => self
-                .snip_page
-                .get_or_insert_with(|| cx.new(|cx| snip::SnipPage::new(window, cx)))
-                .clone()
-                .into_any_element(),
+            Page::Snip => self.snipping(cx).into_any_element(),
             Page::PrayerTimes => self.prayer_page.clone().into_any_element(),
             Page::Pomodoro => self.pomodoro_page.clone().into_any_element(),
             Page::Shortcuts => self.shortcuts_panel(cx).into_any_element(),
@@ -459,12 +461,12 @@ pub(super) fn update_settings(
     })
 }
 
-fn section_title(title: &'static str) -> Div {
+fn section_title(title: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(0xc8d3e6))
-        .child(title)
+        .child(title.into())
 }
 
 fn page_stack() -> Div {
@@ -515,7 +517,7 @@ pub(super) fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyVi
     move |_, cx| cx.new(|_| Tip(text.into())).into()
 }
 
-fn setting_group(title: &'static str, rows: impl IntoIterator<Item = Div>) -> Div {
+fn setting_group(title: impl Into<SharedString>, rows: impl IntoIterator<Item = Div>) -> Div {
     div()
         .flex()
         .flex_col()

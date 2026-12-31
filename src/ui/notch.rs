@@ -157,6 +157,7 @@ impl Mode {
             | Shortcut::MeterInclude
             | Shortcut::MeterExclude
             | Shortcut::Snip
+            | Shortcut::SnipFullscreen
             | Shortcut::Minimal => false,
             Shortcut::Calendar => calendar_open,
             Shortcut::Search | Shortcut::Music | Shortcut::Clipboard | Shortcut::Gifs => {
@@ -820,7 +821,7 @@ impl Notch {
                     while let Ok(command) = commands.recv().await {
                         if this
                             .update(cx, |notch, cx| match command {
-                                TrayCommand::Snip => notch.start_snip(cx),
+                                TrayCommand::Snip => notch.start_snip(false, cx),
                                 TrayCommand::Settings => notch.open_settings_page(None, cx),
                                 TrayCommand::Display(monitor) => {
                                     if let Err(error) = super::settings::update_settings(
@@ -1062,9 +1063,42 @@ impl Notch {
         }
     }
 
-    fn start_snip(&self, cx: &App) {
+    fn start_snip(&self, fullscreen: bool, cx: &mut Context<Self>) {
+        use crate::windows::snip::{self, Request};
         let settings = self.appearance.read(cx);
-        crate::windows::snip::start(settings.background, settings.corners);
+        let requests = snip::start(
+            settings.background,
+            settings.corners,
+            settings.page_visible(Page::FileShelf),
+            fullscreen,
+        );
+        cx.spawn(async move |this, cx| {
+            while let Ok(request) = requests.recv().await {
+                if this
+                    .update(cx, |notch, cx| match request {
+                        Request::Settings(resume) => {
+                            notch.open_settings_page(Some(SettingsPage::Snip), cx);
+                            // open_settings_page defers window creation until after this update.
+                            let owner = cx.weak_entity();
+                            cx.defer(move |cx| {
+                                if let Ok(Some(handle)) =
+                                    owner.read_with(cx, |notch, _| notch.settings_window)
+                                {
+                                    let _ = handle.update(cx, |_, _, cx| {
+                                        cx.on_release(move |_, _| drop(resume)).detach();
+                                    });
+                                }
+                            });
+                        }
+                        Request::Shelf(path) => notch.add_to_shelf(vec![path], cx),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn shortcut(&mut self, key: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
@@ -1075,8 +1109,8 @@ impl Notch {
         {
             return;
         }
-        if key == Shortcut::Snip {
-            self.start_snip(cx);
+        if matches!(key, Shortcut::Snip | Shortcut::SnipFullscreen) {
+            self.start_snip(key == Shortcut::SnipFullscreen, cx);
             return;
         }
         if key == Shortcut::Meter {
@@ -1368,6 +1402,7 @@ impl Notch {
         if self.mode == mode {
             return;
         }
+        self.shelf.preview = None;
         // Capture the editor on hover expansion, before a click on any
         // navigation icon can activate the notch.
         if matches!(mode, Mode::Expanded(_) | Mode::Notifications)

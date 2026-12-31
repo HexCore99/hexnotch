@@ -25,6 +25,7 @@ enum class Tool {
     Copy,
     Save,
     Pin,
+    Shelf,
     Displays,
     Settings,
     Close,

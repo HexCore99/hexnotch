@@ -1,21 +1,228 @@
+use super::shortcuts::Target;
 use super::{
-    ACCENT, CONTROL_BACKGROUND, MUTED_TEXT, PressFeedback, action, chip, page_stack, setting_group,
-    setting_row, setting_switch,
+    ACCENT, CONTROL_BACKGROUND, MUTED_TEXT, PressFeedback, SettingsView, action, chip, page_stack,
+    setting_group, setting_row, setting_switch,
     text_input::{TextChanged, TextInput},
 };
-use crate::windows::snip::{self, Preferences};
+use crate::windows::snip::{self, Preferences, Shortcut};
 use gpui::{prelude::*, *};
+use std::sync::Arc;
+
+impl SettingsView {
+    pub(super) fn snipping(&mut self, cx: &mut Context<Self>) -> Div {
+        let tabs =
+            div()
+                .flex()
+                .gap(px(6.))
+                .children(
+                    [("General", false), ("Shortcuts", true)].map(|(name, shortcuts)| {
+                        chip(name, self.snip_shortcuts == shortcuts).on_press(cx.listener(
+                            move |view, _, _, cx| {
+                                view.scrolls.remove(&super::Page::Snip);
+                                view.snip_shortcuts = shortcuts;
+                                view.shortcuts.recording = None;
+                                cx.notify();
+                            },
+                        ))
+                    }),
+                );
+        let stack = page_stack().child(tabs);
+        let page = self
+            .snip_page
+            .get_or_insert_with(|| cx.new(SnipPage::new))
+            .clone();
+        if self.snip_shortcuts {
+            return stack
+                .child(self.shortcuts_panel(cx))
+                .child(self.capture_shortcuts(page.read(cx), cx));
+        }
+        stack.child(page)
+    }
+
+    pub(super) fn edit_snip_key(&mut self, index: usize, key: Option<u32>, cx: &mut Context<Self>) {
+        let Some(page) = &self.snip_page else { return };
+        self.shortcuts.recording = None;
+        let globals = self.global_bindings(cx);
+        page.update(cx, |page, cx| {
+            page.status = None;
+            page.conflict = match key {
+                None => Some(
+                    "Use a letter, number or special key, optionally with Ctrl, Alt or Shift."
+                        .into(),
+                ),
+                Some(code)
+                    if globals
+                        .iter()
+                        .flatten()
+                        .any(|global| global.packed() == code) =>
+                {
+                    Some("Already assigned to a system-wide shortcut.".into())
+                }
+                Some(code) => {
+                    if let Some(other) = page.conflict_for(index, code) {
+                        let other = &page.actions[other];
+                        Some(format!(
+                            "Already used by {} › {}. Clear it first.",
+                            other.group, other.title
+                        ))
+                    } else {
+                        page.change(|prefs| prefs.keys[index] = code, cx);
+                        None
+                    }
+                }
+            }
+            .map(|msg| (index, msg));
+        });
+        cx.notify();
+    }
+
+    fn capture_shortcuts(&self, page: &SnipPage, cx: &Context<Self>) -> Div {
+        let defaults = page
+            .actions
+            .iter()
+            .enumerate()
+            .any(|(i, item)| page.prefs.keys[i] != item.default);
+        let controls = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .child(note(
+                "Click a shortcut and press new keys. Click × to clear it.",
+            ))
+            .child(action("Restore defaults", defaults).on_press_if(
+                defaults,
+                cx.listener(|view, _, _, cx| {
+                    view.shortcuts.recording = None;
+                    if let Some(page) = &view.snip_page {
+                        page.update(cx, |page, cx| {
+                            page.conflict = None;
+                            let mut keys = page.prefs.keys;
+                            for (key, action) in keys.iter_mut().zip(&page.actions) {
+                                *key = action.default;
+                            }
+                            page.change(|prefs| prefs.keys = keys, cx);
+                        });
+                    }
+                    cx.notify();
+                }),
+            ));
+        let mut list = page_stack()
+            .child(controls)
+            .when_some(page.status, |d, err| {
+                d.child(note(err).text_color(rgb(0xffafa6)))
+            });
+        let mut groups = vec!["Capture", "Export"];
+        for key in &page.actions {
+            if !groups.contains(&key.group.as_str()) {
+                groups.push(key.group.as_str());
+            }
+        }
+        for group in groups {
+            let rows = page
+                .actions
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.group == group)
+                .map(|(i, item)| {
+                    let editing = self.shortcuts.recording == Some(Target::Snip(i));
+                    let set = page.prefs.keys[i] != 0;
+                    let label = if editing {
+                        "Press keys…".to_string()
+                    } else if set {
+                        item.label.clone()
+                    } else {
+                        "Set shortcut".to_owned()
+                    };
+                    let key = div()
+                        .id(("snip-key", i))
+                        .rounded_md()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .bg(rgb(if editing {
+                            0x505691
+                        } else {
+                            CONTROL_BACKGROUND
+                        }))
+                        .when(!set && !editing, |d| d.text_color(rgb(MUTED_TEXT)))
+                        .hover(|d| d.bg(rgb(super::CONTROL_HOVER)))
+                        .when(editing, |button| {
+                            button.tooltip(super::tip("Click again to cancel recording."))
+                        })
+                        .child(label)
+                        .on_press(cx.listener(move |view, _, window, cx| {
+                            view.shortcuts.focus.focus(window, cx);
+                            view.shortcuts.recording = (!editing).then_some(Target::Snip(i));
+                            if let Some(page) = &view.snip_page {
+                                page.update(cx, |page, _| page.conflict = None);
+                            }
+                            cx.notify();
+                        }));
+                    let clear = div()
+                        .id(("snip-unbind", i))
+                        .size(px(24.))
+                        .text_center()
+                        .text_size(px(16.))
+                        .rounded_md()
+                        .when(set, |button| {
+                            button
+                                .child("×")
+                                .cursor_pointer()
+                                .tooltip(super::tip("Clear this shortcut."))
+                                .text_color(rgb(crate::icons::red(false)))
+                                .hover(|d| d.bg(rgb(super::CONTROL_HOVER)))
+                        })
+                        .on_press_if(
+                            set,
+                            cx.listener(move |view, _, _, cx| view.edit_snip_key(i, Some(0), cx)),
+                        );
+                    let issue = page
+                        .conflict
+                        .as_ref()
+                        .filter(|(index, _)| *index == i)
+                        .map(|(_, error)| error.clone());
+                    let title = div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(item.title.clone())
+                        .when_some(issue, |d, msg| d.child(note(msg).text_color(rgb(0xffafa6))));
+                    setting_row(
+                        title,
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(key)
+                            .child(clear),
+                    )
+                });
+            list = list.child(setting_group(group.to_owned(), rows));
+        }
+        list
+    }
+}
+
+struct ToolbarIcon {
+    name: String,
+    icon: Arc<RenderImage>,
+}
 
 pub(super) struct SnipPage {
     prefs: Preferences,
     pattern: Entity<TextInput>,
-    tools: Vec<String>,
+    tools: Vec<ToolbarIcon>,
+    actions: Vec<Shortcut>,
+    conflict: Option<(usize, String)>,
     status: Option<&'static str>,
     dirty: bool,
 }
 
 impl SnipPage {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(cx: &mut Context<Self>) -> Self {
         let prefs = Preferences::load();
         let pattern = cx.new(|cx| {
             let mut field = TextInput::new("snip-name", "Snip_{date}_{time}", cx);
@@ -28,29 +235,36 @@ impl SnipPage {
             cx.notify();
         })
         .detach();
-        // Reload after a change via the capture gear, preserving an unfinished name.
-        cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                let next = Preferences::load();
-                if next != this.prefs {
-                    if !this.dirty {
-                        this.pattern
-                            .update(cx, |field, cx| field.set_value(&next.pattern, cx));
-                    }
-                    this.prefs = next;
-                    this.status = None;
-                    cx.notify();
-                }
-            }
-        })
-        .detach();
         Self {
+            actions: prefs.shortcuts(),
+            conflict: None,
             prefs,
             pattern,
-            tools: snip::tools(),
+            tools: snip::tools()
+                .into_iter()
+                .map(|tool| {
+                    let pixels = image::RgbaImage::from_raw(40, 40, tool.pixels.to_vec())
+                        .expect("40x40 BGRA toolbar icon");
+                    ToolbarIcon {
+                        name: tool.name(),
+                        icon: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+                    }
+                })
+                .collect(),
             status: None,
             dirty: false,
         }
+    }
+
+    fn conflict_for(&self, index: usize, code: u32) -> Option<usize> {
+        if code == 0 {
+            return None;
+        }
+        self.actions.iter().enumerate().position(|(i, other)| {
+            i != index
+                && self.prefs.keys[i] == code
+                && self.actions[index].context & other.context != 0
+        })
     }
 
     fn change(&mut self, edit: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
@@ -58,6 +272,9 @@ impl SnipPage {
         edit(&mut next);
         self.status = next.save().err();
         if self.status.is_none() {
+            if self.prefs.keys != next.keys {
+                self.actions = next.shortcuts();
+            }
             self.prefs = next;
             self.dirty = self.pattern.read(cx).value() != self.prefs.pattern;
         }
@@ -147,17 +364,16 @@ impl Render for SnipPage {
                     .truncate()
                     .text_color(rgb(ACCENT))
             });
-        let toolbar = self.tools.iter().enumerate().map(|(i, name)| {
+        let toolbar = self.tools.iter().enumerate().map(|(i, tool)| {
             let bit = 1 << i;
             let visible = self.prefs.hidden & bit == 0;
             div()
                 .id(("snip-tool", i))
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .justify_center()
                 .cursor_pointer()
-                .min_h(px(30.))
-                .px(px(9.))
+                .size(px(38.))
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(if visible {
@@ -170,13 +386,21 @@ impl Render for SnipPage {
                 } else {
                     CONTROL_BACKGROUND
                 }))
-                .hover(|style| style.opacity(0.83))
+                .hover(|style| style.border_color(rgb(ACCENT)))
+                .tooltip({
+                    let label = &self.actions[i].label;
+                    let name = if label.is_empty() {
+                        tool.name.clone()
+                    } else {
+                        format!("{} · {label}", tool.name)
+                    };
+                    move |_, cx| cx.new(|_| super::Tip(name.clone().into())).into()
+                })
                 .child(
-                    div()
-                        .text_color(rgb(if visible { ACCENT } else { MUTED_TEXT }))
-                        .child(if visible { "✓" } else { "+" }),
+                    img(tool.icon.clone())
+                        .size(px(20.))
+                        .when(!visible, |icon| icon.opacity(0.38)),
                 )
-                .child(name.clone())
                 .on_press(cx.listener(move |page, _, _, cx| page.change(|p| p.hidden ^= bit, cx)))
         });
         let tools = div()
@@ -187,17 +411,32 @@ impl Render for SnipPage {
             .children(toolbar);
         let all = self.prefs.hidden != 0;
         page_stack()
-            .child(setting_group("PNG screenshots", [
-                setting_row(folder, browse),
-                setting_row("Save without asking", direct),
-                naming,
-            ]))
-            .when_some(self.status, |d, msg| d.child(note(msg).text_color(rgb(0xffa59c))))
-            .child(setting_group("Capture toolbar", [
-                setting_row(note("Hidden tools keep their shortcuts."), action("Show all",all)
-                    .on_press_if(all,cx.listener(|page,_,_,cx|page.change(|p|p.hidden=0,cx)))),
-                tools,
-            ]))
-            .child(note("F2   Choose a display      ·      Ctrl+A   All displays      ·      Ctrl+Shift+S   Save As"))
+            .child(setting_group(
+                "PNG screenshots",
+                [
+                    setting_row(folder, browse),
+                    setting_row("Save without asking", direct),
+                    naming,
+                ],
+            ))
+            .when_some(self.status, |d, msg| {
+                d.child(note(msg).text_color(rgb(0xffa59c)))
+            })
+            .child(setting_group(
+                "Capture toolbar",
+                [
+                    setting_row(
+                        note("Hidden tools keep their shortcuts."),
+                        action("Show all", all).on_press_if(
+                            all,
+                            cx.listener(|page, _, _, cx| page.change(|p| p.hidden = 0, cx)),
+                        ),
+                    ),
+                    tools,
+                ],
+            ))
+            .child(note(
+                "Add to Shelf saves a PNG in your screenshot folder and places it on File Shelf.",
+            ))
     }
 }
