@@ -75,6 +75,7 @@ const PREVIEW_WIDTH: f32 = 340.0;
 const MIN_PREVIEW_TIME: Duration = Duration::from_millis(900);
 const SURFACE_PADDING: f32 = 52.0;
 const UPDATE_BANNER_DURATION: Duration = Duration::from_secs(8);
+#[cfg(test)]
 pub(super) const PAGE_BODY_WIDTH: f32 = EXPANDED_SIZE.0 - PAGE_ARROW_WIDTH * 2.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2777,6 +2778,7 @@ impl Notch {
                 .min((screen_height - reserved).max(0.))
         };
         let shelf_height = page_height(Page::FileShelf);
+        let prayer_height = page_height(Page::PrayerTimes);
         let clipboard_height = page_height(Page::Clipboard);
         let search_height = page_height(Page::Search);
         let controls_height = page_height(Page::Controls);
@@ -2954,16 +2956,7 @@ impl Notch {
             _ => None,
         }
         .filter(|page| settings.page_visible(*page) || self.height_preview == Some(*page));
-        let prayer_inset =
-            (page_height(Page::PrayerTimes) - crate::notch_geometry::PANEL_HEIGHT).max(0.) * 0.5;
         let pomodoro_height = page_height(Page::Pomodoro);
-        let inset_for = |page| match page {
-            Page::PrayerTimes => prayer_inset,
-            _ => 0.,
-        };
-        let top_inset = visible_page
-            .filter(|_| shown_calendar.is_none())
-            .map_or(0., inset_for);
         let prayer_visible = visible_page == Some(Page::PrayerTimes)
             || page_transition
                 .as_ref()
@@ -3601,9 +3594,6 @@ impl Notch {
                     self.pomodoro_prompt(cx)
                 })
             })
-            .when(top_inset > 0. && page_transition.is_none(), |n| {
-                n.child(div().flex_none().h(px(top_inset)))
-            })
             .when_some(
                 shown_calendar.filter(|_| player_opacity > 0.),
                 |notch, calendar| {
@@ -3625,7 +3615,12 @@ impl Notch {
                         Page::Music => div().child(self.music_player.clone()).into_any_element(),
                         Page::PrayerTimes => div()
                             .when_some(prayer, |d, (schedule, time)| {
-                                d.child(prayer_times::panel(schedule, time, theme))
+                                d.child(prayer_times::panel(
+                                    schedule,
+                                    time,
+                                    theme,
+                                    size(page_width - 2. * PAGE_ARROW_WIDTH, prayer_height),
+                                ))
                             })
                             .into_any_element(),
                         Page::Pomodoro => self
@@ -3691,11 +3686,10 @@ impl Notch {
                         if layer.page == current {
                             stack = stack.child(div().absolute().inset_0().occlude());
                         }
-                        let inset = inset_for(layer.page);
                         stack = stack.child(
                             body(layer.page)
                                 .absolute()
-                                .top(px(inset + if vertical { layer.x } else { 0. }))
+                                .top(px(if vertical { layer.x } else { 0. }))
                                 .left(px(if vertical { 0. } else { layer.x }))
                                 .opacity(layer.opacity * player_opacity)
                                 .child(panel(layer.page)),

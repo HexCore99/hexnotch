@@ -10,6 +10,7 @@ use super::{
 };
 use crate::appearance::AppearanceSettings;
 use crate::prayer::{AsrMadhab, CalculationMethod, City, HighLatitude, city, search_cities};
+use crate::ui::prayer_times::panorama;
 
 pub(super) struct PrayerPage {
     settings: Entity<AppearanceSettings>,
@@ -291,6 +292,7 @@ impl Render for PrayerPage {
         };
 
         super::page_stack()
+            .gap(px(12.))
             .on_key_down(cx.listener(move |page, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && page.open_picker.is_some() {
                     page.open_picker = None;
@@ -303,40 +305,38 @@ impl Render for PrayerPage {
                     cx.stop_propagation();
                 }
             }))
-            .child(setting_group(
-                "Prayer schedule",
-                [
-                    setting_row(
-                        "City",
+            .child(
+                panorama(adhan::Prayer::Isha, 78., 78.)
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .pl(px(18.))
+                    .pr(px(204.))
+                    .gap(px(3.))
+                    .child(
                         div()
-                            .max_w(px(275.0))
                             .truncate()
-                            .text_color(rgb(0xba9cff))
+                            .text_size(px(21.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xffffff))
                             .child(city_label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .text_color(rgb(0xd6d9f4))
+                            .child(
+                                svg()
+                                    .path("clock.svg")
+                                    .size(px(13.))
+                                    .text_color(rgb(0xffcf82)),
+                            )
+                            .child(selected.zone.name()),
                     ),
-                    setting_row(
-                        "Method",
-                        self.dropdown(
-                            Picker::Method,
-                            &method_options(),
-                            position(&CalculationMethod::ALL, &calculation.method),
-                            select_method,
-                            cx,
-                        ),
-                    ),
-                    setting_row("Asr", Self::asr_picker(calculation.asr, cx)),
-                    setting_row(
-                        "High latitudes",
-                        self.dropdown(
-                            Picker::HighLatitude,
-                            &high_latitude_options(),
-                            position(&HighLatitude::ALL, &calculation.high_latitude),
-                            select_high_latitude,
-                            cx,
-                        ),
-                    ),
-                ],
-            ))
+            )
             .child(
                 div()
                     .flex()
@@ -347,7 +347,7 @@ impl Render for PrayerPage {
                     .child(
                         div()
                             .id("prayer-city-results")
-                            .h(px(180.))
+                            .h(px(144.))
                             .overflow_y_scroll()
                             .track_scroll(&self.results_scroll)
                             .rounded_xl()
@@ -390,6 +390,32 @@ impl Render for PrayerPage {
                             })),
                     ),
             )
+            .child(setting_group(
+                "Calculation",
+                [
+                    setting_row(
+                        "Method",
+                        self.dropdown(
+                            Picker::Method,
+                            &method_options(),
+                            position(&CalculationMethod::ALL, &calculation.method),
+                            select_method,
+                            cx,
+                        ),
+                    ),
+                    setting_row("Asr", Self::asr_picker(calculation.asr, cx)),
+                    setting_row(
+                        "High latitudes",
+                        self.dropdown(
+                            Picker::HighLatitude,
+                            &high_latitude_options(),
+                            position(&HighLatitude::ALL, &calculation.high_latitude),
+                            select_high_latitude,
+                            cx,
+                        ),
+                    ),
+                ],
+            ))
             .child(setting_group(
                 "Reminders",
                 [

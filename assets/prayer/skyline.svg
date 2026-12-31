@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="340" height="112" viewBox="0 0 340 112">
+  <defs>
+    <linearGradient id="mist">
+      <stop stop-color="#172040" stop-opacity="0"/>
+      <stop offset=".34" stop-color="#172040"/>
+    </linearGradient>
+    <linearGradient id="dome" x2=".95" y2=".3">
+      <stop stop-color="#d8aa74"/>
+      <stop offset=".12" stop-color="#796882"/>
+      <stop offset=".45" stop-color="#344066"/>
+      <stop offset="1" stop-color="#131c38"/>
+    </linearGradient>
+    <linearGradient id="wall" x2="0" y2="1">
+      <stop stop-color="#273454"/>
+      <stop offset="1" stop-color="#0c142b"/>
+    </linearGradient>
+    <linearGradient id="light" x2="0" y2="1">
+      <stop stop-color="#fff2af"/>
+      <stop offset="1" stop-color="#e68745"/>
+    </linearGradient>
+    <g id="tower">
+      <path fill="#151e39" d="M0 0l1 9q4 5 2 9v6l2 1-2 4v12l3 1-2 4 1 60H-5l1-60-2-4 3-1V29l-2-4 2-1v-6q-2-4 2-9Z"/>
+      <path fill="#736378" d="M-1 10q-3 4-1 8v6h1v-6q-1-3 0-8M-3 29h1v12h-1zm-1 17h1l-1 60h-1z"/>
+      <path stroke="#fed18a" stroke-width=".85" d="M-4 25h8m-9 17h10m-6-23v4m2-4v4m-2 13v3m2-3v3"/>
+      <circle cy="7" r="1.1" fill="#ffe39b"/>
+    </g>
+    <g id="cupola">
+      <path d="M0 0v10" stroke="#e8bc77" stroke-width="1.2"/>
+      <circle cy="6" r="1.8" fill="#ffda86"/>
+      <path d="M-25 37C-30 20-11 17 0 8c11 9 30 12 25 29Z" fill="url(#dome)"/>
+      <path d="M-20 37Q-23 21 0 8Q-14 20-12 37M-4 37Q-6 22 0 8Q-2 21 3 37M13 37Q14 20 0 8Q19 21 20 37" fill="#fff4cb" opacity=".12"/>
+      <path d="M-26 37h52v3h-52z" fill="#121c35"/>
+      <path d="M-25 37h50" stroke="#cfa26b" stroke-width="1.2"/>
+    </g>
+    <path id="window" d="M-2 0v-7q0-2 2-3 2 1 2 3v7Z" fill="url(#light)"/>
+    <g id="arches">
+      <use xlink:href="#window" x="-8"/>
+      <use xlink:href="#window"/>
+      <use xlink:href="#window" x="8"/>
+    </g>
+    <path id="tree" d="M0 0q-7 0 0-26Q7 0 0 0" fill="#101831"/>
+  </defs>
+
+  <!-- Wisps above the receding hills and the distant city. -->
+  <path fill="#fff8da" opacity=".22" d="M30 53l59-5 36 3-41 1zm145-17 37-4 24 2-37 1zm108 16 28-5 29 1v3zm-183 17 61-5 40 1-25 2z"/>
+  <path fill="url(#mist)" opacity=".24" d="M0 88l56-15 24 7 24-3 39 7 35-11 22 2 76-17 23 7 41-10v57H0Z"/>
+  <path fill="url(#mist)" opacity=".38" d="M0 82l62 4 36-4 40 7 27-2 25-8 47 6 72-11 31-8v46H0Z"/>
+  <g opacity=".55" fill="#1d254c">
+    <use xlink:href="#tower" transform="translate(107 56) scale(.46)"/>
+    <use xlink:href="#tower" transform="translate(156 53) scale(.5)"/>
+    <path d="M82 98v-7h8v-6h9v8h16v-7q-2-8 15-15 17 7 15 15v6h16v-5h47v11H82zM288 81h25q0-9 10-13 10 4 10 13h7v31h-52Z"/>
+  </g>
+  <path fill="url(#mist)" d="M0 102q94-13 147-6l53-10 94-1 46 4v23H0Z"/>
+  <g>
+    <use xlink:href="#tower" x="189" y="8"/>
+    <use xlink:href="#tower" x="301" y="8"/>
+    <use xlink:href="#tower" transform="translate(210 34) scale(.7)"/>
+    <use xlink:href="#tower" transform="translate(280 34) scale(.7)"/>
+    <use xlink:href="#cupola" transform="translate(245 25) scale(1.08)"/>
+    <path fill="#ffdc8b" d="M247 18a4 4 0 1 0 3 5 4 4 0 0 1-3-5"/>
+    <path fill="url(#wall)" d="M218 67h54v45h-54z"/>
+    <use xlink:href="#arches" transform="translate(231 79) scale(.83)"/>
+    <use xlink:href="#arches" transform="translate(259 79) scale(.83)"/>
+    <use xlink:href="#cupola" transform="translate(209 58) scale(.65)"/>
+    <use xlink:href="#cupola" transform="translate(281 58) scale(.65)"/>
+    <path fill="url(#wall)" d="M192 84h106v28H192z"/>
+    <use xlink:href="#arches" x="209" y="99"/>
+    <use xlink:href="#arches" x="281" y="99"/>
+    <path fill="#101931" d="M224 112V90q-3-9 21-19 24 10 21 19v22Z"/>
+    <path fill="url(#wall)" stroke="#a58260" d="M229 111V90q0-8 16-15 16 7 16 15v21Z"/>
+    <path fill="url(#light)" d="M237 109V93q0-6 8-10 8 4 8 10v16Z"/>
+    <path stroke="#704a42" d="M245 84v25m-8-16h16"/>
+    <use xlink:href="#tree" x="167" y="106"/>
+    <use xlink:href="#tree" transform="translate(176 107) scale(1.23)"/>
+    <use xlink:href="#tree" transform="translate(313 108) scale(1.4)"/>
+    <use xlink:href="#tree" x="324" y="105"/>
+    <path fill="#0e162e" d="M103 112q29-16 101-7 39 5 74 0t62-9v16Z"/>
+  </g>
+</svg>
