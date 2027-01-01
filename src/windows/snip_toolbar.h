@@ -14,6 +14,33 @@ struct Host {
 };
 inline thread_local const Host *host{};
 
+inline std::optional<RECT> annotationTextBounds(const Mark &mark) {
+    if (!host || !host->render || mark.text.empty())
+        return {};
+    SIZE measured{};
+    host->render(host->renderer, mark.text.c_str(), float(textSize(mark)), 0, &measured);
+    if (measured.cx <= 0 || measured.cy <= 0)
+        return {};
+    const auto at = mark.points.front();
+    return RECT{at.x - 2, at.y - 1, at.x - 2 + measured.cx, at.y - 1 + measured.cy};
+}
+
+inline bool paintAnnotationText(Graphics &g, const Mark &mark) {
+    if (!host || !host->render)
+        return false;
+    SIZE measured{};
+    auto pixels = host->render(host->renderer, mark.text.c_str(), float(textSize(mark)),
+                               ink(mark.color).GetValue(), &measured);
+    if (!pixels || measured.cx <= 0 || measured.cy <= 0)
+        return false;
+    Bitmap mask(measured.cx, measured.cy, measured.cx * 4, PixelFormat32bppPARGB, pixels);
+    const auto at = mark.points.front();
+    // Captions include a two-pixel horizontal and one-pixel vertical safety inset.
+    g.DrawImage(&mask, Rect(at.x - 2, at.y - 1, measured.cx, measured.cy), 0, 0,
+                measured.cx, measured.cy, UnitPixel);
+    return true;
+}
+
 inline SIZE captionSize(const wchar_t *text, float em) {
     SIZE measured{};
     host->render(host->renderer, text, em, 0, &measured);

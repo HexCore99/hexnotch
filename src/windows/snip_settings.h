@@ -2,7 +2,7 @@
 
 namespace snip {
 inline void error(HWND owner, const wchar_t *message) {
-    MessageBoxW(owner, message, L"HexNotch Snip", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    MessageBoxW(owner, message, L"HexSnip", MB_OK | MB_ICONERROR | MB_TOPMOST);
 }
 
 // GPUI settings and capture workers share these preferences.

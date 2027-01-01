@@ -76,7 +76,7 @@ bool saveImage(HWND owner, Bitmap &image, const Preferences &prefs, std::wstring
     std::error_code ec;
     if (direct &&
         (name.empty() || !folder.is_absolute() || !std::filesystem::is_directory(folder, ec))) {
-        error(owner, L"Check the folder and file name in Snipping settings.");
+        error(owner, L"Check the folder and file name in HexSnip settings.");
         return false;
     }
     const auto &pattern = name.empty() ? defaultPattern : prefs.pattern;
@@ -269,7 +269,7 @@ struct Capture {
     bool paletteOpen{}, sampling{}, hideTools{}, tracking{}, gripHover{};
     int hover{-1}, keyboard{-1}, pressed{-1};
     Tool tool{Tool::Region};
-    int size{4}, wheelRemainder{};
+    int size{4}, fontSize{20}, wheelRemainder{};
     COLORREF color{swatches[0]};
     COLORREF customColors[16]{};
     std::optional<Mark> draft;
@@ -651,7 +651,7 @@ struct Capture {
                        scale);
         }
         if (showsBar()) {
-            paintToolbar(g, bar, theme, tool, hover, keyboard, color, size, applied > 0,
+            paintToolbar(g, bar, theme, tool, hover, keyboard, color, currentSize(), applied > 0,
                          applied < edits.size(), gripHover || drag == Drag::Toolbar);
             const int hint = hover >= 0 ? hover : keyboard;
             if ((hint >= 0 || gripHover) && !paletteOpen && !sampling && drag == Drag::None &&
@@ -753,6 +753,40 @@ struct Capture {
         textFont = nullptr;
     }
 
+    bool sizesText() const {
+        return (draft && draft->tool == Tool::Text) ||
+               (selected && marks[*selected]->tool == Tool::Text) || tool == Tool::Text;
+    }
+
+    int currentSize() const {
+        if (draft && draft->tool == Tool::Text)
+            return textSize(*draft);
+        if (selected && marks[*selected]->tool == Tool::Text)
+            return textSize(*marks[*selected]);
+        return tool == Tool::Text ? fontSize : size;
+    }
+
+    void changeSize(int next) {
+        if (sizesText()) {
+            fontSize = std::clamp(next, 8, 96);
+            if (draft && draft->tool == Tool::Text) {
+                const int previous = draft->size;
+                draft->size = fontSize;
+                if (input && !updateTextStyle()) {
+                    draft->size = fontSize = previous;
+                }
+            } else if (selected && marks[*selected]->tool == Tool::Text &&
+                       marks[*selected]->size != fontSize) {
+                auto nextMark = std::make_shared<Mark>(*marks[*selected]);
+                nextMark->size = fontSize;
+                record({*selected, marks[*selected], std::move(nextMark)});
+            }
+        } else {
+            size = std::clamp(next, 1, 24);
+        }
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
     void finishText(bool keep) {
         if (!input)
             return;
@@ -762,7 +796,9 @@ struct Capture {
             value.resize(GetWindowTextW(input, value.data(), n + 1));
             if (!value.empty()) {
                 draft->text = std::move(value);
+                const auto index = marks.size();
                 commitDraft();
+                selected = index;
             }
         }
         draft.reset();
@@ -774,10 +810,9 @@ struct Capture {
         InvalidateRect(window, nullptr, FALSE);
     }
 
-    void beginText(POINT p) {
-        const int fontSize = textSize(*draft);
+    RECT textField(POINT p, int pixels) const {
         RECT field{p.x, p.y, std::min(p.x + 560, crop.right),
-                   std::min(p.y + fontSize * 4, crop.bottom)};
+                   std::min(p.y + pixels * 4, crop.bottom)};
         RECT overlap{};
         if (showsBar() && IntersectRect(&overlap, &field, &bar.bounds)) {
             if (p.y < bar.bounds.top)
@@ -785,22 +820,54 @@ struct Capture {
             else
                 field.right = bar.bounds.left;
         }
+        return field;
+    }
+
+    bool updateTextStyle() {
+        const auto field = textField(draft->points.front(), textSize(*draft));
         // Give the native edit the exact frozen pixels beneath it, including annotations.
         // It can then repaint, scroll and handle its caret and selection over the screenshot.
         auto backdrop = renderImage(field);
         HBITMAP bitmap{};
+        HBRUSH background{};
         if (backdrop && backdrop->GetHBITMAP(rgb(0), &bitmap) == Ok) {
-            textBackground = CreatePatternBrush(bitmap);
+            background = CreatePatternBrush(bitmap);
             DeleteObject(bitmap);
         }
-        if (!textBackground) {
+        auto font = CreateFontW(-textSize(*draft), 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        if (!background || !font) {
+            if (background)
+                DeleteObject(background);
+            if (font)
+                DeleteObject(font);
+            return false;
+        }
+        auto oldFont = textFont;
+        auto oldBackground = textBackground;
+        textBackground = background;
+        textFont = font;
+        if (input) {
+            SendMessageW(input, WM_SETFONT, reinterpret_cast<WPARAM>(textFont), TRUE);
+            SetWindowPos(input, nullptr, field.left, field.top, width(field), height(field),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            InvalidateRect(input, nullptr, TRUE);
+        }
+        if (oldFont)
+            DeleteObject(oldFont);
+        if (oldBackground)
+            DeleteObject(oldBackground);
+        return true;
+    }
+
+    void beginText(POINT p) {
+        const auto field = textField(p, textSize(*draft));
+        if (!updateTextStyle()) {
             draft.reset();
-            error(window, L"Could not render the background for text entry.");
+            error(window, L"Could not render the text field.");
             return;
         }
-        textFont = CreateFontW(-fontSize, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                               DEFAULT_PITCH, L"Segoe UI");
         input = CreateWindowExW(
             0, L"EDIT", L"", WS_CHILD | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL, p.x, p.y,
             width(field), height(field), window, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -948,6 +1015,12 @@ struct Capture {
             close();
             return;
         }
+        if (action == Tool::Size) {
+            const int step = sizesText() ? 2 : 1;
+            const int limit = sizesText() ? 96 : 24;
+            changeSize(currentSize() >= limit ? (sizesText() ? 8 : 1) : currentSize() + step);
+            return;
+        }
         finishText(true);
         paletteOpen = false;
         if (action == Tool::Displays) {
@@ -963,8 +1036,6 @@ struct Capture {
             selected.reset();
         } else if (action == Tool::Color) {
             startPalette(p);
-        } else if (action == Tool::Size) {
-            size = size == 24 ? 1 : size + 1;
         } else if (action == Tool::Undo && applied > 0) {
             selected.reset();
             apply(edits[--applied], false);
@@ -991,6 +1062,12 @@ struct Capture {
         }
         if (paletteOpen) {
             paletteClick(p);
+            return;
+        }
+        // Size changes keep the native editor and its selection alive.
+        pressed = buttonAt(p);
+        if (pressed >= 0 && commands[pressed].tool == Tool::Size) {
+            SetCapture(window);
             return;
         }
         finishText(true);
@@ -1044,7 +1121,7 @@ struct Capture {
             draft->tool = tool;
             draft->points.push_back(clampPoint(p, crop));
             draft->color = color;
-            draft->size = size;
+            draft->size = tool == Tool::Text ? fontSize : size;
             if (tool == Tool::Text) {
                 beginText(p);
                 return;
@@ -1282,7 +1359,7 @@ struct Capture {
             paletteOpen = false;
             sampling = !sampling;
         } else if (action == Thicker || action == Thinner) {
-            size = std::clamp(size + (action == Thicker ? 1 : -1), 1, 24);
+            changeSize(currentSize() + (action == Thicker ? 1 : -1) * (sizesText() ? 2 : 1));
         } else {
             return false;
         }
@@ -1405,7 +1482,7 @@ struct Capture {
         case WM_MOUSEWHEEL:
             if (drag == Drag::None) {
                 wheelRemainder += GET_WHEEL_DELTA_WPARAM(wp);
-                size = std::clamp(size + wheelRemainder / WHEEL_DELTA, 1, 24);
+                changeSize(currentSize() + (wheelRemainder / WHEEL_DELTA) * (sizesText() ? 2 : 1));
                 wheelRemainder %= WHEEL_DELTA;
                 if (showsBar())
                     invalidate(bar.bounds);
@@ -1476,7 +1553,7 @@ void run(Theme theme) {
     active->listDisplays();
     RECT r = active->desktop.screen;
     if (!CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, overlayClass,
-                         L"HexNotch | Screen capture", WS_POPUP | WS_CLIPCHILDREN, r.left, r.top,
+                         L"HexSnip | Screen capture", WS_POPUP | WS_CLIPCHILDREN, r.left, r.top,
                          width(r), height(r), nullptr, nullptr, GetModuleHandleW(nullptr),
                          &*active)) {
         error(nullptr, L"Could not open the screen capture overlay.");
@@ -1494,6 +1571,13 @@ void run(Theme theme) {
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         bool handled = active && active->window && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
                        GetAncestor(msg.hwnd, GA_ROOT) == active->window && active->key(msg.wParam);
+        if (active && active->input && msg.hwnd == active->input && msg.message == WM_MOUSEWHEEL) {
+            const auto button = active->buttonAt(active->mouse());
+            if (button >= 0 && commands[button].tool == Tool::Size) {
+                active->message(msg.message, msg.wParam, msg.lParam);
+                handled = true;
+            }
+        }
         if (!handled) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

@@ -84,7 +84,7 @@ impl Page {
             Self::Notifications => "Sounds",
             Self::Music => "Music",
             Self::Clipboard => "Clipboard",
-            Self::Snip => "Snipping",
+            Self::Snip => "HexSnip",
             Self::Gifs => "GIFs",
             Self::PrayerTimes => "Prayer Times",
             Self::Pomodoro => "Pomodoro",

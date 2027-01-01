@@ -226,7 +226,7 @@ impl Preferences {
             0 => Ok(()),
             1 => Err("Choose an existing save folder."),
             2 => Err("Check the file name and the tokens in braces."),
-            _ => Err("Couldn’t save snipping preferences. Check your settings folder permissions."),
+            _ => Err("Couldn’t save HexSnip preferences. Check your settings folder permissions."),
         }
     }
 }
@@ -371,5 +371,33 @@ mod tests {
                 .any(|&p| (1..255).contains(&(p >> 24)))
         );
         assert!(captions.pixels.iter().all(|&p| (p >> 24) == (p & 255)));
+    }
+
+    #[test]
+    fn annotation_font_sizes_scale_ink_and_preserve_multiline_text() {
+        let mut captions = Captions::default();
+        let mut previous = (0, 0);
+        for pixels in [12., 24., 48., 96.] {
+            let size = captions
+                .render("What's wrong?", pixels, 0xffef4761)
+                .unwrap();
+            assert!(size.cx > previous.0 && size.cy > previous.1);
+            assert!(
+                captions
+                    .pixels
+                    .iter()
+                    .any(|&p| (1..255).contains(&(p >> 24)))
+            );
+            assert!(captions.pixels.iter().all(|&p| {
+                let alpha = p >> 24;
+                ((p >> 16) & 255) <= alpha && ((p >> 8) & 255) <= alpha && (p & 255) <= alpha
+            }));
+            previous = (size.cx, size.cy);
+        }
+        let single = captions.render("Smooth text", 24., 0xffef4761).unwrap();
+        let multiline = captions
+            .render("Smooth text\nSecond line", 24., 0xffef4761)
+            .unwrap();
+        assert!(multiline.cy >= single.cy * 2 - 2);
     }
 }

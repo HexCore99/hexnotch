@@ -83,7 +83,7 @@ impl SettingsView {
         {
             self.shortcuts.recording = None;
             self.shortcuts.error =
-                Some("Used by a snipping action. Change it in Snipping → Shortcuts first.");
+                Some("Used by a HexSnip action. Change it in HexSnip → Shortcuts first.");
             cx.notify();
             return;
         }

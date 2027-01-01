@@ -129,6 +129,9 @@ struct Desktop {
     }
 };
 
+struct Mark;
+inline std::optional<RECT> annotationTextBounds(const Mark &mark);
+
 struct Mark {
     Tool tool{Tool::Pen};
     std::vector<POINT> points;
@@ -142,6 +145,10 @@ struct Mark {
     RECT bounds() const {
         RECT r = between(points.front(), points.back());
         if (tool == Tool::Text) {
+            if (auto measured = annotationTextBounds(*this)) {
+                InflateRect(&*measured, 3, 3);
+                return *measured;
+            }
             // An upper bound for invalidation and hit testing, including multiline input.
             int lines = 1, widest = 0, line = 0;
             for (wchar_t ch : text) {
@@ -153,8 +160,8 @@ struct Mark {
                     ++line;
                 }
             }
-            r.right += std::max(widest, line) * (size * 2 + 12);
-            r.bottom += lines * (size * 3 + 20);
+            r.right += std::max(widest, line) * size;
+            r.bottom += lines * (size * 2 + 4);
         } else if (tool == Tool::Pen || tool == Tool::Marker) {
             for (auto p : points) {
                 r.left = std::min(r.left, p.x);
@@ -218,7 +225,9 @@ inline Color contrast(COLORREF color) {
     return luma >= 145000 ? Color(255, 16, 17, 23) : rgb(0xffffff);
 }
 
-inline int textSize(const Mark &mark) { return mark.size * 2 + 12; }
+// Annotation sizes are physical pixels, matching the frozen desktop and export.
+inline int textSize(const Mark &mark) { return mark.size; }
+inline bool paintAnnotationText(Graphics &g, const Mark &mark);
 
 inline void paintMark(Graphics &g, const Mark &mark, const Desktop &desktop) {
     PointF a = asPoint(mark.points.front()), b = asPoint(mark.points.back());
@@ -281,8 +290,11 @@ inline void paintMark(Graphics &g, const Mark &mark, const Desktop &desktop) {
         break;
     }
     case Tool::Text: {
-        Font font(L"Segoe UI", float(textSize(mark)), FontStyleBold, UnitPixel);
-        g.DrawString(mark.text.c_str(), -1, &font, a, &brush);
+        if (paintAnnotationText(g, mark))
+            break;
+        Font font(L"Segoe UI", float(textSize(mark)), FontStyleRegular, UnitPixel);
+        const auto format = StringFormat::GenericTypographic();
+        g.DrawString(mark.text.c_str(), -1, &font, a, format, &brush);
         break;
     }
     case Tool::Cover: {
