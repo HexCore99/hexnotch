@@ -58,6 +58,7 @@ pub(super) struct Overlay {
     search_bounds: Option<Bounds<Pixels>>,
     reset_bounds: Option<Bounds<Pixels>>,
     drag: Option<Drag>,
+    last_pointer: Point<Pixels>,
     search_revision: u64,
     opened: Instant,
     last_frame: Instant,
@@ -158,6 +159,7 @@ impl Overlay {
                     search_bounds: None,
                     reset_bounds: None,
                     drag: None,
+                    last_pointer: window.mouse_position(),
                     search_revision: 0,
                     opened: now,
                     last_frame: now,
@@ -380,6 +382,7 @@ impl Overlay {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.last_pointer = event.position;
         if self.flight.is_some() {
             return;
         }
@@ -389,6 +392,9 @@ impl Overlay {
         {
             self.session.pin();
             cx.notify();
+            return;
+        }
+        if !event.modifiers.alt {
             return;
         }
         if let Some(index) = self.hit(event.position) {
@@ -408,6 +414,20 @@ impl Overlay {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let moved = event.position != self.last_pointer;
+        self.last_pointer = event.position;
+        if self.flight.is_some() {
+            return;
+        }
+        if self.drag.is_none() {
+            if moved
+                && event.pressed_button.is_none()
+                && self.options.layout == SwitcherLayout::AllWindows
+            {
+                self.hover_window(event.position, cx);
+            }
+            return;
+        }
         let Some(drag) = self.drag.as_mut() else {
             return;
         };
@@ -432,6 +452,22 @@ impl Overlay {
         } else {
             self.move_grid_drag();
         }
+        cx.notify();
+    }
+
+    fn hover_window(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(index) = self.hit(pointer) else {
+            return;
+        };
+        if self.selection.index() == Some(index) {
+            return;
+        }
+        let pos = self.selection.number(index).unwrap() - 1;
+        if !self.selection.row.is_moving() {
+            self.last_frame = Instant::now();
+        }
+        self.selection.row.go_to(pos, self.selection.visible.len());
+        self.search_revision += 1;
         cx.notify();
     }
 
@@ -964,8 +1000,14 @@ impl Render for Overlay {
                                 .child(format!("Page {} / {}", page + 1, n.div_ceil(capacity))),
                         )
                     })
-                    .children([("Tab", "Next"), ("Enter", "Open"), ("Esc", "Cancel")].map(
-                        |(key, label)| {
+                    .children(
+                        [
+                            ("Tab", "Next"),
+                            ("Enter", "Open"),
+                            ("Esc", "Cancel"),
+                            ("Alt + Left drag", "Reorder"),
+                        ]
+                        .map(|(key, label)| {
                             div()
                                 .flex()
                                 .items_center()
@@ -991,8 +1033,8 @@ impl Render for Overlay {
                                         .text_color(rgba(0xffffffd0))
                                         .child(label),
                                 )
-                        },
-                    )),
+                        }),
+                    ),
             );
         }
         root
@@ -1589,6 +1631,10 @@ $bitmap.Dispose()
                             view.mouse_down(
                                 &MouseDownEvent {
                                     button: MouseButton::Left,
+                                    modifiers: Modifiers {
+                                        alt: true,
+                                        ..Default::default()
+                                    },
                                     position: centre,
                                     ..Default::default()
                                 },
@@ -1853,6 +1899,119 @@ $bitmap.Dispose()
                     cx.background_executor()
                         .timer(Duration::from_millis(1200))
                         .await;
+                    let hover = grid
+                        .update(cx, |view, w, cx| {
+                            let pointer = view.cards[3].bounds.unwrap().center();
+                            view.mouse_move(
+                                &MouseMoveEvent {
+                                    position: pointer,
+                                    ..Default::default()
+                                },
+                                w,
+                                cx,
+                            );
+                            assert_eq!(
+                                view.selection.index(),
+                                Some(3),
+                                "hover must select the pointed window"
+                            );
+                            assert!(
+                                !session.pinned(),
+                                "hover alone must preserve Alt-release switching"
+                            );
+                            pointer
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    grid.update(cx, |view, w, cx| {
+                        assert!(
+                            view.cards[3].bounds.unwrap().size.width
+                                > view.cards[2].bounds.unwrap().size.width,
+                            "hover must zoom the selected preview"
+                        );
+                        snapshot("grid-hover");
+                        view.command(Command::Step(1), w, cx);
+                        assert_eq!(view.selection.index(), Some(4));
+                        view.mouse_move(
+                            &MouseMoveEvent {
+                                position: hover,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert_eq!(
+                            view.selection.index(),
+                            Some(4),
+                            "stationary pointer must not override Tab"
+                        );
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    grid.update(cx, |view, w, cx| {
+                        assert_eq!(view.selection.index(), Some(4));
+                        view.mouse_move(
+                            &MouseMoveEvent {
+                                position: hover + point(px(1.), px(0.)),
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert_eq!(
+                            view.selection.index(),
+                            Some(3),
+                            "moving the pointer must resume hover selection"
+                        );
+                        let before = view.selection.order.clone();
+                        let start = view.cards[0].bounds.unwrap().center();
+                        let end = view.cards[2].bounds.unwrap().center();
+                        view.mouse_down(
+                            &MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: start,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        view.mouse_move(
+                            &MouseMoveEvent {
+                                pressed_button: Some(MouseButton::Left),
+                                position: end,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert!(
+                            view.drag.is_none(),
+                            "plain left-drag must not begin rearranging"
+                        );
+                        assert_eq!(view.selection.order, before);
+                        assert_eq!(
+                            view.selection.index(),
+                            Some(3),
+                            "hover must stay inactive while a mouse button is held"
+                        );
+                        assert!(!session.pinned());
+                        view.mouse_move(
+                            &MouseMoveEvent {
+                                position: point(px(0.), px(0.)),
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
                     let last_frame = grid
                         .update(cx, |view, _, _| {
                             assert!(view.cards[1].preview.is_some());
@@ -1875,6 +2034,10 @@ $bitmap.Dispose()
                             view.mouse_down(
                                 &MouseDownEvent {
                                     button: MouseButton::Left,
+                                    modifiers: Modifiers {
+                                        alt: true,
+                                        ..Default::default()
+                                    },
                                     position: start,
                                     ..Default::default()
                                 },

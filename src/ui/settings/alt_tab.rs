@@ -144,7 +144,7 @@ impl Render for AltTabPage {
             .child(div().rounded_xl().bg(rgb(SURFACE)).p(px(16.)).flex().flex_col().gap(px(8.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Make it yours"))
                 .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("Hold Alt and tap Tab to browse. Release Alt to focus the selected window."))
-                .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("Start typing or drag a card to keep the switcher open. Press Enter to focus, 1–9 to jump, or Esc to cancel. Middle-click a card to close its window.")))
+                .child(div().text_size(px(12.)).text_color(rgb(MUTED_TEXT)).child("Start typing or Alt-drag a card to keep the switcher open. Press Enter to focus, 1–9 to jump, or Esc to cancel. Middle-click a card to close its window.")))
             .when(self.save_failed, |d| d.child(save_error()))
     }
 }
