@@ -41,6 +41,7 @@ pub(super) struct Shelf {
     refresh: Option<Task<()>>,
     mode: TransferMode,
     status: Option<&'static str>,
+    show_tips: bool,
     pub(super) native: Option<DropState>,
     pub(super) incoming: Option<ClosingPanel>,
     pub(super) gesture: Option<(Point<Pixels>, usize)>,
@@ -162,6 +163,14 @@ fn load_file_icon(path: &Path, metadata: &fs::Metadata) -> FileIcon {
 }
 
 impl Notch {
+    pub(super) fn close_shelf_tips(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = std::mem::take(&mut self.shelf.show_tips);
+        if was_open {
+            cx.notify();
+        }
+        was_open
+    }
+
     pub(super) fn add_to_shelf(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.shelf.preview = None;
         self.shelf.add(paths);
@@ -542,6 +551,14 @@ impl Notch {
                                 }
                             }),
                         ),
+                    )
+                    .child(
+                        super::tips::button(theme, "Shelf tips", 26., shelf.show_tips).on_press(
+                            cx.listener(|notch, _, _, cx| {
+                                notch.shelf.show_tips = !notch.shelf.show_tips;
+                                cx.notify();
+                            }),
+                        ),
                     ),
             );
 
@@ -603,6 +620,7 @@ impl Notch {
             .pt(px(4.0))
             .pb(px(8.0))
             .gap(px(4.0))
+            .relative()
             .child(header)
             .child(
                 div()
@@ -663,6 +681,25 @@ impl Notch {
                         .truncate()
                         .child(status),
                 )
+            })
+            .when(shelf.show_tips && !incoming && !shelf.dragging, |panel| {
+                panel.child(super::tips::popover(
+                    theme,
+                    "Shelf tips",
+                    &[
+                        ("Drop files", "Stage files or folders on the Shelf"),
+                        ("Ctrl+click", "Select or deselect individual items"),
+                        ("Select all", "Select every staged item"),
+                        ("Drag out", "Copy or move the selected items"),
+                        ("Clear", "Remove everything from the Shelf"),
+                    ],
+                    4.,
+                    26.,
+                    height,
+                    cx.listener(|notch, _, _, cx| {
+                        notch.close_shelf_tips(cx);
+                    }),
+                ))
             })
     }
 

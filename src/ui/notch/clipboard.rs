@@ -1597,33 +1597,23 @@ impl Notch {
                                 }),
                             )
                             .child(
-                                div()
-                                    .id("clipboard-tips")
-                                    .aria_label("Clipboard shortcuts")
-                                    .flex_none()
-                                    .size(px(30.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .rounded(px(8.))
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme.ink()))
-                                    .hover(|button| button.bg(rgb(theme.control)))
-                                    .when(clipboard.show_tips, |button| {
-                                        button.bg(rgb(theme.selected))
-                                    })
-                                    .when(keyboard == Some(ClipFocus::Help), |button| {
-                                        button.border_1().border_color(rgb(theme.accent()))
-                                    })
-                                    .child("?")
-                                    .on_press(cx.listener(|notch, _, window, cx| {
+                                super::tips::button(
+                                    theme,
+                                    "Clipboard shortcuts",
+                                    30.,
+                                    clipboard.show_tips,
+                                )
+                                .when(keyboard == Some(ClipFocus::Help), |button| {
+                                    button.border_1().border_color(rgb(theme.accent()))
+                                })
+                                .on_press(cx.listener(
+                                    |notch, _, window, cx| {
                                         notch.clipboard.keyboard = ClipFocus::Help;
                                         notch.clipboard.focus.focus(window, cx);
                                         notch.clipboard.show_tips = !notch.clipboard.show_tips;
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -1677,68 +1667,25 @@ impl Notch {
     }
 
     fn clipboard_tips(&self, top: f32, height: f32, cx: &Context<Self>) -> Div {
-        let theme = self.palette;
-        let offset = 36.;
-        div()
-            .absolute()
-            .top(px(top))
-            .right_0()
-            .w(px(276.))
-            // Keep the trigger inside the outside-click boundary.
-            .pt(px(offset))
-            .on_mouse_down_out(cx.listener(|notch, _, _, cx| {
+        super::tips::popover(
+            self.palette,
+            "Clipboard shortcuts",
+            &[
+                ("Left-click", "Copy and try to paste"),
+                ("Right-click", "Show details on the right"),
+                ("Enter", "Paste a clip or activate a control"),
+                ("↑ / ↓", "Select a clip"),
+                ("→", "Focus Pin and Delete"),
+                ("Tab", "Cycle filters or item actions"),
+                ("←", "Return to the list"),
+            ],
+            top,
+            30.,
+            height,
+            cx.listener(|notch, _, _, cx| {
                 notch.close_clipboard_tips(cx);
-            }))
-            .child(
-                div()
-                    .id("clipboard-shortcuts")
-                    .occlude()
-                    .max_h(px((height - top - offset - 3.).max(1.)))
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(10.))
-                    .shadow_md()
-                    .border_1()
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.card))
-                    .text_color(rgb(theme.ink()))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .child(
-                        div()
-                            .pb(px(5.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Clipboard shortcuts"),
-                    )
-                    .children(
-                        [
-                            ("Left-click", "Copy and try to paste"),
-                            ("Right-click", "Show details on the right"),
-                            ("Enter", "Paste a clip or activate a control"),
-                            ("↑ / ↓", "Select a clip"),
-                            ("→", "Focus Pin and Delete"),
-                            ("Tab", "Cycle filters or item actions"),
-                            ("←", "Return to the list"),
-                        ]
-                        .into_iter()
-                        .map(|(key, action)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .py(px(1.))
-                                .child(
-                                    div()
-                                        .w(px(63.))
-                                        .flex_none()
-                                        .text_color(rgb(theme.muted()))
-                                        .child(key),
-                                )
-                                .child(action)
-                        }),
-                    ),
-            )
+            }),
+        )
     }
 
     fn clipboard_row(

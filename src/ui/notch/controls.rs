@@ -45,11 +45,6 @@ impl Panel {
     }
 }
 
-fn percent(y: Pixels, b: Bounds<Pixels>) -> u8 {
-    let h = f32::from(b.size.height).max(1.);
-    ((1. - f32::from(y - b.origin.y) / h).clamp(0., 1.) * 100.).round() as u8
-}
-
 fn connection_detail(on: Option<bool>, names: &[String]) -> Option<String> {
     if on != Some(true) {
         return None;
@@ -141,12 +136,12 @@ impl Notch {
         .detach();
     }
 
-    fn panel_drag(&mut self, y: Pixels, end: bool, cx: &mut Context<Self>) {
+    fn panel_drag(&mut self, x: Pixels, end: bool, cx: &mut Context<Self>) {
         let panel = &mut self.controls;
         let Some((audio, bounds)) = panel.drag else {
             return;
         };
-        let level = percent(y, bounds);
+        let level = super::brightness::percentage(x, bounds);
         if audio {
             if let Some(v) = &mut panel.volume
                 && v.percent != level
@@ -169,110 +164,114 @@ impl Notch {
         cx.notify()
     }
 
-    fn vertical_slider(
+    fn horizontal_slider(
         &self,
         audio: bool,
         width: f32,
         height: f32,
+        radius: f32,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let height = height - 28.;
-        let p = &self.controls;
+    ) -> Stateful<Div> {
+        let panel = &self.controls;
         let theme = self.palette;
-        let level = if audio {
-            p.volume.map(|v| v.percent)
+        let (id, label, icon, level) = if audio {
+            (
+                "panel-audio",
+                "Volume",
+                if panel.volume.is_some_and(|v| v.muted) {
+                    "volume-mute.svg"
+                } else {
+                    "volume-high.svg"
+                },
+                panel.volume.map(|v| v.percent),
+            )
         } else {
-            p.brightness.as_ref().map(|b| b.1)
-        };
-        let icon = if !audio {
-            "brightness.svg"
-        } else if p.volume.is_some_and(|v| v.muted) {
-            "volume-mute.svg"
-        } else {
-            "volume-high.svg"
+            (
+                "panel-brightness",
+                "Brightness",
+                "brightness.svg",
+                panel.brightness.as_ref().map(|b| b.1),
+            )
         };
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let painted = bounds.clone();
-        let fill = level.unwrap_or_default() as f32 / 100.;
-        let content = move |color, light| {
+        let fill = f32::from(level.unwrap_or_default()) / 100.;
+        let readout = level.map_or("—".into(), |v| format!("{v}%"));
+        let content = |color, icon_color| {
             div()
                 .absolute()
-                .bottom_0()
+                .top_0()
                 .left_0()
-                .w_full()
+                .w(px(width))
                 .h(px(height))
+                .px(px(12.))
                 .flex()
-                .flex_col()
                 .items_center()
-                .justify_between()
-                .py(px(8.))
+                .gap(px(9.))
+                .text_size(px(12.))
                 .text_color(rgb(color))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(level.map_or("—".into(), |v| format!("{v}%"))),
-                )
-                .child(crate::icons::colored(icon, 19., light))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(theme.icon(icon, 17.).text_color(rgb(icon_color)))
+                .child(label)
+                .child(div().flex_1())
+                .child(div().font_weight(FontWeight::BOLD).child(readout.clone()))
         };
-        let kind = if audio { Kind::Speaker } else { Kind::Display };
-        let bar = div()
-            .id(if audio {
-                "panel-audio"
-            } else {
-                "panel-brightness"
-            })
+        div()
+            .id(id)
+            .aria_label(label)
             .relative()
+            .flex_none()
             .overflow_hidden()
-            .rounded(px(width * 0.33))
+            .rounded(px(radius))
             .w(px(width))
             .h(px(height))
             .bg(rgb(theme.control))
-            .child(content(theme.ink(), theme.light()))
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .w_full()
-                    .h(relative(fill))
-                    .overflow_hidden()
-                    .child(
-                        content(
-                            if theme.light() { 0xffffff } else { 0x19191a },
-                            !theme.light(),
-                        )
-                        .rounded(px(width * 0.33))
-                        .bg(rgb(if theme.light() {
-                            0x252630
-                        } else {
-                            0xededee
-                        })),
-                    ),
-            )
-            .when(level.is_some(), |d| {
-                d.cursor_pointer().on_mouse_down(
+            .child(content(
+                theme.ink(),
+                if theme.light() { 0x946000 } else { 0xffd35d },
+            ))
+            .when(fill > 0., |bar| {
+                let (background, ink, icon) = if theme.light() {
+                    (0x272632, 0xffffff, 0xffcf50)
+                } else {
+                    (0xe9eaf0, 0x191a21, 0x916000)
+                };
+                bar.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(relative(fill))
+                        .overflow_hidden()
+                        .child(content(ink, icon).rounded(px(radius)).bg(rgb(background))),
+                )
+            })
+            .when(level.is_some(), |bar| {
+                bar.cursor_pointer().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |n, e: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         n.controls.drag = Some((audio, bounds.get()));
-                        n.panel_drag(e.position.y, false, cx)
+                        n.panel_drag(e.position.x, false, cx);
                     }),
                 )
             })
-            .when(audio && level.is_some(), |d| {
-                d.child(
+            .when(audio && level.is_some(), |bar| {
+                bar.child(
                     div()
                         .id("mute-icon")
                         .absolute()
-                        .bottom(px(8.))
-                        .left(px((width - 19.) / 2.))
-                        .size(px(19.))
+                        .left(px(7.))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(27.))
                         .cursor_pointer()
-                        .rounded_full()
+                        .tooltip(crate::ui::settings::tip("Mute or unmute output"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_press(cx.listener(|n, _, _, cx| {
                             cx.stop_propagation();
-                            n.control_action(Action::Mute, cx)
+                            n.control_action(Action::Mute, cx);
                         })),
                 )
             })
@@ -280,341 +279,407 @@ impl Notch {
                 canvas(move |b, _, _| painted.set(b), |_, _, _, _| {})
                     .absolute()
                     .inset_0(),
-            );
-        div().flex().flex_col().gap(px(4.)).child(bar).child(
-            div()
-                .id(if audio {
-                    "speaker-list"
-                } else {
-                    "display-list"
-                })
-                .w(px(width))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(rgb(theme.card))
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(theme.hover)))
-                .child(theme.icon(
-                    if audio {
-                        "volume-high.svg"
-                    } else {
-                        "brightness.svg"
-                    },
-                    13.,
-                ))
-                .child(theme.icon("chevron-down.svg", 12.))
-                .on_press(cx.listener(move |n, _, _, cx| n.open_picker(kind, cx))),
-        )
+            )
     }
 
     pub(super) fn controls_panel(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         use Action::*;
-        let p = &self.controls;
-        if p.mixer.is_some() {
+        let panel = &self.controls;
+        if panel.mixer.is_some() {
             return self.mixer_panel(width - 2. * PAGE_ARROW_WIDTH, height, cx);
         }
-        if let Some(picker) = &p.picker {
+        if let Some(picker) = &panel.picker {
             return self.picker_panel(picker, width - 2. * PAGE_ARROW_WIDTH, height, cx);
         }
-        let s = &p.state;
-        let meter = self.appearance.read(cx).meter.enabled;
-        let t = self.palette;
-        let wifi_detail = connection_detail(s.wifi, &s.wifi_names);
-        let bluetooth_detail = connection_detail(s.bluetooth, &s.bluetooth_names);
-        let width = width - 2. * PAGE_ARROW_WIDTH;
-        let gap = (height * 0.045).clamp(6., 10.);
-        let bottom = (height * 0.21).clamp(32., 48.);
-        let top = height - bottom - gap;
-        let tile_h = (top - gap) / 2.;
-        let slider = (width * 0.091).clamp(43., 51.);
-        let tile_w = (width - slider * 2. - gap * 4.) / 3.;
-        let pad = (tile_w * 0.11).min(13.);
-        let font = (tile_w / 7.3).min(tile_h * 0.216).clamp(10., 15.);
-        let badge = (tile_h - 2. * font - 18.).clamp(16., 30.);
-        let active = if t.light() { 0xd4e7ff } else { 0x0e2642 };
-        let base = if t.color() == 0 { 0x191919 } else { t.card };
-        let label = |text: String, bold: bool| {
-            div()
-                .text_size(px(if bold { font } else { font - 1. }))
-                .line_height(px(font + 1.))
-                .text_color(rgb(if bold { t.ink() } else { t.muted() }))
-                .when(bold, |d| d.font_weight(FontWeight::BOLD))
-                .child(text)
+
+        let state = &panel.state;
+        let settings = self.appearance.read(cx);
+        let meter = settings.meter.enabled;
+        let focus = !settings.popups.notifications;
+        let theme = self.palette;
+        let width = (width - 30.).max(1.);
+        let gap = (height * 0.027).clamp(5., 8.);
+        let margin = 3.;
+        let row_height = ((height - 2. * margin - gap * 4.) / 6.).clamp(20., 44.);
+        let tile_height = ((height - 2. * margin - gap * 4. - row_height * 3.) / 2.).max(1.);
+        let tile_width = (width - gap * 3.) / 4.;
+        let side_width = (width * 0.165).clamp(90., 112.);
+        let slider_width = (width - side_width - gap).max(1.);
+        let compact = tile_width < 125.;
+        let badge = (tile_height * 0.56).clamp(18., if compact { 23. } else { 33. });
+        let radius = (row_height * 0.33).clamp(8., 14.);
+        let accent = if theme.light() {
+            0x1b60ca
+        } else {
+            theme.accent()
         };
-        let tile = |tile_w: f32,
-                    icon: &'static str,
-                    title: String,
-                    action: Option<Action>,
-                    on: Option<bool>,
-                    detail: Option<&str>| {
-            let selected = on == Some(true);
-            let status = if action.is_some() && p.failed == action {
-                "Failed"
-            } else if action.is_some() && p.pending == action {
-                "…"
+        let accent_ink = if theme.light() {
+            0xffffff
+        } else {
+            theme.on_accent()
+        };
+        let active = if theme.light() {
+            0xd2e2ff
+        } else {
+            theme.selected
+        };
+        let wifi_detail = connection_detail(state.wifi, &state.wifi_names);
+        let bluetooth_detail = connection_detail(state.bluetooth, &state.bluetooth_names);
+        let status = |action, enabled, detail: Option<&str>| {
+            if panel.failed == Some(action) {
+                "Failed".into()
+            } else if panel.pending == Some(action) {
+                "…".into()
             } else {
-                detail.unwrap_or(match on {
-                    Some(true) => "On",
-                    Some(false) => "Off",
-                    None => "Unavailable",
-                })
-            };
+                detail
+                    .unwrap_or(match enabled {
+                        Some(true) => "On",
+                        Some(false) => "Off",
+                        None => "Unavailable",
+                    })
+                    .to_owned()
+            }
+        };
+        let chevron = |color| {
             div()
-                .id(icon)
-                .relative()
+                .flex_none()
+                .text_size(px(14.))
+                .text_color(rgb(color))
+                .child("›")
+        };
+        let arrow_button = |label: &'static str| {
+            div()
+                .id(label)
+                .aria_label(label)
+                .tooltip(crate::ui::settings::tip(label))
+                .flex_none()
+                .w(px(if compact { 14. } else { 16. }))
+                .h_full()
                 .flex()
-                .flex_col()
+                .items_center()
                 .justify_center()
-                .px(px(pad))
-                .w(px(tile_w))
-                .h(px(tile_h))
-                .rounded(px((tile_h * 0.24).min(21.)))
-                .bg(rgb(if selected { active } else { base }))
+                .cursor_pointer()
+                .rounded(px(7.))
+                .hover(|arrow| arrow.bg(rgba(theme.overlay(0x18))))
+                .child(chevron(if theme.light() { accent } else { theme.ink() }))
+        };
+        let tile = |id: &'static str,
+                    icon: &'static str,
+                    label: &'static str,
+                    text: String,
+                    on: bool,
+                    end: Option<AnyElement>| {
+            div()
+                .id(id)
+                .aria_label(id)
+                .flex_1()
+                .min_w_0()
+                .h(px(tile_height))
+                .flex()
+                .items_center()
+                .gap(px(if compact { 4. } else { 8. }))
+                .pl(px(if compact { 6. } else { 9. }))
+                .pr(px(if compact { 3. } else { 4. }))
+                .rounded(px(radius + 2.))
+                .overflow_hidden()
+                .bg(rgb(if on { active } else { theme.card }))
                 .child(
                     div()
                         .size(px(badge))
+                        .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .mb(px(4.))
-                        .bg(rgb(if selected { 0x287cf6 } else { t.control }))
+                        .bg(rgb(if on { accent } else { theme.control }))
                         .child(
-                            t.icon(icon, badge * 0.59)
-                                .when(selected, |i| i.text_color(rgb(0xffffff)))
-                                .when(action.is_some() && on.is_none(), |i| i.opacity(0.55)),
+                            theme
+                                .icon(icon, (badge * 0.49).max(11.))
+                                .text_color(rgb(if on { accent_ink } else { theme.ink() })),
                         ),
                 )
-                .when_some(
-                    match action {
-                        Some(Wifi) => Some(Kind::Wifi),
-                        Some(Bluetooth) => Some(Kind::Bluetooth),
-                        Some(Mic) => Some(Kind::Mic),
-                        _ => None,
-                    },
-                    |d, kind| {
-                        d.child(
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(theme.ink()))
+                        .child(
                             div()
-                                .id("devices")
-                                .absolute()
-                                .top(px(3.))
-                                .right(px(4.))
-                                .size(px(28.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .hover(|d| d.bg(rgb(t.border)))
-                                .child(t.icon("arrow-right.svg", 15.))
-                                .on_press(cx.listener(move |n, _, _, cx| {
-                                    cx.stop_propagation();
-                                    n.open_picker(kind, cx)
-                                })),
+                                .truncate()
+                                .text_size(px(if compact { 10. } else { 12. }))
+                                .line_height(px(14.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(label),
                         )
-                    },
+                        .child(
+                            div()
+                                .when(id != "Power mode" || tile_height < 44., |label| {
+                                    label.truncate()
+                                })
+                                .text_size(px(if compact { 9. } else { 11. }))
+                                .line_height(px(13.))
+                                .text_color(rgb(theme.muted()))
+                                .child(text),
+                        ),
                 )
-                .child(label(title, true))
-                .child(label(status.into(), false).min_w_0().truncate())
-                .when_some(action.filter(|_| on.is_some()), |d, a| {
-                    d.cursor_pointer()
-                        .hover(|d| {
-                            d.bg(rgb(if selected {
-                                if t.light() { 0xbddaff } else { 0x16375b }
-                            } else {
-                                t.hover
-                            }))
-                        })
-                        .on_press(cx.listener(move |n, _, _, cx| n.control_action(a, cx)))
-                })
+                .when_some(end, |tile, end| tile.child(end))
         };
-        let button = |icon: &'static str, title: &'static str, a: Action| {
+        let interactive = |tile: Stateful<Div>| {
+            tile.cursor_pointer()
+                .hover(|tile| tile.bg(rgb(theme.hover)))
+        };
+        let device =
+            |id, icon, label, action, enabled: Option<bool>, detail: Option<&str>, kind| {
+                let arrow = arrow_button(id).on_press(cx.listener(move |n, _, _, cx| {
+                    cx.stop_propagation();
+                    n.open_picker(kind, cx)
+                }));
+                tile(
+                    label,
+                    icon,
+                    label,
+                    status(action, enabled, detail),
+                    enabled == Some(true),
+                    Some(arrow.into_any_element()),
+                )
+                .when(enabled.is_some(), |tile| {
+                    interactive(tile)
+                        .on_press(cx.listener(move |n, _, _, cx| n.control_action(action, cx)))
+                })
+            };
+        let entry = |label: &'static str| {
+            div()
+                .id(label)
+                .aria_label(label)
+                .flex_1()
+                .min_w_0()
+                .h(px(row_height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .rounded(px(radius))
+                .bg(rgb(theme.card))
+                .hover(|button| button.bg(rgb(theme.hover)))
+                .cursor_pointer()
+                .text_size(px(11.))
+                .text_color(rgb(theme.ink()))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label)
+                .child(chevron(theme.muted()))
+        };
+        let action_button = |label: &'static str, icon, primary: bool| {
             div()
                 .id(icon)
-                .flex()
                 .flex_1()
-                .h(px(bottom))
-                .rounded_full()
+                .min_w_0()
+                .h(px(row_height))
+                .flex()
                 .items_center()
                 .justify_center()
                 .gap(px(7.))
-                .bg(rgb(if a == Awake && p.awake { active } else { base }))
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(t.hover)))
-                .child(t.icon(icon, 17.))
-                .child(label(title.into(), true))
-                .when(a == Awake || p.failed == Some(a), |d| {
-                    d.child(label(
-                        if p.failed == Some(a) {
-                            "Failed"
-                        } else if p.awake {
-                            "On"
-                        } else {
-                            "Off"
-                        }
-                        .into(),
-                        false,
-                    ))
+                .rounded(px(radius))
+                .bg(rgb(if primary { accent } else { theme.card }))
+                .hover(|button| {
+                    button.bg(rgb(if primary && !theme.light() {
+                        theme.accent_hover()
+                    } else if primary {
+                        0x1755b5
+                    } else {
+                        theme.hover
+                    }))
                 })
-                .on_press(cx.listener(move |n, _, _, cx| n.control_action(a, cx)))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if primary { accent_ink } else { theme.ink() }))
+                .child(theme.icon(icon, 16.).text_color(rgb(if primary {
+                    accent_ink
+                } else {
+                    theme.ink()
+                })))
+                .child(label)
         };
         let motion = cx.listener(|n, e: &MouseMoveEvent, _, cx| {
             n.panel_drag(
-                e.position.y,
+                e.position.x,
                 e.pressed_button != Some(MouseButton::Left),
                 cx,
-            )
+            );
         });
         let release = cx.listener(|n, e: &MouseUpEvent, _, cx| {
             if e.button == MouseButton::Left {
-                n.panel_drag(e.position.y, true, cx)
+                n.panel_drag(e.position.x, true, cx);
             }
         });
-        let row = || div().flex().gap(px(gap));
+        let row = || div().flex().w_full().flex_none().gap(px(gap));
         div()
+            .relative()
             .w(px(width))
             .h(px(height))
             .flex()
             .flex_col()
             .gap(px(gap))
+            .py(px(margin))
             .child(
                 row()
-                    .child(self.vertical_slider(false, slider, top, cx))
-                    .child(self.vertical_slider(true, slider, top, cx))
+                    .child(self.horizontal_slider(false, slider_width, row_height, radius, cx))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(gap))
-                            .child(
-                                row()
-                                    .child(tile(
-                                        tile_w,
-                                        "wifi.svg",
-                                        "Wi-Fi".into(),
-                                        Some(Wifi),
-                                        s.wifi,
-                                        wifi_detail.as_deref(),
-                                    ))
-                                    .child(tile(
-                                        tile_w,
-                                        "bluetooth.svg",
-                                        "Bluetooth".into(),
-                                        Some(Bluetooth),
-                                        s.bluetooth,
-                                        bluetooth_detail.as_deref(),
-                                    ))
-                                    .child(tile(
-                                        tile_w,
-                                        "mic.svg",
-                                        "Microphone".into(),
-                                        Some(Mic),
-                                        p.mic.map(|m| !m),
-                                        None,
-                                    )),
-                            )
-                            .child(
-                                row()
-                                    .child(tile(
-                                        tile_w,
-                                        "moon.svg",
-                                        "Dark mode".into(),
-                                        Some(Dark),
-                                        s.dark,
-                                        None,
-                                    ))
-                                    .child(
-                                        tile(
-                                            tile_w,
-                                            "focus-chart.svg",
-                                            "FPS meter".into(),
-                                            None,
-                                            Some(meter),
-                                            None,
-                                        )
-                                        .cursor_pointer()
-                                        .hover(|d| d.bg(rgb(t.hover)))
-                                        .child(
-                                            div()
-                                                .id("meter-settings")
-                                                .absolute()
-                                                .top(px(3.))
-                                                .right(px(4.))
-                                                .size(px(28.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .rounded_full()
-                                                .cursor_pointer()
-                                                .hover(|d| d.bg(rgb(t.border)))
-                                                .child(t.icon("arrow-right.svg", 15.))
-                                                .on_press(cx.listener(|n, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    n.open_settings_page(
-                                                        Some(SettingsPage::Meter),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                        .on_press(cx.listener(|n, _, _, cx| n.toggle_meter(cx))),
-                                    )
-                                    .child(
-                                        tile(
-                                            tile_w,
-                                            "battery.svg",
-                                            "Power mode".into(),
-                                            None,
-                                            None,
-                                            Some(s.power_mode.as_deref().unwrap_or("Choose plan")),
-                                        )
-                                        .cursor_pointer()
-                                        .hover(|d| d.bg(rgb(t.hover)))
-                                        .child(
-                                            div()
-                                                .id("power-plans")
-                                                .absolute()
-                                                .top(px(3.))
-                                                .right(px(4.))
-                                                .size(px(28.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(t.icon("arrow-right.svg", 15.)),
-                                        )
-                                        .on_press(
-                                            cx.listener(|n, _, _, cx| {
-                                                n.open_picker(Kind::Power, cx)
-                                            }),
-                                        ),
-                                    ),
+                        div().flex().flex_1().child(
+                            entry("Display").on_press(
+                                cx.listener(|n, _, _, cx| n.open_picker(Kind::Display, cx)),
                             ),
+                        ),
                     ),
             )
             .child(
                 row()
-                    .w_full()
+                    .child(self.horizontal_slider(true, slider_width, row_height, radius, cx))
                     .child(
                         div()
-                            .id("app-volume")
-                            .flex_1()
-                            .h(px(bottom))
-                            .rounded_full()
                             .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.))
-                            .bg(rgb(base))
-                            .hover(|d| d.bg(rgb(t.hover)))
-                            .cursor_pointer()
-                            .child(t.icon("volume-high.svg", 17.))
-                            .child(label("App volume".into(), true))
-                            .on_press(cx.listener(|n, _, w, cx| n.open_mixer(w, cx))),
+                            .flex_1()
+                            .gap(px(gap))
+                            .child(
+                                entry("Apps").on_press(
+                                    cx.listener(|n, _, window, cx| n.open_mixer(window, cx)),
+                                ),
+                            )
+                            .child(entry("Output").on_press(
+                                cx.listener(|n, _, _, cx| n.open_picker(Kind::Speaker, cx)),
+                            )),
+                    ),
+            )
+            .child(
+                row()
+                    .child(device(
+                        "Choose Wi-Fi network",
+                        "wifi.svg",
+                        "Wi-Fi",
+                        Wifi,
+                        state.wifi,
+                        wifi_detail.as_deref(),
+                        Kind::Wifi,
+                    ))
+                    .child(device(
+                        "Choose Bluetooth device",
+                        "bluetooth.svg",
+                        "Bluetooth",
+                        Bluetooth,
+                        state.bluetooth,
+                        bluetooth_detail.as_deref(),
+                        Kind::Bluetooth,
+                    ))
+                    .child(device(
+                        "Choose microphone",
+                        "mic.svg",
+                        if compact { "Mic" } else { "Microphone" },
+                        Mic,
+                        panel.mic.map(|muted| !muted),
+                        None,
+                        Kind::Mic,
+                    ))
+                    .child(
+                        tile(
+                            "Dark mode",
+                            "moon.svg",
+                            "Dark mode",
+                            status(Dark, state.dark, None),
+                            state.dark == Some(true),
+                            None,
+                        )
+                        .when(state.dark.is_some(), |tile| {
+                            interactive(tile)
+                                .on_press(cx.listener(|n, _, _, cx| n.control_action(Dark, cx)))
+                        }),
+                    ),
+            )
+            .child(
+                row()
+                    .child(
+                        interactive(tile(
+                            "Keep awake",
+                            "awake.svg",
+                            "Keep awake",
+                            status(Awake, Some(panel.awake), None),
+                            panel.awake,
+                            None,
+                        ))
+                        .on_press(cx.listener(|n, _, _, cx| n.control_action(Awake, cx))),
                     )
-                    .child(button("awake.svg", "Keep awake", Awake))
-                    .child(button("screen-off.svg", "Turn off screen", Screen)),
+                    .child(
+                        interactive(tile(
+                            "Focus",
+                            "focus.svg",
+                            "Focus",
+                            if focus { "On" } else { "Off" }.into(),
+                            focus,
+                            None,
+                        ))
+                        .tooltip(crate::ui::settings::tip(
+                            "Pause HexNotch notification previews",
+                        ))
+                        .on_press(cx.listener(|n, _, _, cx| {
+                            if let Err(error) = crate::ui::settings::update_settings(
+                                &n.appearance,
+                                |s| {
+                                    s.popups.notifications = !s.popups.notifications;
+                                },
+                                cx,
+                            ) {
+                                crate::diagnostic_error!("Could not save Focus setting: {error}");
+                            }
+                        })),
+                    )
+                    .child(
+                        interactive(tile(
+                            "FPS meter",
+                            "focus-chart.svg",
+                            "FPS meter",
+                            if meter { "On" } else { "Off" }.into(),
+                            meter,
+                            Some(
+                                arrow_button("FPS meter settings")
+                                    .on_press(cx.listener(|n, _, _, cx| {
+                                        cx.stop_propagation();
+                                        n.open_settings_page(Some(SettingsPage::Meter), cx);
+                                    }))
+                                    .into_any_element(),
+                            ),
+                        ))
+                        .on_press(cx.listener(|n, _, _, cx| n.toggle_meter(cx))),
+                    )
+                    .child(
+                        interactive(tile(
+                            "Power mode",
+                            "battery.svg",
+                            if compact { "Power" } else { "Power mode" },
+                            state.power_mode.as_deref().unwrap_or("Choose plan").into(),
+                            false,
+                            Some(
+                                div()
+                                    .pr(px(4.))
+                                    .child(chevron(if theme.light() {
+                                        accent
+                                    } else {
+                                        theme.ink()
+                                    }))
+                                    .into_any_element(),
+                            ),
+                        ))
+                        .on_press(cx.listener(|n, _, _, cx| n.open_picker(Kind::Power, cx))),
+                    ),
+            )
+            .child(
+                row()
+                    .child(
+                        action_button("Snip", "snip.svg", true)
+                            .on_press(cx.listener(|n, _, _, cx| n.start_snip(false, cx))),
+                    )
+                    .child(
+                        action_button("Turn off screen", "screen-off.svg", false)
+                            .on_press(cx.listener(|n, _, _, cx| n.control_action(Screen, cx))),
+                    ),
             )
             .child(
                 canvas(
@@ -622,12 +687,12 @@ impl Notch {
                     move |_, _, window, _| {
                         window.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
                             if phase == DispatchPhase::Capture {
-                                motion(e, w, cx)
+                                motion(e, w, cx);
                             }
                         });
                         window.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
                             if phase == DispatchPhase::Capture {
-                                release(e, w, cx)
+                                release(e, w, cx);
                             }
                         });
                     },
@@ -635,17 +700,5 @@ impl Notch {
                 .absolute()
                 .inset_0(),
             )
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::percent;
-    use gpui::{Bounds, point, px, size};
-    #[test]
-    fn vertical_slider_clamps_and_inverts_screen_coordinates() {
-        let bounds = Bounds::new(point(px(80.), px(30.)), size(px(64.), px(150.)));
-        for (y, value) in [(0., 100), (30., 100), (105., 50), (180., 0), (300., 0)] {
-            assert_eq!(percent(px(y), bounds), value)
-        }
     }
 }

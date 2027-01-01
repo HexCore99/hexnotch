@@ -17,6 +17,7 @@ mod shelf;
 mod task_manager;
 mod tasks;
 mod timer;
+mod tips;
 mod volume;
 
 use crate::ui::button::PressFeedback;
@@ -893,6 +894,7 @@ impl Notch {
                         KeyEvent::Shortcut(key) => n.shortcut(key, window, cx),
                         KeyEvent::Escape if n.pomodoro.picking() => n.close_pomodoro_menu(cx),
                         KeyEvent::Escape if n.close_clipboard_tips(cx) => {}
+                        KeyEvent::Escape if n.close_shelf_tips(cx) => {}
                         KeyEvent::Escape => n.dismiss_notch(window, cx),
                     })
                     .is_err()
@@ -1432,6 +1434,9 @@ impl Notch {
             self.clipboard.wheel.cancel();
             self.clipboard.gesture = None;
             self.clipboard.paste_task = None;
+        }
+        if mode != Mode::Expanded(Some(Page::FileShelf)) {
+            self.close_shelf_tips(cx);
         }
         let music_visible = mode == Mode::Expanded(Some(Page::Music));
         if (self.mode == Mode::Expanded(Some(Page::Music))) != music_visible {

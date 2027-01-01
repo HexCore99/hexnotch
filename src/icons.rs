@@ -19,7 +19,7 @@ pub(crate) fn color(path: &str, light: bool) -> u32 {
             (0x9e4008, 0xffad71)
         }
         "notes.svg" | "bell.svg" | "brightness.svg" | "search-star.svg" | "search-folder.svg"
-        | "menu-shield.svg" => (0x885500, 0xffd361),
+        | "menu-shield.svg" | "lightbulb.svg" => (0x885500, 0xffd361),
         "tasks.svg"
         | "checklist.svg"
         | "task-done.svg"
@@ -59,6 +59,7 @@ impl AssetSource for Icons {
             "hexnotch-window.png" => include_bytes!("../assets/icons/hexnotch-window.png"),
             "snip.svg" => include_bytes!("../assets/icons/snip.svg"),
             "focus-chart.svg" => include_bytes!("../assets/icons/focus-chart.svg"),
+            "focus.svg" => include_bytes!("../assets/icons/focus.svg"),
             "arrow-up.svg" => include_bytes!("../assets/icons/arrow-up.svg"),
             "arrow-down.svg" => include_bytes!("../assets/icons/arrow-down.svg"),
             "arrow-left.svg" => include_bytes!("../assets/icons/arrow-left.svg"),
@@ -114,6 +115,7 @@ impl AssetSource for Icons {
             "tomato-leaves.svg" => include_bytes!("../assets/icons/tomato-leaves.svg"),
             "volume-high.svg" => include_bytes!("../assets/icons/volume-high.svg"),
             "brightness.svg" => include_bytes!("../assets/icons/brightness.svg"),
+            "lightbulb.svg" => include_bytes!("../assets/icons/lightbulb.svg"),
             "volume-low.svg" => include_bytes!("../assets/icons/volume-low.svg"),
             "volume-medium.svg" => include_bytes!("../assets/icons/volume-medium.svg"),
             "volume-mute.svg" => include_bytes!("../assets/icons/volume-mute.svg"),
