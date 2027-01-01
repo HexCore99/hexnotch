@@ -1,10 +1,13 @@
 use crate::ui::{button::PressFeedback, notifications::render_image};
 use std::{
-    collections::HashSet,
+    cell::Cell,
+    collections::{HashMap, HashSet},
     fs, io,
+    ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{prelude::*, *};
@@ -18,6 +21,7 @@ use crate::windows::file_drag::{self, DropEvent, DropState, TransferMode};
 const TILE_HEIGHT: f32 = 82.0;
 const GAP: f32 = 6.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(750);
+const MAX_CARD_ICONS: usize = 64;
 
 struct FileIcon {
     folder: bool,
@@ -29,7 +33,6 @@ struct FileIcon {
 struct Item {
     id: usize,
     path: PathBuf,
-    icon: Option<FileIcon>,
 }
 
 #[derive(Default)]
@@ -38,7 +41,9 @@ pub(super) struct Shelf {
     selected: HashSet<usize>,
     next_id: usize,
     pub(super) preview: Option<usize>,
-    refresh: Option<Task<()>>,
+    icons: HashMap<usize, FileIcon>,
+    viewport: Rc<Cell<(usize, usize)>>,
+    refresh: Option<(async_channel::Sender<()>, Task<()>)>,
     mode: TransferMode,
     status: Option<&'static str>,
     show_tips: bool,
@@ -61,7 +66,6 @@ impl Shelf {
             self.items.push(Item {
                 id: self.next_id,
                 path,
-                icon: None,
             });
             self.next_id += 1;
         }
@@ -71,6 +75,7 @@ impl Shelf {
         self.preview = self.preview.filter(|id| !missing.contains(id));
         self.items.retain(|item| !missing.contains(&item.id));
         self.selected.retain(|id| !missing.contains(id));
+        self.icons.retain(|id, _| !missing.contains(id));
     }
 
     fn select_all(&mut self) {
@@ -110,6 +115,54 @@ impl Shelf {
     fn columns(width: f32) -> usize {
         let available = (width - PAGE_ARROW_WIDTH * 2.0).max(1.0);
         ((available + GAP) / (78.0 + GAP)).floor().max(1.0) as usize
+    }
+
+    fn icon_items(&self) -> impl Iterator<Item = &Item> {
+        let (start, end) = self.viewport.get();
+        let end = end.min(self.items.len());
+        let start = start.min(end);
+        let end = end.min(start + MAX_CARD_ICONS);
+        let preview = self
+            .preview
+            .and_then(|id| self.items.binary_search_by_key(&id, |item| item.id).ok())
+            .filter(|index| !(start..end).contains(index))
+            .map(|index| &self.items[index]);
+        self.items[start..end].iter().chain(preview)
+    }
+
+    pub(super) fn release_previews(&mut self) {
+        // Keep staged paths and selection through close. Reload previews on demand.
+        self.icons.clear();
+        self.viewport.set((0, 0));
+    }
+}
+
+// The list's row builder also runs for measurement. A decoration receives
+// the actual visible range once the scroll offset and viewport are known.
+struct ShelfViewport {
+    range: Rc<Cell<(usize, usize)>>,
+    columns: usize,
+    wake: Option<async_channel::Sender<()>>,
+}
+
+impl UniformListDecoration for ShelfViewport {
+    fn compute(
+        &self,
+        rows: Range<usize>,
+        _: Bounds<Pixels>,
+        _: Point<Pixels>,
+        _: Pixels,
+        _: usize,
+        _: &mut Window,
+        _: &mut App,
+    ) -> AnyElement {
+        let range = (rows.start * self.columns, rows.end * self.columns);
+        if self.range.replace(range) != range
+            && let Some(wake) = &self.wake
+        {
+            let _ = wake.try_send(());
+        }
+        div().into_any_element()
     }
 }
 
@@ -177,6 +230,9 @@ impl Notch {
         self.shelf.status = None;
         self.finish_shelf_intake(true, cx);
         self.refresh_shelf(cx);
+        if let Some((wake, _)) = &self.shelf.refresh {
+            let _ = wake.try_send(());
+        }
     }
 
     pub(super) fn shelf_drop(&mut self, event: DropEvent, window: &Window, cx: &mut Context<Self>) {
@@ -218,81 +274,125 @@ impl Notch {
         self.shelf.refresh = None;
         self.shelf.selected = Default::default();
         self.shelf.gesture = None;
-        for item in &mut self.shelf.items {
-            if let Some(image) = item.icon.take().and_then(|icon| icon.image) {
+        self.shelf.viewport.set((0, 0));
+        for (_, icon) in self.shelf.icons.drain() {
+            if let Some(image) = icon.image {
                 cx.drop_image(image, None);
             }
         }
     }
 
-    fn refresh_shelf(&mut self, cx: &mut Context<Self>) {
-        if self.shelf.refresh.is_some() || self.shelf.items.is_empty() {
+    pub(super) fn refresh_shelf(&mut self, cx: &mut Context<Self>) {
+        if self.mode != Mode::Expanded(Some(Page::FileShelf))
+            || self.calendar.is_some()
+            || self.shelf.items.is_empty()
+            || !self.appearance.read(cx).page_visible(Page::FileShelf)
+        {
+            self.shelf.refresh = None;
+            if self.shelf.items.is_empty() {
+                self.shelf.release_previews();
+            }
             return;
         }
-        self.shelf.refresh = Some(cx.spawn(async |this, cx| {
-            let executor = cx.background_executor().clone();
-            loop {
-                let Ok(items) = this.update(cx, |notch, _| {
-                    if notch.shelf.items.is_empty() {
-                        notch.shelf.refresh = None;
-                    }
-                    notch
-                        .shelf
-                        .items
-                        .iter()
-                        .map(|item| {
-                            (
-                                item.id,
-                                item.path.clone(),
-                                item.icon.as_ref().map(|icon| icon.modified),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                }) else {
-                    break;
-                };
-                if items.is_empty() {
-                    break;
-                }
+        if self.shelf.refresh.is_some() {
+            return;
+        }
+        let (wake, changed) = async_channel::bounded(1);
+        self.shelf.refresh = Some((
+            wake,
+            cx.spawn(async move |this, cx| {
+                let executor = cx.background_executor().clone();
+                let mut next_scan = Instant::now();
+                loop {
+                    let scan = Instant::now() >= next_scan;
+                    let Ok((paths, icons)) = this.read_with(cx, |notch, _| {
+                        let shelf = &notch.shelf;
+                        let icons = shelf
+                            .icon_items()
+                            .map(|item| {
+                                (
+                                    item.id,
+                                    item.path.clone(),
+                                    shelf.icons.get(&item.id).map(|icon| icon.modified),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        let paths = if scan {
+                            let visible: HashSet<_> = icons.iter().map(|(id, _, _)| *id).collect();
+                            shelf
+                                .items
+                                .iter()
+                                .filter(|item| !visible.contains(&item.id))
+                                .map(|item| (item.id, item.path.clone()))
+                                .collect::<Vec<_>>()
+                        } else {
+                            Vec::new()
+                        };
+                        (paths, icons)
+                    }) else {
+                        break;
+                    };
 
-                let (missing, icons) = executor
-                    .spawn(async move {
-                        let mut missing = HashSet::new();
-                        let mut icons = Vec::new();
-                        for (id, path, loaded) in items {
-                            match fs::symlink_metadata(&path) {
-                                Ok(metadata) if loaded != Some(metadata.modified().ok()) => {
-                                    icons.push((id, load_file_icon(&path, &metadata)))
+                    let (missing, icons) = executor
+                        .spawn(async move {
+                            let mut missing = HashSet::new();
+                            let mut updated = Vec::new();
+                            for (id, path, loaded) in icons {
+                                match fs::symlink_metadata(&path) {
+                                    Ok(metadata) if loaded != Some(metadata.modified().ok()) => {
+                                        updated.push((id, load_file_icon(&path, &metadata)))
+                                    }
+                                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                                        missing.insert(id);
+                                    }
+                                    _ => {}
                                 }
-                                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                                    missing.insert(id);
-                                }
-                                _ => {}
                             }
-                        }
-                        (missing, icons)
-                    })
-                    .await;
-                if (!missing.is_empty() || !icons.is_empty())
-                    && this
+                            missing.extend(
+                                paths
+                                    .into_iter()
+                                    .filter_map(|(id, path)| path_is_missing(&path).then_some(id)),
+                            );
+                            (missing, updated)
+                        })
+                        .await;
+                    if this
                         .update(cx, |notch, cx| {
-                            notch.shelf.prune(&missing);
+                            let shelf = &mut notch.shelf;
+                            if !missing.is_empty() {
+                                shelf.prune(&missing);
+                            }
+                            let wanted: HashSet<_> =
+                                shelf.icon_items().map(|item| item.id).collect();
+                            shelf.icons.retain(|id, _| wanted.contains(id));
+                            let mut redraw = !missing.is_empty();
                             for (id, icon) in icons {
-                                if let Some(item) =
-                                    notch.shelf.items.iter_mut().find(|item| item.id == id)
-                                {
-                                    item.icon = Some(icon);
+                                if wanted.contains(&id) {
+                                    shelf.icons.insert(id, icon);
+                                    redraw = true;
                                 }
                             }
-                            cx.notify();
+                            if redraw {
+                                cx.notify();
+                            }
                         })
                         .is_err()
-                {
-                    break;
+                    {
+                        break;
+                    }
+                    if scan {
+                        next_scan = Instant::now() + REFRESH_INTERVAL;
+                    }
+                    futures_lite::future::race(
+                        async {
+                            let _ = changed.recv().await;
+                        },
+                        executor.timer(next_scan.saturating_duration_since(Instant::now())),
+                    )
+                    .await;
                 }
-                executor.timer(REFRESH_INTERVAL).await;
-            }
-        }));
+            }),
+        ));
     }
 
     pub(super) fn finish_shelf_intake(&mut self, accepted: bool, cx: &mut Context<Self>) {
@@ -415,7 +515,7 @@ impl Notch {
         if shelf.incoming.is_none()
             && let Some(id) = shelf.preview
             && let Some(item) = shelf.items.iter().find(|item| item.id == id)
-            && let Some(icon) = item.icon.as_ref().filter(|icon| icon.thumbnail)
+            && let Some(icon) = shelf.icons.get(&id).filter(|icon| icon.thumbnail)
             && let Some(image) = &icon.image
         {
             let name = item
@@ -545,6 +645,7 @@ impl Notch {
                             cx.listener(|notch, _, _, cx| {
                                 if !notch.shelf.dragging {
                                     notch.shelf.items.clear();
+                                    notch.shelf.icons.clear();
                                     notch.shelf.selected.clear();
                                     notch.shelf.status = None;
                                     cx.notify();
@@ -608,6 +709,11 @@ impl Notch {
                     .collect()
             },
         )
+        .with_decoration(ShelfViewport {
+            range: shelf.viewport.clone(),
+            columns,
+            wake: shelf.refresh.as_ref().map(|(wake, _)| wake.clone()),
+        })
         .size_full();
         let incoming = shelf.incoming.is_some();
         div()
@@ -720,7 +826,7 @@ impl Notch {
         let id = item.id;
         let theme = self.palette;
         let selected = self.shelf.selected.contains(&id);
-        let file_icon = item.icon.as_ref();
+        let file_icon = self.shelf.icons.get(&id);
         let thumbnail = file_icon.is_some_and(|icon| icon.thumbnail);
         let icon = if let Some(image) = file_icon.and_then(|icon| icon.image.clone()) {
             div().size_full().child(
@@ -924,6 +1030,28 @@ mod tests {
         fs::write(&path, b"invalid")?;
         assert!(png_preview(&path, &fs::metadata(&path)?).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn shelf_limits_icons_to_the_viewport_and_open_preview() {
+        let mut shelf = Shelf::default();
+        shelf.add(
+            (0..125)
+                .map(|i| PathBuf::from(format!("{i}.png")))
+                .collect(),
+        );
+        shelf.viewport.set((0, 125));
+        assert_eq!(shelf.icon_items().count(), super::MAX_CARD_ICONS);
+        shelf.viewport.set((116, 132));
+        shelf.preview = Some(1);
+        let ids: Vec<_> = shelf.icon_items().map(|item| item.id).collect();
+        assert_eq!(ids, (116..125).chain([1]).collect::<Vec<_>>());
+        shelf.preview = Some(119);
+        assert_eq!(shelf.icon_items().count(), 9);
+        shelf.prune(&(0..121).collect());
+        assert_eq!(shelf.icon_items().count(), 0);
+        shelf.viewport.set((0, 16));
+        assert_eq!(shelf.icon_items().count(), 4);
     }
 
     #[test]

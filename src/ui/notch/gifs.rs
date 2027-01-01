@@ -11,12 +11,13 @@ use crate::windows::{
     file_drag::{self, ClipboardOffer},
 };
 use gpui::{prelude::*, *};
-use klipy::{COUNT, Item, Preview};
+use klipy::{Animation, COUNT, Item};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -186,7 +187,7 @@ impl Library {
 
 struct Tile {
     item: Item,
-    preview: Option<klipy::Response<Preview>>,
+    preview: Option<klipy::Response<Arc<RenderImage>>>,
 }
 pub(super) struct Picker {
     pub(super) input: Entity<TextInput>,
@@ -201,8 +202,11 @@ pub(super) struct Picker {
     display_index: Option<usize>,
     zoom: Option<Zoom>,
     raised: bool,
-    hover_preview: Option<Preview>,
+    hover_preview: Option<Animation>,
     hover_task: Option<Task<()>>,
+    hover_started: Option<Instant>,
+    hover_frame: usize,
+    hover_frame_task: Option<(Instant, Task<()>)>,
     grid_bounds: Rc<Cell<Bounds<Pixels>>>,
     preview_bounds: Rc<Cell<Bounds<Pixels>>>,
     page: usize,
@@ -251,6 +255,9 @@ impl Picker {
             raised: false,
             hover_preview: None,
             hover_task: None,
+            hover_started: None,
+            hover_frame: 0,
+            hover_frame_task: None,
             grid_bounds: Default::default(),
             preview_bounds: Default::default(),
             page: 1,
@@ -297,9 +304,16 @@ impl Picker {
         self.zoom = None;
         self.raised = false;
         self.hover_task = None;
-        self.hover_preview = None;
+        self.clear_hover_preview();
         self.preview_bounds.set(Bounds::default());
         changed
+    }
+
+    fn clear_hover_preview(&mut self) {
+        self.hover_preview = None;
+        self.hover_started = None;
+        self.hover_frame = 0;
+        self.hover_frame_task = None;
     }
 
     fn dismiss_hover(&mut self, now: Instant, reduced: bool) -> bool {
@@ -328,7 +342,7 @@ impl Picker {
         if value == 0. && !moving {
             self.display_index = None;
             self.zoom = None;
-            self.hover_preview = None;
+            self.clear_hover_preview();
             self.preview_bounds.set(Bounds::default());
             // One final frame also retires the player's uploaded images.
             return (0., true);
@@ -339,10 +353,56 @@ impl Picker {
 
 impl Notch {
     pub(super) fn advance_gif_hover(&mut self, window: &mut Window, cx: &Context<Self>) {
-        let (_, moving) = self.gifs.step_hover(Instant::now(), cx.reduce_motion());
+        let now = Instant::now();
+        let picker = &mut self.gifs;
+        let reduced = cx.reduce_motion();
+        let (_, moving) = picker.step_hover(now, reduced);
         if moving {
             window.request_animation_frame();
         }
+
+        let Some(preview) = picker.hover_preview.as_ref().filter(|_| !reduced) else {
+            picker.hover_frame_task = None;
+            picker.hover_started = None;
+            picker.hover_frame = 0;
+            return;
+        };
+        // Pointer-only opens deliberately leave focus with the previous app.
+        if !window.is_window_active() && !window.is_window_hovered() {
+            picker.hover_frame_task = None;
+            picker.hover_started = None;
+            return;
+        }
+        let start = *picker.hover_started.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(start);
+        let (frame, next) = preview.frame_at(elapsed);
+        picker.hover_frame = frame;
+        let Some(delay) = next.filter(|_| !moving) else {
+            picker.hover_frame_task = None;
+            return;
+        };
+        // Reuse the same timer when unrelated changes redraw the notch.
+        let elapsed_ms = elapsed.as_millis() as u64;
+        let deadline = start + Duration::from_millis(elapsed_ms) + delay;
+        if picker
+            .hover_frame_task
+            .as_ref()
+            .is_some_and(|(at, _)| *at == deadline)
+        {
+            return;
+        }
+        picker.hover_frame_task = Some((
+            deadline,
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+                let _ = this.update(cx, |n, cx| {
+                    n.gifs.hover_frame_task = None;
+                    cx.notify();
+                });
+            }),
+        ));
     }
 
     fn gif_hover_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -395,7 +455,7 @@ impl Notch {
                         n.gifs.raised = true;
                         if n.gifs.display_index != Some(index) {
                             n.gifs.display_index = Some(index);
-                            n.gifs.hover_preview = None;
+                            n.gifs.clear_hover_preview();
                             n.gifs.zoom = Some(Zoom::opening(Instant::now()));
                         }
                         cx.notify();
@@ -776,7 +836,6 @@ impl Notch {
         tile: &Tile,
         tile_size: Size<Pixels>,
         raised: bool,
-        animate: bool,
     ) -> Div {
         let theme = self.palette;
         let item = tile.item.clone();
@@ -787,37 +846,40 @@ impl Notch {
         let press = owner.clone();
         let click = owner.clone();
         let copy = owner.clone();
-        let preview = tile.preview.as_ref().and_then(|p| p.as_ref().ok());
-        let preview = if raised {
-            self.gifs.hover_preview.as_ref().or(preview)
-        } else {
-            preview
-        };
-        let picture = match preview {
-            Some(preview) => {
-                let image = if animate {
-                    preview.animation.as_ref().unwrap_or(&preview.poster)
-                } else {
-                    &preview.poster
-                };
-                img(self.list_images.visible(Page::Gifs, image.clone()))
-                    .id((
-                        if raised {
-                            "gif-preview-raised"
-                        } else {
-                            "gif-preview"
-                        },
-                        i,
-                    ))
-                    .size_full()
-                    .rounded(px(9.))
-                    .object_fit(if raised {
-                        ObjectFit::Contain
-                    } else {
-                        ObjectFit::Cover
-                    })
-                    .into_any_element()
+        let poster = tile.preview.as_ref().and_then(|p| p.as_ref().ok());
+        let animation = self.gifs.hover_preview.as_ref().filter(|_| raised);
+        let picture = match (animation, poster) {
+            (Some(animation), _) => {
+                let image = self
+                    .list_images
+                    .visible(Page::Gifs, animation.image.clone());
+                let index = self.gifs.hover_frame;
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let fit = ObjectFit::Contain.get_bounds(bounds, image.size(index));
+                        let _ = window.paint_image(
+                            bounds,
+                            fit,
+                            Corners::all(px(9.)),
+                            image.clone(),
+                            index,
+                            false,
+                        );
+                    },
+                )
+                .size_full()
+                .into_any_element()
             }
+            (None, Some(poster)) => img(self.list_images.visible(Page::Gifs, poster.clone()))
+                .size_full()
+                .rounded(px(9.))
+                .object_fit(if raised {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::Cover
+                })
+                .into_any_element(),
             _ => div()
                 .w_full()
                 .px(px(8.))
@@ -1002,7 +1064,6 @@ impl Notch {
                                             i,
                                             tile,
                                             size(px(tile_width), px(87.)),
-                                            false,
                                             false,
                                         )
                                     },
@@ -1199,14 +1260,7 @@ impl Notch {
                             .shadow_lg()
                             .opacity(zoom)
                             .occlude()
-                            .child(self.gif_tile(
-                                &cx.entity(),
-                                index,
-                                tile,
-                                rect.size,
-                                true,
-                                !cx.reduce_motion(),
-                            ))
+                            .child(self.gif_tile(&cx.entity(), index, tile, rect.size, true))
                             .child(
                                 canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
                                     .absolute()

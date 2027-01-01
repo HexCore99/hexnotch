@@ -141,6 +141,28 @@ struct Mark {
     int number{1};
     std::shared_ptr<Bitmap> raster;
     RECT rasterArea{};
+    // The stroke is built as input arrives and shared by moved undo snapshots.
+    std::shared_ptr<GraphicsPath> stroke;
+    RECT strokeBounds{};
+    POINT strokeOffset{};
+
+    bool isStroke() const { return tool == Tool::Pen || tool == Tool::Marker; }
+
+    void extendStroke(POINT at) {
+        const POINT last = points.back();
+        if (!stroke) {
+            stroke = std::make_shared<GraphicsPath>();
+            strokeBounds = between(last, at);
+            points.push_back(at);
+        } else {
+            strokeBounds.left = std::min(strokeBounds.left, at.x);
+            strokeBounds.top = std::min(strokeBounds.top, at.y);
+            strokeBounds.right = std::max(strokeBounds.right, at.x);
+            strokeBounds.bottom = std::max(strokeBounds.bottom, at.y);
+            points.back() = at;
+        }
+        stroke->AddLine(float(last.x), float(last.y), float(at.x), float(at.y));
+    }
 
     RECT bounds() const {
         RECT r = between(points.front(), points.back());
@@ -162,13 +184,10 @@ struct Mark {
             }
             r.right += std::max(widest, line) * size;
             r.bottom += lines * (size * 2 + 4);
-        } else if (tool == Tool::Pen || tool == Tool::Marker) {
-            for (auto p : points) {
-                r.left = std::min(r.left, p.x);
-                r.top = std::min(r.top, p.y);
-                r.right = std::max(r.right, p.x);
-                r.bottom = std::max(r.bottom, p.y);
-            }
+        } else if (isStroke()) {
+            if (stroke)
+                r = strokeBounds;
+            OffsetRect(&r, strokeOffset.x, strokeOffset.y);
         }
         int pad = tool == Tool::Arrow                          ? size * 4 + 6
                   : tool == Tool::Step || tool == Tool::Marker ? size * 2 + 12
@@ -243,13 +262,18 @@ inline void paintMark(Graphics &g, const Mark &mark, const Desktop &desktop) {
     switch (mark.tool) {
     case Tool::Pen:
     case Tool::Marker:
-        if (mark.points.size() > 1) {
-            GraphicsPath path;
-            for (size_t i = 1; i < mark.points.size(); ++i)
-                path.AddLine(asPoint(mark.points[i - 1]), asPoint(mark.points[i]));
-            g.DrawPath(&pen, &path);
+        if (mark.stroke) {
+            if (mark.strokeOffset.x || mark.strokeOffset.y) {
+                const auto before = g.Save();
+                g.TranslateTransform(float(mark.strokeOffset.x), float(mark.strokeOffset.y));
+                g.DrawPath(&pen, mark.stroke.get());
+                g.Restore(before);
+            } else {
+                g.DrawPath(&pen, mark.stroke.get());
+            }
         } else {
-            g.FillEllipse(&brush, a.X - size / 2, a.Y - size / 2, size, size);
+            g.FillEllipse(&brush, a.X + mark.strokeOffset.x - size / 2,
+                          a.Y + mark.strokeOffset.y - size / 2, size, size);
         }
         break;
     case Tool::Rectangle:

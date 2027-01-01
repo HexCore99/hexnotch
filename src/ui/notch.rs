@@ -284,6 +284,17 @@ struct ListImage {
 }
 
 impl ListImages {
+    fn clipboard_preview(&self, window: &mut Window, image: Option<&Arc<RenderImage>>) {
+        let id = image.map(|image| image.id.0);
+        self.images.borrow_mut().retain(|&key, entry| {
+            if entry.page == Page::Clipboard && Some(key) != id {
+                let _ = window.drop_image(entry.image.clone());
+                return false;
+            }
+            true
+        });
+    }
+
     fn visible(&self, page: Page, image: Arc<RenderImage>) -> Arc<RenderImage> {
         let mut images = self.images.borrow_mut();
         let entry = images.entry(image.id.0).or_insert_with(|| ListImage {
@@ -2834,6 +2845,7 @@ impl Notch {
         );
 
         self.sync_controls(cx);
+        self.refresh_shelf(cx);
         self.sync_task_manager(window, cx);
         self.sync_search(cx);
         let reduced = cx.reduce_motion();
@@ -3196,13 +3208,17 @@ impl Notch {
         }
         let page_body_visible = shown_calendar.is_none() && player_opacity > 0.0;
         // A fading list still paints its textures until the final blend frame.
-        self.list_images.begin_frame(window, |page| {
+        let page_visible = |page| {
             page_body_visible
                 && (visible_page == Some(page)
                     || page_transition
                         .as_ref()
                         .is_some_and(|layers| layers.iter().any(|layer| layer.page == page)))
-        });
+        };
+        self.list_images.begin_frame(window, page_visible);
+        if !page_visible(Page::FileShelf) {
+            self.shelf.release_previews();
+        }
         // Route keys to Search regardless of how the page was opened.
         if self.mode == Mode::Expanded(Some(Page::Search))
             && self.calendar.is_none()

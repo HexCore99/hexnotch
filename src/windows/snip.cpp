@@ -512,8 +512,11 @@ struct Capture {
                     paintMark(g, mark, desktop);
             }
             if (preview && draft && (draft->tool == Tool::Cover) == covers &&
-                (draft->tool != Tool::Text || !draft->text.empty()))
-                paintMark(g, *draft, desktop);
+                (draft->tool != Tool::Text || !draft->text.empty())) {
+                RECT intersection{}, bounds = draft->bounds();
+                if (IntersectRect(&intersection, &visible, &bounds))
+                    paintMark(g, *draft, desktop);
+            }
         }
     }
 
@@ -1104,10 +1107,14 @@ struct Capture {
         case Drag::Object: {
             invalidate(draft->bounds());
             const auto &original = *marks[*selected];
-            for (size_t i = 0; i < draft->points.size(); ++i)
-                draft->points[i] = {original.points[i].x + dx, original.points[i].y + dy};
-            draft->rasterArea = original.rasterArea;
-            OffsetRect(&draft->rasterArea, dx, dy);
+            if (draft->isStroke()) {
+                draft->strokeOffset = {original.strokeOffset.x + dx, original.strokeOffset.y + dy};
+            } else {
+                for (size_t i = 0; i < draft->points.size(); ++i)
+                    draft->points[i] = {original.points[i].x + dx, original.points[i].y + dy};
+                draft->rasterArea = original.rasterArea;
+                OffsetRect(&draft->rasterArea, dx, dy);
+            }
             invalidate(draft->bounds());
             return;
         }
@@ -1116,8 +1123,8 @@ struct Capture {
             auto last = draft->points.back();
             if (at.x == last.x && at.y == last.y)
                 return;
-            if (tool == Tool::Pen || tool == Tool::Marker) {
-                draft->points.push_back(at);
+            if (draft->isStroke()) {
+                draft->extendStroke(at);
                 invalidate(between(last, at), size * 2 + 3);
             } else {
                 invalidate(draft->bounds());

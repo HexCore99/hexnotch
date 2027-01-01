@@ -765,6 +765,7 @@ impl Render for Overlay {
         let mut open = ease(now.duration_since(self.opened).as_secs_f32() / OPEN);
         let mut fade = 1.;
         let mut flying = None;
+        let reduced = cx.reduce_motion();
         if let Some(flight) = &self.flight {
             let t = ease(now.duration_since(flight.start).as_secs_f32() / FLIGHT);
             fade = 1. - t;
@@ -776,17 +777,15 @@ impl Render for Overlay {
                     a.size.height + (b.size.height - a.size.height) * t,
                 ),
             ));
-        } else if cx.reduce_motion() {
+        } else if reduced {
             self.selection.row.arrive();
             open = 1.;
         } else {
             self.selection.row.step(dt);
         }
         let holding = self.drag.as_ref().is_some_and(|d| d.hold.is_some());
-        if fade > 0. && (open < 1. || self.selection.row.is_moving() || flying.is_some() || holding)
-        {
-            window.request_animation_frame();
-        }
+        let mut needs_frame = fade > 0.
+            && (open < 1. || self.selection.row.is_moving() || flying.is_some() || holding);
         let mut root = div()
             .relative()
             .size_full()
@@ -835,47 +834,46 @@ impl Render for Overlay {
                     .child("Drop here"),
             );
         }
-        let mut paint_order: Vec<_> = self.selection.visible.iter().copied().enumerate().collect();
+        let start = if grid { page * capacity } else { 0 };
+        let end = if grid { (start + capacity).min(n) } else { n };
+        let dragged = self.drag.as_ref().filter(|d| d.moved).map(|d| d.index);
+        let mut paint_order: Vec<_> = self.selection.visible[start..end]
+            .iter()
+            .copied()
+            .enumerate()
+            .collect();
         // Lift the selected and dragged surfaces above their neighbours.
-        paint_order.sort_by_key(|&(_, i)| {
-            (
-                Some(i) == chosen,
-                self.drag.as_ref().is_some_and(|d| d.moved && d.index == i),
-            )
-        });
+        paint_order.sort_by_key(|&(_, i)| (Some(i) == chosen, Some(i) == dragged));
         for card in &mut self.cards {
             card.bounds = None;
         }
-        for (pos, index) in paint_order {
-            let d = self.selection.row.distance(pos, n);
-            let emphasis = grid_focus(&self.selection.row, pos, n);
-            let focus_opacity = if grid { 0.66 + 0.34 * emphasis } else { 1. };
-            let mut at = if grid {
-                if pos / capacity != page {
-                    continue;
-                }
-                grid_spot(pos % capacity, cols, grid_size, screen, emphasis, open)
+        for (slot, index) in paint_order {
+            let pos = start + slot;
+            let (mut at, focus_opacity, selected) = if grid {
+                let emphasis = grid_focus(&self.selection.row, pos, n);
+                (
+                    grid_spot(slot, cols, grid_size, screen, emphasis, open),
+                    0.66 + 0.34 * emphasis,
+                    chosen == Some(index),
+                )
             } else {
-                spot(d, size, (screen.0 / 2., screen.1 * 0.53), open)
+                let d = self.selection.row.distance(pos, n);
+                (
+                    spot(d, size, (screen.0 / 2., screen.1 * 0.53), open),
+                    1.,
+                    d.abs() < 0.5,
+                )
             };
-            let is_dragged = self
-                .drag
-                .as_ref()
-                .is_some_and(|drag| drag.moved && drag.index == index);
-            {
-                let card = &mut self.cards[index];
-                if let Some(motion) = &mut card.motion {
-                    if !cx.reduce_motion() {
-                        let moving = motion.step(at, dt);
-                        at = motion.pose();
-                        if moving {
-                            window.request_animation_frame();
-                        } else {
-                            card.motion = None;
-                        }
-                    } else {
-                        card.motion = None;
-                    }
+            let is_dragged = Some(index) == dragged;
+            let card = &mut self.cards[index];
+            let mut moving = false;
+            if let Some(motion) = &mut card.motion {
+                if !reduced {
+                    moving = motion.step(at, dt);
+                    at = motion.pose();
+                }
+                if !moving {
+                    card.motion = None;
                 }
             }
             if let Some(drag) = &self.drag
@@ -889,7 +887,7 @@ impl Render for Overlay {
             if !visible {
                 continue;
             }
-            let card = &mut self.cards[index];
+            needs_frame |= moving && fade > 0.;
             let target = self.selection.targets[index];
             if !card.requested_thumbnail && flying.is_none() {
                 card.thumbnail = Thumbnail::register(window, target);
@@ -918,11 +916,6 @@ impl Render for Overlay {
                     .then_some(bounds);
             }
             if fade > 0. {
-                let selected = if grid {
-                    chosen == Some(index)
-                } else {
-                    d.abs() < 0.5
-                };
                 root = root.child(card.draw(at, selected, fade, self.palette, pos + 1, is_dragged));
             }
         }
@@ -935,6 +928,9 @@ impl Render for Overlay {
                 card.pose = None;
                 card.motion = None;
             }
+        }
+        if needs_frame {
+            window.request_animation_frame();
         }
         if fade > 0. {
             root = root.child(self.header(screen, open, fade));

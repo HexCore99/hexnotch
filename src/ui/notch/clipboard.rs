@@ -141,20 +141,12 @@ impl Prepared {
                     prepared.category = Category::Links;
                 }
                 prepared.bytes = text.capacity();
-                if !text.is_ascii() {
-                    prepared.search = text.to_lowercase();
-                }
             }
             Payload::Files(paths) => {
                 prepared.category = Category::Files;
                 prepared.bytes = paths.iter().map(|path| path.capacity()).sum::<usize>()
                     + paths.capacity() * std::mem::size_of::<PathBuf>();
                 prepared.missing = missing_paths(paths);
-                prepared.search = paths
-                    .iter()
-                    .map(|path| path.to_string_lossy().to_lowercase())
-                    .collect::<Vec<_>>()
-                    .join("\0");
             }
             Payload::Gif(GifData::Memory(bytes)) => {
                 let image = gif_poster(bytes)?;
@@ -237,11 +229,7 @@ impl Prepared {
                 }
             }
             Payload::Files(paths) => file_title(paths),
-            Payload::Gif(_) => {
-                let (w, h) = prepared.image_dimensions?;
-                prepared.search = format!("gif {w}×{h}");
-                "GIF".into()
-            }
+            Payload::Gif(_) => "GIF".into(),
             Payload::Image(_) | Payload::CachedPng(_) => "Screenshot".into(),
         };
         let title = if title.is_empty() {
@@ -249,6 +237,7 @@ impl Prepared {
         } else {
             title
         };
+        prepared.search = search_index(&payload, prepared.image_dimensions);
         prepared.bytes += prepared.search.capacity() + title.len();
         prepared.title = title.into();
         prepared.payload = Arc::new(payload);
@@ -301,6 +290,19 @@ impl Prepared {
             Category::Images => "search-image.svg",
             _ => "search-document.svg",
         }
+    }
+}
+
+fn search_index(payload: &Payload, dimensions: Option<(u32, u32)>) -> String {
+    match payload {
+        Payload::Text(text) if !text.is_ascii() => text.to_lowercase(),
+        Payload::Files(paths) => paths
+            .iter()
+            .map(|path| path.to_string_lossy().to_lowercase())
+            .collect::<Vec<_>>()
+            .join("\0"),
+        Payload::Gif(_) => dimensions.map_or_else(|| "gif".into(), |(w, h)| format!("gif {w}×{h}")),
+        _ => String::new(),
     }
 }
 
@@ -654,6 +656,8 @@ pub(super) struct Clipboard {
     options: ClipboardSettings,
     enabled: bool,
     load_task: Option<Task<()>>,
+    unload_task: Option<Task<()>>,
+    storage_watch: Option<Task<()>>,
     loading: bool,
     store: Option<storage::Store>,
     storage_error: bool,
@@ -803,6 +807,8 @@ impl Clipboard {
             options,
             enabled,
             load_task: None,
+            unload_task: None,
+            storage_watch: None,
             loading: false,
             store: None,
             storage_error: options.persistent && history_path.is_none(),
@@ -842,11 +848,19 @@ impl Clipboard {
     fn load_saved(&mut self, cx: &mut Context<Notch>) {
         if let Some(path) = storage::Store::path() {
             self.loading = true;
+            let flushed = self.store.as_ref().map(storage::Store::flush);
             self.load_task = Some(cx.spawn(async move |notch, cx| {
-                let history = cx
-                    .background_executor()
-                    .spawn(async move { History::load(&path).map_err(|error| error.to_string()) })
-                    .await;
+                let history = if let Some(flushed) = flushed
+                    && !flushed.recv().await.unwrap_or(false)
+                {
+                    Err("Pending clipboard history could not be saved".into())
+                } else {
+                    cx.background_executor()
+                        .spawn(
+                            async move { History::load(&path).map_err(|error| error.to_string()) },
+                        )
+                        .await
+                };
                 let _ = notch.update(cx, |notch, cx| {
                     let clipboard = &mut notch.clipboard;
                     if std::mem::take(&mut clipboard.loading) {
@@ -879,6 +893,7 @@ impl Clipboard {
             return;
         }
         self.enabled = enabled;
+        self.unload_task = None;
         if !enabled {
             self.sync_capture(false);
             self.load_task = None;
@@ -896,9 +911,6 @@ impl Clipboard {
     }
 
     fn unload(&mut self, cx: &mut Context<Notch>) {
-        if let Some(store) = self.store.take() {
-            self.storage_error = !store.flush().recv_blocking().unwrap_or(false);
-        }
         self.history.filter.get_mut().take();
         for entry in &mut self.history.entries {
             if let Some(image) = entry.thumbnail.take() {
@@ -906,8 +918,24 @@ impl Clipboard {
             }
             entry.data.search = String::new();
         }
-        // Only discard payloads when there is a durable copy.
-        if self.options.persistent && !self.storage_error {
+        // Keep this writer and the in-memory payloads until the save finishes.
+        // Re-enabling the page cancels the unload and reuses the same writer.
+        if let Some(store) = &self.store {
+            let flushed = store.flush();
+            self.unload_task = Some(cx.spawn(async move |notch, cx| {
+                let saved = flushed.recv().await.unwrap_or(false);
+                let _ = notch.update(cx, |notch, cx| {
+                    let clipboard = &mut notch.clipboard;
+                    clipboard.store = None;
+                    clipboard.storage_watch = None;
+                    clipboard.unload_task = None;
+                    if saved && clipboard.options.persistent {
+                        clipboard.history = History::default();
+                    }
+                    clipboard.set_storage_error(!saved, cx);
+                });
+            }));
+        } else if self.options.persistent && !self.storage_error {
             self.history = History::default();
         }
     }
@@ -915,24 +943,9 @@ impl Clipboard {
     fn restore_previews(&mut self, cx: &mut Context<Notch>) {
         let mut images = Vec::new();
         for entry in &mut self.history.entries {
-            match entry.data.payload.as_ref() {
-                Payload::Text(text) => {
-                    if !text.is_ascii() {
-                        entry.data.search = text.to_lowercase();
-                    }
-                }
-                Payload::Files(paths) => {
-                    entry.data.search = paths
-                        .iter()
-                        .map(|p| p.to_string_lossy().to_lowercase())
-                        .collect::<Vec<_>>()
-                        .join("\0")
-                }
-                Payload::Gif(_) => {
-                    entry.data.search = entry.data.title.to_lowercase();
-                    images.push((entry.id, entry.data.payload.clone()));
-                }
-                _ => images.push((entry.id, entry.data.payload.clone())),
+            entry.data.search = search_index(&entry.data.payload, entry.data.image_dimensions);
+            if entry.thumbnail.is_none() && entry.data.category == Category::Images {
+                images.push((entry.id, entry.data.payload.clone()));
             }
         }
         if images.is_empty() {
@@ -1006,27 +1019,31 @@ impl Clipboard {
                     })
                     .ok()
             }) else {
-                self.storage_error = true;
+                self.set_storage_error(true, cx);
                 return;
             };
             self.store = Some(store);
-            cx.spawn(async move |notch, cx| {
+            self.storage_watch = Some(cx.spawn(async move |notch, cx| {
                 while let Ok(ok) = updates.recv().await {
                     if notch
                         .update(cx, |notch, cx| {
-                            notch.clipboard.storage_error = !ok;
-                            cx.notify();
+                            notch.clipboard.set_storage_error(!ok, cx);
                         })
                         .is_err()
                     {
                         break;
                     }
                 }
-            })
-            .detach();
+            }));
         }
         if let Some(store) = &self.store {
             store.write(items);
+        }
+    }
+
+    fn set_storage_error(&mut self, error: bool, cx: &mut Context<Notch>) {
+        if std::mem::replace(&mut self.storage_error, error) != error && self.enabled {
+            cx.notify();
         }
     }
 
@@ -1457,6 +1474,8 @@ impl Notch {
                     .first()
                     .map(|&index| &clipboard.history.entries[index])
             });
+        self.list_images
+            .clipboard_preview(window, selected.and_then(|entry| entry.thumbnail.as_ref()));
         let list = selected.map(|selected| {
             let selected_id = selected.id;
             let notch = cx.entity();
@@ -1826,7 +1845,7 @@ impl Notch {
                 .rounded(px(7.))
                 .bg(rgb(theme.color()))
                 .child(
-                    img(thumbnail.clone())
+                    img(self.list_images.visible(Page::Clipboard, thumbnail.clone()))
                         .size_full()
                         .object_fit(ObjectFit::Contain),
                 )
@@ -2068,6 +2087,11 @@ mod tests {
                 Payload::Gif(native::GifData::Cached(_))
             ));
             assert!(data.matches(Category::Images, "gif"));
+            assert!(data.matches(Category::Images, "4×4"));
+            assert_eq!(
+                data.search,
+                super::search_index(&data.payload, data.image_dimensions)
+            );
             assert!(data.thumbnail.is_some());
             assert!(history.insert(data, 5, super::MAX_BYTES));
         }

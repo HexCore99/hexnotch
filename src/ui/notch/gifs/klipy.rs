@@ -1,5 +1,5 @@
 use gpui::RenderImage;
-use image::{AnimationDecoder, ImageDecoder, codecs::gif::GifDecoder};
+use image::{AnimationDecoder, Frame, ImageDecoder, codecs::gif::GifDecoder};
 use serde::Deserialize;
 use std::{
     io::Cursor,
@@ -94,16 +94,12 @@ impl Item {
         }
         Ok(bytes)
     }
-    pub fn preview(&self) -> Response<Preview> {
+    pub fn preview(&self) -> Response<Arc<RenderImage>> {
         decode(get(self.url(true)?, 3 * 1024 * 1024)?)
     }
 
-    pub fn hover_preview(&self) -> Response<Preview> {
-        decode_with_budget(
-            get(self.url(true)?, 3 * 1024 * 1024)?,
-            64 * 1024 * 1024,
-            true,
-        )
+    pub fn hover_preview(&self) -> Response<Animation> {
+        decode_animation(get(self.url(true)?, 3 * 1024 * 1024)?, 64 * 1024 * 1024)
     }
 }
 
@@ -158,41 +154,83 @@ pub(super) fn fetch(query: String, page: usize, saved: Option<Vec<String>>) -> R
     Ok(result)
 }
 
-pub(super) struct Preview {
-    pub poster: Arc<RenderImage>,
-    pub animation: Option<Arc<RenderImage>>,
-}
-fn decode(bytes: Vec<u8>) -> Response<Preview> {
-    decode_with_budget(bytes, 4 * 1024 * 1024, false)
+pub(super) struct Animation {
+    pub image: Arc<RenderImage>,
+    frame_ends_ms: Vec<u64>,
 }
 
-fn decode_with_budget(bytes: Vec<u8>, budget: u32, complete: bool) -> Response<Preview> {
+impl Animation {
+    fn new(frames: Vec<Frame>) -> Self {
+        let mut end = 0;
+        let frame_ends_ms = frames
+            .iter()
+            .map(|frame| {
+                let ms = Duration::from(frame.delay()).as_millis() as u64;
+                // Avoid a busy timer loop for GIFs with unspecified delays.
+                end += if ms == 0 { 20 } else { ms };
+                end
+            })
+            .collect();
+        Self {
+            image: Arc::new(RenderImage::new(frames)),
+            frame_ends_ms,
+        }
+    }
+
+    pub fn frame_at(&self, elapsed: Duration) -> (usize, Option<Duration>) {
+        if self.frame_ends_ms.len() < 2 {
+            return (0, None);
+        }
+        let cycle = *self.frame_ends_ms.last().unwrap();
+        let position = (elapsed.as_millis() % u128::from(cycle)) as u64;
+        let index = self.frame_ends_ms.partition_point(|&end| end <= position);
+        (
+            index,
+            Some(Duration::from_millis(self.frame_ends_ms[index] - position)),
+        )
+    }
+}
+
+fn decoder(bytes: Vec<u8>) -> Response<GifDecoder<Cursor<Vec<u8>>>> {
     let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|_| "Invalid preview")?;
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > 640 || h > 640 {
         return Err("Preview too large");
     }
+    Ok(decoder)
+}
+
+fn bgra(frame: Result<Frame, image::ImageError>) -> Response<Frame> {
+    let mut frame = frame.map_err(|_| "Invalid frame")?;
+    for pixel in frame.buffer_mut().pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Ok(frame)
+}
+
+fn decode(bytes: Vec<u8>) -> Response<Arc<RenderImage>> {
+    let first = decoder(bytes)?
+        .into_frames()
+        .next()
+        .ok_or("Empty preview")?;
+    Ok(Arc::new(RenderImage::new([bgra(first)?])))
+}
+
+fn decode_animation(bytes: Vec<u8>, budget: u32) -> Response<Animation> {
+    let decoder = decoder(bytes)?;
+    let (w, h) = decoder.dimensions();
     let limit = budget / (w * h * 4);
-    let limit = if complete { limit } else { limit.min(120) };
     let mut frames = Vec::new();
     for frame in decoder.into_frames() {
         if frames.len() >= limit as usize {
-            if complete {
-                return Err("Preview too large");
-            }
-            break;
+            return Err("Preview too large");
         }
-        let mut frame = frame.map_err(|_| "Invalid frame")?;
-        for pixel in frame.buffer_mut().pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        frames.push(frame);
+        frames.push(bgra(frame)?);
     }
-    let first = frames.first().ok_or("Empty preview")?.clone();
-    Ok(Preview {
-        poster: Arc::new(RenderImage::new([first])),
-        animation: (frames.len() > 1).then(|| Arc::new(RenderImage::new(frames))),
-    })
+    if frames.is_empty() {
+        return Err("Empty preview");
+    }
+    Ok(Animation::new(frames))
 }
 
 #[cfg(test)]
@@ -213,23 +251,15 @@ mod tests {
                     .unwrap();
             }
         }
+        assert_eq!(decode(bytes.clone()).unwrap().frame_count(), 1);
         assert_eq!(
-            decode(bytes.clone())
+            decode_animation(bytes.clone(), 64 * 1024 * 1024)
                 .unwrap()
-                .animation
-                .unwrap()
-                .frame_count(),
-            120
-        );
-        assert_eq!(
-            decode_with_budget(bytes.clone(), 64 * 1024 * 1024, true)
-                .unwrap()
-                .animation
-                .unwrap()
+                .image
                 .frame_count(),
             150
         );
-        assert!(decode_with_budget(bytes, 16, true).is_err());
+        assert!(decode_animation(bytes, 16).is_err());
     }
     #[test]
     fn selects_original_and_small_preview() {
@@ -244,7 +274,7 @@ mod tests {
         assert!(!media_url("https://fakeklipy.com/image.gif"));
     }
     #[test]
-    fn animated_preview_has_a_static_poster() {
+    fn grid_preview_retains_only_the_first_frame() {
         let mut bytes = Vec::new();
         {
             let mut enc = image::codecs::gif::GifEncoder::new(&mut bytes);
@@ -253,9 +283,31 @@ mod tests {
                     .unwrap();
             }
         }
-        let preview = decode(bytes).unwrap();
-        assert_eq!(preview.poster.frame_count(), 1);
-        assert_eq!(preview.animation.unwrap().frame_count(), 3);
+        assert_eq!(decode(bytes).unwrap().frame_count(), 1);
         assert!(decode(vec![1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn playback_targets_frame_boundaries_and_skips_elapsed_frames() {
+        let ms = Duration::from_millis;
+        let frame = |delay| {
+            Frame::from_parts(
+                image::RgbaImage::new(2, 2),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(delay, 1),
+            )
+        };
+        assert_eq!(
+            Animation::new(vec![frame(150)]).frame_at(ms(800)),
+            (0, None)
+        );
+        let animation = Animation::new(vec![frame(150), frame(70), frame(0)]);
+        assert_eq!(animation.frame_at(ms(0)), (0, Some(ms(150))));
+        assert_eq!(animation.frame_at(ms(149)), (0, Some(ms(1))));
+        assert_eq!(animation.frame_at(ms(150)), (1, Some(ms(70))));
+        assert_eq!(animation.frame_at(ms(239)), (2, Some(ms(1))));
+        assert_eq!(animation.frame_at(ms(460)), (2, Some(ms(20))));
+        assert_eq!(animation.frame_at(ms(480)), (0, Some(ms(150))));
     }
 }
