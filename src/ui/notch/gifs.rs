@@ -13,9 +13,88 @@ use crate::windows::{
 use gpui::{prelude::*, *};
 use klipy::{COUNT, Item, Preview};
 use serde::{Deserialize, Serialize};
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 const HOVER_DELAY: Duration = Duration::from_millis(350);
+
+#[derive(Clone, Copy)]
+struct Zoom {
+    from: f32,
+    velocity: f32,
+    to: f32,
+    start: Instant,
+    duration: Duration,
+}
+
+impl Zoom {
+    fn opening(now: Instant) -> Self {
+        Self {
+            from: 0.,
+            velocity: 0.,
+            to: 1.,
+            start: now,
+            duration: Duration::from_millis(230),
+        }
+    }
+
+    fn sample(self, now: Instant) -> (f32, f32, bool) {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32()
+            / self.duration.as_secs_f32())
+        .min(1.);
+        if t >= 1. {
+            return (self.to, 0., false);
+        }
+        let tangent = self.velocity * self.duration.as_secs_f32();
+        let value = (2. * t * t * t - 3. * t * t + 1.) * self.from
+            + (t * t * t - 2. * t * t + t) * tangent
+            + (-2. * t * t * t + 3. * t * t) * self.to;
+        let velocity = ((6. * t * t - 6. * t) * self.from
+            + (3. * t * t - 4. * t + 1.) * tangent
+            + (-6. * t * t + 6. * t) * self.to)
+            / self.duration.as_secs_f32();
+        (value.clamp(0., 1.), velocity, true)
+    }
+
+    fn redirect(&mut self, to: f32, now: Instant) {
+        if self.to == to {
+            return;
+        }
+        let (from, velocity, _) = self.sample(now);
+        *self = Self {
+            from,
+            velocity,
+            to,
+            start: now,
+            duration: Duration::from_millis(if to == 0. { 180 } else { 230 }),
+        };
+    }
+}
+
+fn tile_rect(index: usize, viewport: Size<Pixels>, scroll: Pixels) -> Bounds<Pixels> {
+    let width = (f32::from(viewport.width) - scrollbar::GUTTER - 10.) / 3.;
+    Bounds::new(
+        point(
+            px((index % 3) as f32 * (width + 5.)),
+            px((index / 3) as f32 * 92.) + scroll,
+        ),
+        size(px(width), px(87.)),
+    )
+}
+
+fn zoom_rect(from: Bounds<Pixels>, to: Bounds<Pixels>, zoom: f32) -> Bounds<Pixels> {
+    Bounds::new(
+        from.origin + (to.origin - from.origin) * zoom,
+        size(
+            from.size.width + (to.size.width - from.size.width) * zoom,
+            from.size.height + (to.size.height - from.size.height) * zoom,
+        ),
+    )
+}
 
 fn tile_at(
     pointer: Point<Pixels>,
@@ -119,6 +198,8 @@ pub(super) struct Picker {
     open: bool,
     session: u64,
     hover_index: Option<usize>,
+    display_index: Option<usize>,
+    zoom: Option<Zoom>,
     raised: bool,
     hover_preview: Option<Preview>,
     hover_task: Option<Task<()>>,
@@ -165,6 +246,8 @@ impl Picker {
             open: false,
             session: 0,
             hover_index: None,
+            display_index: None,
+            zoom: None,
             raised: false,
             hover_preview: None,
             hover_task: None,
@@ -209,16 +292,59 @@ impl Picker {
     }
 
     fn clear_hover(&mut self) -> bool {
-        let changed = self.hover_index.take().is_some();
+        let changed = self.hover_index.take().is_some() || self.display_index.is_some();
+        self.display_index = None;
+        self.zoom = None;
         self.raised = false;
         self.hover_task = None;
         self.hover_preview = None;
         self.preview_bounds.set(Bounds::default());
         changed
     }
+
+    fn dismiss_hover(&mut self, now: Instant, reduced: bool) -> bool {
+        if reduced {
+            return self.clear_hover();
+        }
+        let changed = self.hover_index.take().is_some() || self.raised;
+        self.raised = false;
+        self.hover_task = None;
+        if let Some(zoom) = &mut self.zoom {
+            zoom.redirect(0., now);
+        }
+        changed
+    }
+
+    // Retain the player and decoded frames through the exit, then release them.
+    fn step_hover(&mut self, now: Instant, reduced: bool) -> (f32, bool) {
+        let Some(zoom) = self.zoom else {
+            return (0., false);
+        };
+        let (value, _, moving) = if reduced {
+            (zoom.to, 0., false)
+        } else {
+            zoom.sample(now)
+        };
+        if value == 0. && !moving {
+            self.display_index = None;
+            self.zoom = None;
+            self.hover_preview = None;
+            self.preview_bounds.set(Bounds::default());
+            // One final frame also retires the player's uploaded images.
+            return (0., true);
+        }
+        (value, moving)
+    }
 }
 
 impl Notch {
+    pub(super) fn advance_gif_hover(&mut self, window: &mut Window, cx: &Context<Self>) {
+        let (_, moving) = self.gifs.step_hover(Instant::now(), cx.reduce_motion());
+        if moving {
+            window.request_animation_frame();
+        }
+    }
+
     fn gif_hover_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.gifs.open
             || event.pressed_button.is_some()
@@ -239,13 +365,23 @@ impl Notch {
         if self.gifs.hover_index == index {
             return;
         }
-        self.gifs.clear_hover();
+        let now = Instant::now();
+        self.gifs.dismiss_hover(now, cx.reduce_motion());
         self.gifs.hover_index = index;
         if let Some(index) = index {
+            let returning = self.gifs.display_index == Some(index);
+            if returning {
+                self.gifs.raised = true;
+                if let Some(zoom) = &mut self.gifs.zoom {
+                    zoom.redirect(1., now);
+                }
+            }
             let session = self.gifs.session;
             let item = self.gifs.tiles[index].item.clone();
             self.gifs.hover_task = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(HOVER_DELAY).await;
+                if !returning {
+                    cx.background_executor().timer(HOVER_DELAY).await;
+                }
                 let play = this
                     .update(cx, |n, cx| {
                         if n.gifs.session != session
@@ -257,8 +393,13 @@ impl Notch {
                             return false;
                         }
                         n.gifs.raised = true;
+                        if n.gifs.display_index != Some(index) {
+                            n.gifs.display_index = Some(index);
+                            n.gifs.hover_preview = None;
+                            n.gifs.zoom = Some(Zoom::opening(Instant::now()));
+                        }
                         cx.notify();
-                        !cx.reduce_motion()
+                        !cx.reduce_motion() && n.gifs.hover_preview.is_none()
                     })
                     .unwrap_or(false);
                 if !play {
@@ -796,6 +937,13 @@ impl Notch {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let zoom = self.gifs.zoom.map_or(0., |z| {
+            if cx.reduce_motion() {
+                z.to
+            } else {
+                z.sample(Instant::now()).0
+            }
+        });
         let g = &self.gifs;
         let theme = self.palette;
         let body = (width - 2. * PAGE_ARROW_WIDTH).max(1.);
@@ -822,7 +970,7 @@ impl Notch {
         // grid. A grid hover listener would dismiss its own preview on repaint.
         let hover = cx.listener(|n, event: &MouseMoveEvent, _, cx| n.gif_hover_move(event, cx));
         let leave = cx.listener(|n, _: &MouseExitEvent, _, cx| {
-            if n.gifs.clear_hover() {
+            if n.gifs.dismiss_hover(Instant::now(), cx.reduce_motion()) {
                 cx.notify();
             }
         });
@@ -1018,19 +1166,26 @@ impl Notch {
                                     }),
                             ),
                     )
-                    .when(g.raised, |grid| {
+                    .when(g.display_index.is_some(), |grid| {
                         let Some((index, tile)) =
-                            g.hover_index.and_then(|i| g.tiles.get(i).map(|t| (i, t)))
+                            g.display_index.and_then(|i| g.tiles.get(i).map(|t| (i, t)))
                         else {
                             return grid;
                         };
-                        let rect = raised_rect(
-                            index,
-                            g.grid_bounds.get().size,
-                            g.scroll.0.borrow().base_handle.offset().y,
+                        let rect = zoom_rect(
+                            tile_rect(
+                                index,
+                                g.grid_bounds.get().size,
+                                g.scroll.0.borrow().base_handle.offset().y,
+                            ),
+                            raised_rect(
+                                index,
+                                g.grid_bounds.get().size,
+                                g.scroll.0.borrow().base_handle.offset().y,
+                            ),
+                            zoom,
                         );
                         let bounds = g.preview_bounds.clone();
-                        let top = f32::from(rect.top());
                         let preview = div()
                             .id(("gif-raised", index))
                             .absolute()
@@ -1042,6 +1197,7 @@ impl Notch {
                             .border_1()
                             .border_color(rgb(theme.border))
                             .shadow_lg()
+                            .opacity(zoom)
                             .occlude()
                             .child(self.gif_tile(
                                 &cx.entity(),
@@ -1056,20 +1212,7 @@ impl Notch {
                                     .absolute()
                                     .inset_0(),
                             );
-                        grid.child(if cx.reduce_motion() {
-                            preview.into_any_element()
-                        } else {
-                            preview
-                                .with_animation(
-                                    ("gif-lift", index),
-                                    Animation::new(Duration::from_millis(140))
-                                        .with_easing(|t| 1. - (1. - t).powi(3)),
-                                    move |d, t| {
-                                        d.top(px(top + 6. * (1. - t))).opacity(0.5 + t * 0.5)
-                                    },
-                                )
-                                .into_any_element()
-                        })
+                        grid.child(preview)
                     })
                     .on_scroll(cx.listener(|n, _, _, cx| {
                         n.gifs.clear_hover();
@@ -1129,8 +1272,60 @@ impl Notch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Library, raised_rect, tile_at};
+    use super::{Library, Zoom, raised_rect, tile_at, tile_rect, zoom_rect};
     use gpui::{Bounds, point, px, size};
+    use std::time::{Duration, Instant};
+    #[test]
+    fn hover_zoom_grows_and_shrinks_then_stops() {
+        let start = Instant::now();
+        let mut zoom = Zoom::opening(start);
+        let mut previous = 0.;
+        for ms in (0..=230).step_by(10) {
+            let value = zoom.sample(start + Duration::from_millis(ms)).0;
+            assert!(value >= previous && value <= 1.);
+            previous = value;
+        }
+        assert_eq!(
+            zoom.sample(start + Duration::from_millis(230)),
+            (1., 0., false)
+        );
+        let leave = start + Duration::from_millis(300);
+        zoom.redirect(0., leave);
+        for ms in (0..=180).step_by(10) {
+            let value = zoom.sample(leave + Duration::from_millis(ms)).0;
+            assert!(value <= previous && value >= 0.);
+            previous = value;
+        }
+        assert_eq!(
+            zoom.sample(leave + Duration::from_millis(180)),
+            (0., 0., false)
+        );
+    }
+    #[test]
+    fn hover_zoom_reversals_preserve_size_and_velocity() {
+        let start = Instant::now();
+        let mut zoom = Zoom::opening(start);
+        for (ms, target) in [(90, 0.), (120, 1.), (165, 0.), (190, 1.)] {
+            let now = start + Duration::from_millis(ms);
+            let before = zoom.sample(now);
+            zoom.redirect(target, now);
+            let after = zoom.sample(now);
+            assert!((before.0 - after.0).abs() < 0.00001);
+            assert!((before.1 - after.1).abs() < 0.00001);
+        }
+    }
+    #[test]
+    fn hover_zoom_returns_to_its_own_tile() {
+        let viewport = size(px(480.), px(295.));
+        for index in 0..12 {
+            let tile = tile_rect(index, viewport, px(-70.));
+            let raised = raised_rect(index, viewport, px(-70.));
+            assert_eq!(zoom_rect(tile, raised, 0.), tile);
+            assert_eq!(zoom_rect(tile, raised, 1.), raised);
+            let middle = zoom_rect(tile, raised, 0.5);
+            assert!(middle.size.width > tile.size.width && middle.size.width < raised.size.width);
+        }
+    }
     #[test]
     fn hover_hit_testing_excludes_gaps_scrollbar_and_offscreen_tiles() {
         let viewport = Bounds::new(point(px(200.), px(40.)), size(px(480.), px(300.)));

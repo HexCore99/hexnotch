@@ -2664,6 +2664,7 @@ impl Notch {
     }
 
     fn render_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.advance_gif_hover(window, cx);
         self.update_reposition(window, cx);
         let now = Instant::now();
         let settings = self.appearance.read(cx);
