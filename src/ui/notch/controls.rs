@@ -56,6 +56,43 @@ fn connection_detail(on: Option<bool>, names: &[String]) -> Option<String> {
     })
 }
 
+// Known plans keep their appearance even when Windows localizes or renames them.
+// Duplicated and vendor plans may have their own GUIDs.
+fn power_appearance(plan: &native::power::Plan) -> Option<(&'static str, u32, u32, u32)> {
+    use ::windows::{Win32::System::SystemServices::*, core::GUID};
+    const ULTIMATE: GUID = GUID::from_u128(0xe9a42b02_d5df_448d_aa00_03f14749eb61);
+    let styles = [
+        (
+            ULTIMATE,
+            "ultimate performance",
+            ("power-rocket.svg", 0x99374b, 0xf8dce2, 0x3a202a),
+        ),
+        (
+            GUID_MIN_POWER_SAVINGS,
+            "performance",
+            ("power-bolt.svg", 0x98500a, 0xfae3c5, 0x392a1a),
+        ),
+        (
+            GUID_MAX_POWER_SAVINGS,
+            "power saver",
+            ("power-leaf.svg", 0x23734b, 0xd9eedc, 0x1b3429),
+        ),
+        (
+            GUID_TYPICAL_POWER_SAVINGS,
+            "balanced",
+            ("power-balanced.svg", 0x285fb1, 0xdce9ff, 0x202f49),
+        ),
+    ];
+    styles
+        .iter()
+        .find(|(id, _, _)| *id == plan.id)
+        .or_else(|| {
+            let name = plan.name.to_ascii_lowercase();
+            styles.iter().find(|(_, alias, _)| name.contains(alias))
+        })
+        .map(|(_, _, style)| *style)
+}
+
 impl Notch {
     pub(super) fn controls_dashboard_visible(&self) -> bool {
         self.mode == Mode::Expanded(Some(Page::Controls))
@@ -325,6 +362,7 @@ impl Notch {
         };
         let wifi_detail = connection_detail(state.wifi, &state.wifi_names);
         let bluetooth_detail = connection_detail(state.bluetooth, &state.bluetooth_names);
+        let power_style = state.power_mode.as_ref().and_then(power_appearance);
         let status = |action, enabled, detail: Option<&str>| {
             if panel.failed == Some(action) {
                 "Failed".into()
@@ -369,6 +407,18 @@ impl Notch {
                     text: String,
                     on: bool,
                     end: Option<AnyElement>| {
+            let power = if id == "Power mode" {
+                power_style
+            } else {
+                None
+            };
+            let (face, badge_color, symbol_color) = if let Some((_, badge, light, dark)) = power {
+                (if theme.light() { light } else { dark }, badge, 0xffffff)
+            } else if on {
+                (active, accent, accent_ink)
+            } else {
+                (theme.card, theme.control, theme.ink())
+            };
             div()
                 .id(id)
                 .aria_label(id)
@@ -382,7 +432,7 @@ impl Notch {
                 .pr(px(if compact { 3. } else { 4. }))
                 .rounded(px(radius + 2.))
                 .overflow_hidden()
-                .bg(rgb(if on { active } else { theme.card }))
+                .bg(rgb(face))
                 .child(
                     div()
                         .size(px(badge))
@@ -391,11 +441,11 @@ impl Notch {
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .bg(rgb(if on { accent } else { theme.control }))
+                        .bg(rgb(badge_color))
                         .child(
                             theme
                                 .icon(icon, (badge * 0.49).max(11.))
-                                .text_color(rgb(if on { accent_ink } else { theme.ink() })),
+                                .text_color(rgb(symbol_color)),
                         ),
                 )
                 .child(
@@ -650,11 +700,15 @@ impl Notch {
                         .on_press(cx.listener(|n, _, _, cx| n.toggle_meter(cx))),
                     )
                     .child(
-                        interactive(tile(
+                        tile(
                             "Power mode",
-                            "battery.svg",
+                            power_style.map_or("battery.svg", |style| style.0),
                             if compact { "Power" } else { "Power mode" },
-                            state.power_mode.as_deref().unwrap_or("Choose plan").into(),
+                            state
+                                .power_mode
+                                .as_ref()
+                                .map_or("Choose plan", |plan| &plan.name)
+                                .into(),
                             false,
                             Some(
                                 div()
@@ -666,15 +720,18 @@ impl Notch {
                                     }))
                                     .into_any_element(),
                             ),
-                        ))
+                        )
+                        .cursor_pointer()
+                        .hover(|tile| tile.opacity(0.87))
                         .on_press(cx.listener(|n, _, _, cx| n.open_picker(Kind::Power, cx))),
                     ),
             )
             .child(
                 row()
                     .child(
-                        action_button("Snip", "snip.svg", true)
-                            .on_press(cx.listener(|n, _, _, cx| n.start_snip(false, cx))),
+                        action_button("Snip", "snip.svg", true).on_press(
+                            cx.listener(|n, _, window, cx| n.snip_from_notch(window, cx)),
+                        ),
                     )
                     .child(
                         action_button("Turn off screen", "screen-off.svg", false)
@@ -700,5 +757,31 @@ impl Notch {
                 .absolute()
                 .inset_0(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{native::power::Plan, power_appearance};
+    use ::windows::{Win32::System::SystemServices::GUID_TYPICAL_POWER_SAVINGS, core::GUID};
+
+    #[test]
+    fn power_icons_follow_known_plans_and_named_duplicates() {
+        let icon = |id, name: &str| {
+            power_appearance(&Plan {
+                id,
+                name: name.into(),
+            })
+            .map(|style| style.0)
+        };
+        assert_eq!(
+            icon(GUID_TYPICAL_POWER_SAVINGS, "Custom Performance"),
+            Some("power-balanced.svg")
+        );
+        assert_eq!(
+            icon(GUID::zeroed(), "Ultimate Performance"),
+            Some("power-rocket.svg")
+        );
+        assert_eq!(icon(GUID::zeroed(), "My custom plan"), None);
     }
 }

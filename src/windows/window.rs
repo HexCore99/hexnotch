@@ -9,18 +9,19 @@ use ::windows::Win32::Graphics::Gdi::{
 use ::windows::Win32::UI::HiDpi::GetDpiForWindow;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible,
-    SW_RESTORE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, ShowWindowAsync, USER_DEFAULT_SCREEN_DPI, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP,
-    WindowFromPoint,
+    GetPropW, GetWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible,
+    RemovePropW, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync,
+    USER_DEFAULT_SCREEN_DPI, WS_CAPTION, WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
 };
 use ::windows::Win32::{
-    Foundation::{E_FAIL, HWND, RECT},
+    Foundation::{E_FAIL, HANDLE, HWND, RECT},
     Graphics::Dwm::{
         DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE,
-        DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-        DWMWINDOWATTRIBUTE, DwmGetWindowAttribute, DwmSetWindowAttribute,
+        DWMWA_NCRENDERING_POLICY, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE, DwmFlush, DwmGetWindowAttribute,
+        DwmSetWindowAttribute,
     },
     Storage::EnhancedStorage::PKEY_AppUserModel_ID,
     System::Com::StructuredStorage::{PropVariantClear, PropVariantToString},
@@ -33,7 +34,7 @@ use ::windows::Win32::{
         WindowsAndMessaging::{HTCLIENT, WM_NCDESTROY, WM_NCHITTEST},
     },
 };
-use ::windows::core::{BOOL, Error};
+use ::windows::core::{BOOL, Error, PCWSTR, w};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::display::Monitor;
@@ -71,6 +72,85 @@ pub(super) fn window_hwnd(window: &gpui::Window) -> Result<HWND, Box<dyn std::er
         return Err("Expected a Windows window".into());
     };
     Ok(HWND(handle.hwnd.get() as *mut std::ffi::c_void))
+}
+
+const CAPTURE_HIDDEN: PCWSTR = w!("HexNotch.HiddenForCapture");
+
+fn capture_hidden(hwnd: HWND) -> bool {
+    !unsafe { GetPropW(hwnd, CAPTURE_HIDDEN) }.is_invalid()
+}
+
+/// Owned on the window thread until the capture overlay closes or startup fails.
+pub(crate) struct CaptureVisibility {
+    hwnd: HWND,
+    transitions_disabled: Option<BOOL>,
+}
+
+impl CaptureVisibility {
+    pub(crate) fn hide(window: &gpui::Window) -> Result<Option<Self>, Box<dyn std::error::Error>> {
+        let hwnd = window_hwnd(window)?;
+        if capture_hidden(hwnd) {
+            return Ok(None);
+        }
+        unsafe {
+            SetPropW(hwnd, CAPTURE_HIDDEN, Some(HANDLE(hwnd.0)))?;
+            let mut previous = BOOL(0);
+            let _ = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&mut previous as *mut BOOL).cast(),
+                size_of::<BOOL>() as u32,
+            );
+            let disabled = BOOL(1);
+            let transitions_disabled = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&disabled as *const BOOL).cast(),
+                size_of::<BOOL>() as u32,
+            )
+            .ok()
+            .map(|()| previous);
+            let visibility = Self {
+                hwnd,
+                transitions_disabled,
+            };
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_HIDEWINDOW
+                    | SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOZORDER
+                    | SWP_NOOWNERZORDER,
+            )?;
+            // Flush the window thread's composition change before the capture worker starts.
+            let _ = DwmFlush();
+            Ok(Some(visibility))
+        }
+    }
+}
+
+impl Drop for CaptureVisibility {
+    fn drop(&mut self) {
+        unsafe {
+            if RemovePropW(self.hwnd, CAPTURE_HIDDEN).is_ok() {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                if let Some(previous) = self.transitions_disabled {
+                    let _ = DwmSetWindowAttribute(
+                        self.hwnd,
+                        DWMWA_TRANSITIONS_FORCEDISABLED,
+                        (&previous as *const BOOL).cast(),
+                        size_of::<BOOL>() as u32,
+                    );
+                }
+            }
+        }
+    }
 }
 
 pub fn pin_notes_window(
@@ -635,7 +715,9 @@ pub fn place_notch(
     if unsafe { IsIconic(hwnd) }.as_bool() {
         cx.foreground_executor()
             .spawn(async move {
-                let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+                if !capture_hidden(hwnd) {
+                    let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+                }
             })
             .detach();
         return Ok(());
@@ -730,18 +812,21 @@ pub fn place_notch(
     // Windows can move or hide the HWND even when the saved position hasn't changed.
     let moved = outer.left != x || outer.top != y;
     let resized = outer_width != new_width || outer_height != new_height;
-    let update_position = moved || resized || !unsafe { IsWindowVisible(hwnd) }.as_bool();
+    let visible_now = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    let hidden_for_capture = !visible_now && capture_hidden(hwnd);
+    let update_position = moved || resized || (!visible_now && !hidden_for_capture);
     // The HWND surface is wider than the notch. Only reclaim the topmost
     // position when another visible window covers the actual panel.
-    let raise = needs_raise(
-        hwnd,
-        RECT {
-            left: x + full.left,
-            right: x + full.right,
-            top: y + full.top,
-            bottom: y + full.bottom,
-        },
-    );
+    let raise = !hidden_for_capture
+        && needs_raise(
+            hwnd,
+            RECT {
+                left: x + full.left,
+                right: x + full.right,
+                top: y + full.top,
+                bottom: y + full.bottom,
+            },
+        );
     if !update_position && !update_region && !raise {
         return Ok(());
     }
@@ -750,11 +835,13 @@ pub fn place_notch(
     cx.foreground_executor()
         .spawn(async move {
             if update_position || raise {
+                let hidden = capture_hidden(hwnd);
+                let raise = raise && !hidden;
                 let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
                 if !raise {
                     flags |= SWP_NOZORDER;
                 }
-                if update_position {
+                if update_position && !hidden {
                     flags |= SWP_SHOWWINDOW;
                 }
                 if !moved {

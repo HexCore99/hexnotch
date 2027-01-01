@@ -19,7 +19,7 @@ pub struct Snapshot {
     pub dark: Option<bool>,
     pub battery: Option<u8>,
     pub plugged: Option<bool>,
-    pub power_mode: Option<String>,
+    pub power_mode: Option<power::Plan>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -93,7 +93,7 @@ pub fn awake(enabled: bool) -> bool {
 pub fn read() -> Snapshot {
     let mut state = Snapshot {
         dark: dark_mode(),
-        power_mode: power::current_name().ok(),
+        power_mode: power::current().ok(),
         ..Default::default()
     };
     let mut power = SYSTEM_POWER_STATUS::default();

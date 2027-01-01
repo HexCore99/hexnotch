@@ -82,6 +82,7 @@ pub(super) struct Picker {
     page: usize,
     more: bool,
     status: Option<&'static str>,
+    show_tips: bool,
     pub(super) notice: Option<&'static str>,
     timer: Option<Task<()>>,
     loading: Option<Task<()>>,
@@ -122,6 +123,7 @@ impl Picker {
             page: 1,
             more: false,
             status: None,
+            show_tips: false,
             notice: None,
             timer: None,
             loading: None,
@@ -158,6 +160,14 @@ impl Picker {
 }
 
 impl Notch {
+    pub(super) fn close_gif_tips(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = std::mem::take(&mut self.gifs.show_tips);
+        if was_open {
+            cx.notify();
+        }
+        was_open
+    }
+
     pub(super) fn gif_hit_area(&self, area: clipboard::GifArea) -> impl IntoElement + use<> {
         let watch = self.clipboard.watch.clone();
         canvas(
@@ -174,6 +184,9 @@ impl Notch {
 
     pub(super) fn sync_gifs(&mut self, cx: &mut Context<Self>) {
         let open = self.mode == Mode::Expanded(Some(Page::Gifs)) && self.calendar.is_none();
+        if !open {
+            self.close_gif_tips(cx);
+        }
         if open == self.gifs.open {
             return;
         }
@@ -424,11 +437,13 @@ impl Notch {
             let slug = item.slug.clone();
             let download = cx.background_executor().spawn(async move {
                 let bytes = item.download()?;
-                let transfer = clipboard::GifTransfer::for_destination(&bytes, whatsapp)
-                    .map_err(|_| if whatsapp {
-                        "Couldn’t encode video for WhatsApp"
-                    } else {
-                        "Couldn’t prepare GIF attachment"
+                let transfer =
+                    clipboard::GifTransfer::for_destination(&bytes, whatsapp).map_err(|_| {
+                        if whatsapp {
+                            "Couldn’t encode video for WhatsApp"
+                        } else {
+                            "Couldn’t prepare GIF attachment"
+                        }
                     })?;
                 let entry = capture.and_then(|(epoch, persistent)| {
                     super::clipboard::Prepared::gif(bytes, persistent).map(|entry| (epoch, entry))
@@ -703,6 +718,14 @@ impl Notch {
         } else {
             g.notice
         };
+        let page_button = |label, width, enabled: bool| {
+            filters::segment(theme, label, width, false)
+                .bg(rgb(theme.control))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .text_color(rgb(theme.ink()))
+                .when(!enabled, |button| button.opacity(0.45).cursor_default())
+        };
         div()
             .id("gif-panel")
             .relative()
@@ -728,7 +751,15 @@ impl Notch {
                             .child(self.gif_hit_area(clipboard::GifArea::Search))
                             .child(g.input.clone()),
                     )
-                    .child(tabs),
+                    .child(tabs)
+                    .child(
+                        super::tips::button(theme, "GIF tips", 30., g.show_tips).on_press(
+                            cx.listener(|notch, _, _, cx| {
+                                notch.gifs.show_tips = !notch.gifs.show_tips;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -758,38 +789,44 @@ impl Notch {
                     .gap(px(5.))
                     .text_size(px(11.))
                     .text_color(rgb(theme.muted()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .child(notice.unwrap_or("Click to paste · Drag to attach")),
-                    )
-                    .child("Powered by KLIPY")
+                    .child(div().flex_1().truncate().children(notice))
                     .when(g.page > 1, |d| {
-                        d.child(
-                            filters::segment(theme, "Back", 42., false).on_press(cx.listener(
-                                |n, _, _, cx| {
-                                    n.gifs.page = n.gifs.page.saturating_sub(1).max(1);
-                                    n.load_gifs(cx);
-                                },
-                            )),
-                        )
+                        d.child(page_button("Back", 46., true).on_press(cx.listener(
+                            |n, _, _, cx| {
+                                n.gifs.page = n.gifs.page.saturating_sub(1).max(1);
+                                n.load_gifs(cx);
+                            },
+                        )))
                     })
                     .child(
-                        filters::segment(theme, "Reload", 50., false)
+                        page_button("Reload", 58., true)
                             .on_press(cx.listener(|n, _, _, cx| n.load_gifs(cx))),
                     )
-                    .when(g.more, |d| {
-                        d.child(
-                            filters::segment(theme, "Next", 40., false).on_press(cx.listener(
-                                |n, _, _, cx| {
-                                    n.gifs.page += 1;
-                                    n.load_gifs(cx);
-                                },
-                            )),
-                        )
-                    }),
+                    .child(page_button("Next", 48., g.more).when(g.more, |button| {
+                        button.on_press(cx.listener(|n, _, _, cx| {
+                            n.gifs.page += 1;
+                            n.load_gifs(cx);
+                        }))
+                    })),
             )
+            .when(g.show_tips, |panel| {
+                panel.child(super::tips::popover(
+                    theme,
+                    "GIF tips",
+                    &[
+                        ("Left-click", "Copy and try to paste"),
+                        ("Right-click", "Copy the GIF link"),
+                        ("Drag", "Attach the GIF to another app"),
+                        ("Star", "Add or remove a favorite"),
+                    ],
+                    5.,
+                    30.,
+                    height,
+                    cx.listener(|notch, _, _, cx| {
+                        notch.close_gif_tips(cx);
+                    }),
+                ))
+            })
     }
 }
 

@@ -271,6 +271,13 @@ impl Notch {
         }
         p.message = None;
         let network_name = row.name.clone();
+        let power_plan = match &target {
+            Target::PowerScheme(id) => Some(native::power::Plan {
+                id: *id,
+                name: row.name.clone(),
+            }),
+            _ => None,
+        };
         if kind == Kind::Wifi {
             p.wifi_operation = Some(WifiOperation {
                 index,
@@ -355,7 +362,7 @@ impl Notch {
                         }
                     }
                 } else if kind == Kind::Power {
-                    n.controls.state.power_mode = Some(network_name);
+                    n.controls.state.power_mode = power_plan;
                     n.controls.picker = None;
                 } else if kind == Kind::Bluetooth {
                     n.open_picker(kind, cx);

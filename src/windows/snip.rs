@@ -91,6 +91,7 @@ unsafe extern "C" fn draw(
 pub enum Request {
     Settings(ResumeCapture),
     Shelf(PathBuf),
+    CaptureClosed,
 }
 
 // Dropping the guard on settings close (or a failed open) resumes the same crop.
@@ -117,7 +118,9 @@ impl Drop for ResumeCapture {
 // Paths must be owned before returning to the native window procedure.
 unsafe extern "C" fn request(events: *const c_void, overlay: usize, file: PCWSTR) -> bool {
     std::panic::catch_unwind(|| {
-        let event = if file.is_null() {
+        let event = if overlay == 0 && file.is_null() {
+            Request::CaptureClosed
+        } else if file.is_null() {
             Request::Settings(ResumeCapture(overlay))
         } else {
             Request::Shelf(PathBuf::from(OsString::from_wide(unsafe {
@@ -136,6 +139,7 @@ pub fn start(
     corners: Corners,
     shelf_enabled: bool,
     fullscreen: bool,
+    notch_hidden: bool,
 ) -> async_channel::Receiver<Request> {
     let (events, receiver) = async_channel::unbounded::<Request>();
     let (surface, ink, accent) = (background.color(), background.ink(), background.accent());
@@ -144,6 +148,10 @@ pub fn start(
     if let Err(error) = std::thread::Builder::new()
         .name("snip".into())
         .spawn(move || {
+            if notch_hidden {
+                // Present the desktop without the notch before GDI takes the frozen snapshot.
+                let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+            }
             let mut captions = Captions::default();
             let host = Host {
                 renderer: (&raw mut captions).cast(),

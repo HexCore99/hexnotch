@@ -1504,6 +1504,8 @@ void run(Theme theme) {
         if (active && !active->window) {
             pinned = std::move(active->pin);
             active.reset();
+            // A pinned image keeps the worker alive after the capture overlay closes.
+            host->request(host->events, nullptr, nullptr);
         }
         if (!active && (!pinned || !pinned->window))
             break;

@@ -79,12 +79,12 @@ impl Edge {
 }
 
 pub const HEADER_HEIGHT: f32 = 35.;
-pub const FOOTER_HEIGHT: f32 = 30.;
+pub const FOOTER_HEIGHT: f32 = 24.;
 pub const CHROME_HEIGHT: f32 = HEADER_HEIGHT + FOOTER_HEIGHT;
 pub const STANDARD_HEIGHT: u32 = 264;
 pub const MAX_OPEN_WIDTH: u32 = 840;
 pub const MAX_OPEN_HEIGHT: u32 = 420;
-pub const PANEL_HEIGHT: f32 = 146.0;
+pub const PANEL_HEIGHT: f32 = 152.0;
 pub const EXPANDED_SIZE: (f32, f32) = (480.0, CHROME_HEIGHT + PANEL_HEIGHT);
 pub const COLLAPSED_SIZE: (f32, f32) = (64.0, 8.0);
 

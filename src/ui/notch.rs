@@ -895,6 +895,7 @@ impl Notch {
                         KeyEvent::Escape if n.pomodoro.picking() => n.close_pomodoro_menu(cx),
                         KeyEvent::Escape if n.close_clipboard_tips(cx) => {}
                         KeyEvent::Escape if n.close_shelf_tips(cx) => {}
+                        KeyEvent::Escape if n.close_gif_tips(cx) => {}
                         KeyEvent::Escape => n.dismiss_notch(window, cx),
                     })
                     .is_err()
@@ -1067,6 +1068,35 @@ impl Notch {
     }
 
     fn start_snip(&self, fullscreen: bool, cx: &mut Context<Self>) {
+        self.run_snip(fullscreen, None, cx);
+    }
+
+    fn snip_from_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let visibility = match crate::windows::window::CaptureVisibility::hide(window) {
+            Ok(Some(visibility)) => visibility,
+            Ok(None) => return,
+            Err(error) => {
+                crate::diagnostic_error!("Could not hide the notch for HexSnip: {error}");
+                return;
+            }
+        };
+        self.dismiss_notch(window, cx);
+        self.animation = None;
+        self.closing_panel = None;
+        self.target_size = self
+            .edge
+            .axes(self.resting_size(self.mode == Mode::Collapsed));
+        (self.width, self.height) = self.target_size;
+        self.sync_placement(window, cx);
+        self.run_snip(false, Some(visibility), cx);
+    }
+
+    fn run_snip(
+        &self,
+        fullscreen: bool,
+        mut visibility: Option<crate::windows::window::CaptureVisibility>,
+        cx: &mut Context<Self>,
+    ) {
         use crate::windows::snip::{self, Request};
         let settings = self.appearance.read(cx);
         let requests = snip::start(
@@ -1074,6 +1104,7 @@ impl Notch {
             settings.corners,
             settings.page_visible(Page::FileShelf),
             fullscreen,
+            visibility.is_some(),
         );
         cx.spawn(async move |this, cx| {
             while let Ok(request) = requests.recv().await {
@@ -1094,6 +1125,7 @@ impl Notch {
                             });
                         }
                         Request::Shelf(path) => notch.add_to_shelf(vec![path], cx),
+                        Request::CaptureClosed => drop(visibility.take()),
                     })
                     .is_err()
                 {
@@ -1719,7 +1751,7 @@ impl Notch {
     fn date_label(&self, today: NaiveDate, cx: &Context<Self>) -> Stateful<Div> {
         div()
             .id("notch-date")
-            .child(today.format("%d %b").to_string())
+            .child(today.format("%A, %d %b").to_string())
             .when(
                 self.page_switch.is_none()
                     && matches!(self.mode, Mode::Expanded(_) | Mode::Notifications),

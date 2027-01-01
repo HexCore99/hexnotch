@@ -43,8 +43,18 @@ fn name(guid: &GUID) -> Result<String> {
     Ok(String::from_utf16_lossy(&buffer[..end]))
 }
 
-pub fn current_name() -> Result<String> {
-    name(&active()?)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub id: GUID,
+    pub name: String,
+}
+
+pub fn current() -> Result<Plan> {
+    let id = active()?;
+    Ok(Plan {
+        id,
+        name: name(&id)?,
+    })
 }
 
 pub fn plans() -> Result<Vec<Choice>> {
@@ -109,7 +119,7 @@ mod tests {
         assert_eq!(plans.iter().filter(|p| p.selected).count(), 1);
         assert_eq!(
             plans.iter().find(|p| p.selected).unwrap().name,
-            super::current_name().unwrap()
+            super::current().unwrap().name
         );
         super::select(active).unwrap();
         assert_eq!(super::active().unwrap(), active);
@@ -118,7 +128,7 @@ mod tests {
                 unreachable!()
             };
             super::select(guid).unwrap();
-            assert_eq!(super::current_name().unwrap(), alternative.name);
+            assert_eq!(super::current().unwrap().name, alternative.name);
         }
         drop(restore);
         assert_eq!(
