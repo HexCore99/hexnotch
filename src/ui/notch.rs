@@ -892,6 +892,7 @@ impl Notch {
                     .update_in(cx, |n, window, cx| match key {
                         KeyEvent::Shortcut(key) => n.shortcut(key, window, cx),
                         KeyEvent::Escape if n.pomodoro.picking() => n.close_pomodoro_menu(cx),
+                        KeyEvent::Escape if n.close_clipboard_tips(cx) => {}
                         KeyEvent::Escape => n.dismiss_notch(window, cx),
                     })
                     .is_err()
@@ -1427,6 +1428,7 @@ impl Notch {
             self.search.wheel.cancel();
         }
         if mode != Mode::Expanded(Some(Page::Clipboard)) {
+            self.close_clipboard_tips(cx);
             self.clipboard.wheel.cancel();
             self.clipboard.gesture = None;
             self.clipboard.paste_task = None;

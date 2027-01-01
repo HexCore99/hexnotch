@@ -37,6 +37,7 @@ enum ClipFocus {
     #[default]
     List,
     Toolbar(usize),
+    Help,
     Pin,
     Delete,
 }
@@ -47,9 +48,22 @@ impl ClipFocus {
             Self::Pin => Self::Delete,
             Self::Delete => Self::Pin,
             Self::Toolbar(0) if reverse => Self::Search,
-            Self::Toolbar(6) if !reverse => Self::Search,
+            Self::Toolbar(6) if !reverse => Self::Help,
+            Self::Help => {
+                if reverse {
+                    Self::Toolbar(6)
+                } else {
+                    Self::Search
+                }
+            }
             Self::Toolbar(index) => Self::Toolbar(if reverse { index - 1 } else { index + 1 }),
-            _ => Self::Toolbar(if reverse { 6 } else { 0 }),
+            _ => {
+                if reverse {
+                    Self::Help
+                } else {
+                    Self::Toolbar(0)
+                }
+            }
         }
     }
 }
@@ -645,6 +659,7 @@ pub(super) struct Clipboard {
     selected: Option<usize>,
     focus: FocusHandle,
     keyboard: ClipFocus,
+    show_tips: bool,
     pub(super) search: Entity<TextInput>,
     scroll: UniformListScrollHandle,
     filters: super::filters::FilterRail,
@@ -793,6 +808,7 @@ impl Clipboard {
             selected: None,
             focus: cx.focus_handle(),
             keyboard: ClipFocus::List,
+            show_tips: false,
             search,
             scroll: UniformListScrollHandle::new(),
             filters: Default::default(),
@@ -1029,6 +1045,14 @@ impl Clipboard {
 }
 
 impl Notch {
+    pub(super) fn close_clipboard_tips(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = std::mem::take(&mut self.clipboard.show_tips);
+        if was_open {
+            cx.notify();
+        }
+        was_open
+    }
+
     pub(super) fn sync_clipboard_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.clipboard.focus.contains_focused(window, cx) {
             self.clipboard.focus.focus(window, cx);
@@ -1124,6 +1148,7 @@ impl Notch {
             self.clipboard.keyboard
         };
         match key.key.as_str() {
+            "escape" if self.close_clipboard_tips(cx) => {}
             "tab" => {
                 self.clipboard.keyboard = focus.tab(key.modifiers.shift);
                 if let ClipFocus::Toolbar(index @ 0..=4) = self.clipboard.keyboard {
@@ -1136,8 +1161,12 @@ impl Notch {
                 } else {
                     self.clipboard.focus.focus(window, cx);
                 }
+                if self.clipboard.keyboard != ClipFocus::Help {
+                    self.close_clipboard_tips(cx);
+                }
             }
             "up" | "down" => {
+                self.close_clipboard_tips(cx);
                 let clipboard = &mut self.clipboard;
                 let indices = clipboard
                     .history
@@ -1184,6 +1213,7 @@ impl Notch {
                         }
                         ClipFocus::Toolbar(5) => self.pause_clipboard(cx),
                         ClipFocus::Toolbar(6) => self.clear_clipboard_history(cx),
+                        ClipFocus::Help => self.clipboard.show_tips = !self.clipboard.show_tips,
                         _ => {
                             if let Some(id) = self.selected_clipboard_id(cx) {
                                 match focus {
@@ -1481,6 +1511,7 @@ impl Notch {
         let clear_armed = clipboard
             .clear_until
             .is_some_and(|until| Instant::now() < until);
+        let toolbar_top = if wide { 12. } else { 5. };
         div()
             .id("clipboard-panel")
             .track_focus(&clipboard.focus)
@@ -1491,8 +1522,9 @@ impl Notch {
             .flex()
             .flex_col()
             .gap(px(if wide { 11. } else { 8. }))
-            .pt(px(if wide { 12. } else { 5. }))
+            .pt(px(toolbar_top))
             .pb(px(3.))
+            .relative()
             .overflow_hidden()
             .child(
                 div()
@@ -1503,7 +1535,7 @@ impl Notch {
                     .child(
                         div()
                             .min_w_0()
-                            .when(wide, |d| d.flex_none().w(px(list_width)))
+                            .when(wide, |d| d.w(px(list_width)))
                             .when(!wide, |d| d.flex_1())
                             .child(clipboard.search.clone()),
                     )
@@ -1563,6 +1595,35 @@ impl Notch {
                                         notch.clear_clipboard_history(cx);
                                     }))
                                 }),
+                            )
+                            .child(
+                                div()
+                                    .id("clipboard-tips")
+                                    .aria_label("Clipboard shortcuts")
+                                    .flex_none()
+                                    .size(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .rounded(px(8.))
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.ink()))
+                                    .hover(|button| button.bg(rgb(theme.control)))
+                                    .when(clipboard.show_tips, |button| {
+                                        button.bg(rgb(theme.selected))
+                                    })
+                                    .when(keyboard == Some(ClipFocus::Help), |button| {
+                                        button.border_1().border_color(rgb(theme.accent()))
+                                    })
+                                    .child("?")
+                                    .on_press(cx.listener(|notch, _, window, cx| {
+                                        notch.clipboard.keyboard = ClipFocus::Help;
+                                        notch.clipboard.focus.focus(window, cx);
+                                        notch.clipboard.show_tips = !notch.clipboard.show_tips;
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )
@@ -1610,6 +1671,74 @@ impl Notch {
                     },
                 )
             })
+            .when(clipboard.show_tips, |panel| {
+                panel.child(self.clipboard_tips(toolbar_top, height, cx))
+            })
+    }
+
+    fn clipboard_tips(&self, top: f32, height: f32, cx: &Context<Self>) -> Div {
+        let theme = self.palette;
+        let offset = 36.;
+        div()
+            .absolute()
+            .top(px(top))
+            .right_0()
+            .w(px(276.))
+            // Keep the trigger inside the outside-click boundary.
+            .pt(px(offset))
+            .on_mouse_down_out(cx.listener(|notch, _, _, cx| {
+                notch.close_clipboard_tips(cx);
+            }))
+            .child(
+                div()
+                    .id("clipboard-shortcuts")
+                    .occlude()
+                    .max_h(px((height - top - offset - 3.).max(1.)))
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .shadow_md()
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.card))
+                    .text_color(rgb(theme.ink()))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .child(
+                        div()
+                            .pb(px(5.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Clipboard shortcuts"),
+                    )
+                    .children(
+                        [
+                            ("Left-click", "Copy and try to paste"),
+                            ("Right-click", "Show details on the right"),
+                            ("Enter", "Paste a clip or activate a control"),
+                            ("↑ / ↓", "Select a clip"),
+                            ("→", "Focus Pin and Delete"),
+                            ("Tab", "Cycle filters or item actions"),
+                            ("←", "Return to the list"),
+                        ]
+                        .into_iter()
+                        .map(|(key, action)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .py(px(1.))
+                                .child(
+                                    div()
+                                        .w(px(63.))
+                                        .flex_none()
+                                        .text_color(rgb(theme.muted()))
+                                        .child(key),
+                                )
+                                .child(action)
+                        }),
+                    ),
+            )
     }
 
     fn clipboard_row(
@@ -1638,7 +1767,7 @@ impl Notch {
                     .rounded(px(10.))
                     .cursor_pointer()
                     .tooltip(crate::ui::settings::tip(
-                        "Click to copy and paste · Drag to copy",
+                        "Left-click to paste · Right-click for details · Drag to copy",
                     ))
                     .when(selected, |row| row.bg(rgb(theme.selected)))
                     .when(!selected, |row| row.hover(|row| row.bg(rgb(theme.card))))
@@ -1649,6 +1778,21 @@ impl Notch {
                                 notch.clipboard.click = None;
                                 notch.clipboard.gesture = Some((event.position, id));
                             }
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        window.listener_for(entity, move |notch, _, window, cx| {
+                            if notch.mode != Mode::Expanded(Some(Page::Clipboard))
+                                || notch.calendar.is_some()
+                            {
+                                return;
+                            }
+                            notch.clipboard.selected = Some(id);
+                            notch.clipboard.keyboard = ClipFocus::List;
+                            notch.clipboard.focus.focus(window, cx);
+                            cx.stop_propagation();
+                            cx.notify();
                         }),
                     )
                     .on_press(
@@ -1903,15 +2047,16 @@ mod tests {
             ClipFocus::Toolbar(4),
             ClipFocus::Toolbar(5),
             ClipFocus::Toolbar(6),
+            ClipFocus::Help,
             ClipFocus::Search,
         ] {
             focus = focus.tab(false);
             assert_eq!(focus, expected);
         }
         assert_eq!(ClipFocus::List.tab(false), ClipFocus::Toolbar(0));
-        for expected in (0..7)
-            .rev()
-            .map(ClipFocus::Toolbar)
+        for expected in [ClipFocus::Help]
+            .into_iter()
+            .chain((0..7).rev().map(ClipFocus::Toolbar))
             .chain([ClipFocus::Search])
         {
             focus = focus.tab(true);
