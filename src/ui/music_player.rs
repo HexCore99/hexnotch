@@ -353,23 +353,7 @@ impl MusicPlayer {
                     cx.background_executor()
                         .spawn(async move {
                             let format = artwork_format(&content_type, &bytes)?;
-                            let cover = if matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
-                                image::load_from_memory(&bytes).ok()?
-                            } else {
-                                let frame = Image::from_bytes(format, bytes)
-                                    .to_image_data(svg_renderer)
-                                    .ok()?;
-                                let size = frame.size(0);
-                                let mut pixels = image::RgbaImage::from_raw(
-                                    size.width.0 as u32,
-                                    size.height.0 as u32,
-                                    frame.as_bytes(0)?.to_vec(),
-                                )?;
-                                for pixel in pixels.pixels_mut() {
-                                    pixel.0.swap(0, 2);
-                                }
-                                image::DynamicImage::ImageRgba8(pixels)
-                            };
+                            let cover = decode_cover(format, &bytes, svg_renderer)?;
                             Some(match layout {
                                 MusicLayout::Classic => cover_thumbnail(cover),
                                 MusicLayout::Panorama => panorama(cover),
@@ -960,11 +944,51 @@ fn panorama(cover: image::DynamicImage) -> Arc<RenderImage> {
     super::notifications::render_image(sharp)
 }
 
+fn decode_cover(
+    format: ImageFormat,
+    bytes: &[u8],
+    svg_renderer: SvgRenderer,
+) -> Option<image::DynamicImage> {
+    // Covers are static. GPUI's animation loader would retain every GIF or
+    // WebP frame while we copy the first one into the thumbnail.
+    let raster = match format {
+        ImageFormat::Gif => image::ImageFormat::Gif,
+        ImageFormat::Webp => image::ImageFormat::WebP,
+        ImageFormat::Png => image::ImageFormat::Png,
+        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        ImageFormat::Bmp => image::ImageFormat::Bmp,
+        ImageFormat::Tiff => image::ImageFormat::Tiff,
+        ImageFormat::Ico => image::ImageFormat::Ico,
+        ImageFormat::Pnm => image::ImageFormat::Pnm,
+        ImageFormat::Svg => {
+            let frame = svg_renderer.render_single_frame(bytes, 1.).ok()?;
+            let size = frame.size(0);
+            let mut pixels = image::RgbaImage::from_raw(
+                size.width.0 as u32,
+                size.height.0 as u32,
+                frame.as_bytes(0)?.to_vec(),
+            )?;
+            for pixel in pixels.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            return Some(image::DynamicImage::ImageRgba8(pixels));
+        }
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), raster);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 fn artwork_format(content_type: &str, bytes: &[u8]) -> Option<ImageFormat> {
     // Some media apps provide a generic content type for their artwork.
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
         [0xff, 0xd8, 0xff, ..] => Some(ImageFormat::Jpeg),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some(ImageFormat::Gif),
         [
             b'R',
             b'I',
@@ -1038,6 +1062,29 @@ mod tests {
         let end = mid + Duration::from_millis(240);
         assert_eq!(fill.sample(end), 0.1);
         assert!(!fill.active(end));
+    }
+
+    #[test]
+    fn animated_cover_uses_only_the_first_frame_with_generic_content_type() {
+        let mut bytes = Vec::new();
+        let red = image::Rgba([255, 0, 0, 255]);
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for color in [red, image::Rgba([0, 0, 255, 255])] {
+                let pixels = image::RgbaImage::from_pixel(8, 6, color);
+                encoder.encode_frame(image::Frame::new(pixels)).unwrap();
+            }
+        }
+        let format = super::artwork_format("application/octet-stream", &bytes).unwrap();
+        let cover = super::decode_cover(
+            format,
+            &bytes,
+            gpui::SvgRenderer::new(std::sync::Arc::new(())),
+        )
+        .unwrap()
+        .into_rgba8();
+        assert_eq!(cover.dimensions(), (8, 6));
+        assert!(cover.pixels().all(|pixel| *pixel == red));
     }
 
     #[test]

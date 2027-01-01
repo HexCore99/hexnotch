@@ -29,7 +29,7 @@ use crate::windows::clipboard::{self as native, GifData, ImageKind, Payload, Wat
 
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(3);
-const CLIP_ROW_HEIGHT: f32 = 51.;
+const CLIP_ROW_HEIGHT: f32 = 86.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ClipFocus {
@@ -569,16 +569,15 @@ impl History {
     }
 
     fn trim(&mut self, limit: usize) -> bool {
-        let changed = self.entries.len() > limit;
-        while self.entries.len() > limit {
-            let oldest = self
-                .entries
-                .iter()
-                .rposition(|entry| !entry.pinned)
-                .unwrap_or(self.entries.len() - 1);
+        // A lower limit can leave more pins than slots. Keep them all and let
+        // insert reject new clips until space is available again.
+        let before = self.entries.len();
+        while self.entries.len() > limit
+            && let Some(oldest) = self.entries.iter().rposition(|entry| !entry.pinned)
+        {
             self.entries.remove(oldest);
         }
-        changed
+        self.entries.len() != before
     }
 
     fn load(path: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
@@ -1463,7 +1462,7 @@ impl Notch {
         let status = clipboard.status.or(clipboard
             .storage_error
             .then_some("Couldn't update clipboard history on disk"));
-        let list_width = (body_width * 0.385).round();
+        let list_width = (body_width * 0.44).round();
         let wide = body_width >= 535.;
         let selected = entries
             .iter()
@@ -1474,8 +1473,16 @@ impl Notch {
                     .first()
                     .map(|&index| &clipboard.history.entries[index])
             });
-        self.list_images
-            .clipboard_preview(window, selected.and_then(|entry| entry.thumbnail.as_ref()));
+        // Rows and the detail pane share thumbnails. Retire deleted or filtered
+        // images immediately, and let begin_frame retire offscreen rows.
+        self.list_images.retain_clipboard(window, |id| {
+            entries.iter().any(|&i| {
+                clipboard.history.entries[i]
+                    .thumbnail
+                    .as_ref()
+                    .is_some_and(|image| image.id.0 == id)
+            })
+        });
         let list = selected.map(|selected| {
             let selected_id = selected.id;
             let notch = cx.entity();
@@ -1718,11 +1725,68 @@ impl Notch {
     ) -> Stateful<Div> {
         let theme = self.palette;
         let id = entry.id;
+        let data = &entry.data;
+        let card = if let Some(image) = &entry.thumbnail {
+            div().size_full().overflow_hidden().child(
+                img(self.list_images.visible(Page::Clipboard, image.clone()))
+                    .size_full()
+                    .rounded(px(7.))
+                    .object_fit(ObjectFit::Cover),
+            )
+        } else {
+            let text = div()
+                .w_full()
+                .text_size(px(13.))
+                .line_height(px(16.))
+                .text_color(rgb(theme.ink()));
+            let content = div()
+                .w_full()
+                .min_w_0()
+                .px(px(8.))
+                .when(entry.pinned, |d| d.pr(px(24.)));
+            if let Some(link) = &data.link {
+                let path = &link[url::Position::BeforePath..];
+                content
+                    .child(
+                        text.truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(data.title.clone()),
+                    )
+                    .when(path != "/", |d| {
+                        d.child(
+                            div()
+                                .mt(px(3.))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(rgb(theme.muted()))
+                                .line_clamp(3)
+                                .text_ellipsis()
+                                .child(path.chars().take(240).collect::<String>()),
+                        )
+                    })
+            } else {
+                content
+                    .child(
+                        text.line_clamp(if data.missing > 0 { 3 } else { 4 })
+                            .text_ellipsis()
+                            .child(data.title.clone()),
+                    )
+                    .when(data.missing > 0, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(rgb(theme.warning()))
+                                .child(data.subtitle()),
+                        )
+                    })
+            }
+        };
         div()
             .id(("clipboard-row", id))
             .w_full()
             .h(px(CLIP_ROW_HEIGHT))
-            .pb(px(4.))
+            .pb(px(6.))
             .child(
                 div()
                     .id(("select-clipboard", id))
@@ -1730,15 +1794,18 @@ impl Notch {
                     .h_full()
                     .flex()
                     .items_center()
-                    .px(px(7.))
-                    .gap(px(8.))
+                    .relative()
+                    .overflow_hidden()
+                    .p(px(3.))
                     .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgb(if selected { theme.accent() } else { theme.card }))
+                    .bg(rgb(if selected { theme.selected } else { theme.card }))
                     .cursor_pointer()
                     .tooltip(crate::ui::settings::tip(
                         "Left-click to paste · Right-click for details · Drag to copy",
                     ))
-                    .when(selected, |row| row.bg(rgb(theme.selected)))
-                    .when(!selected, |row| row.hover(|row| row.bg(rgb(theme.card))))
+                    .when(!selected, |row| row.hover(|row| row.bg(rgb(theme.hover))))
                     .on_mouse_down(
                         MouseButton::Left,
                         window.listener_for(entity, move |notch, event: &MouseDownEvent, _, _| {
@@ -1775,47 +1842,18 @@ impl Notch {
                             }
                         }),
                     )
-                    .child(
-                        div()
-                            .size(px(35.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(9.))
-                            .bg(rgb(theme.control))
-                            .child(theme.icon(entry.data.symbol(), 15.)),
-                    )
-                    .child(
-                        div()
-                            .flex_col()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .line_height(px(17.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme.ink()))
-                                    .child(entry.data.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .line_height(px(15.))
-                                    .text_color(rgb(if entry.data.missing > 0 {
-                                        theme.warning()
-                                    } else {
-                                        theme.muted()
-                                    }))
-                                    .child(entry.data.subtitle()),
-                            ),
-                    )
+                    .child(card)
                     .when(entry.pinned, |row| {
-                        row.child(theme.icon("menu-pin.svg", 12.))
+                        row.child(
+                            div()
+                                .absolute()
+                                .top(px(6.))
+                                .right(px(6.))
+                                .rounded_full()
+                                .p(px(4.))
+                                .bg(rgb(theme.card))
+                                .child(theme.icon("menu-pin.svg", 12.)),
+                        )
                     }),
             )
     }
@@ -2137,6 +2175,33 @@ mod tests {
         let original = super::storage::gif_bytes(data).unwrap();
         assert!(matches!(original, std::borrow::Cow::Borrowed(_)));
         assert_eq!(original.as_ref(), bytes);
+    }
+
+    #[test]
+    fn lowering_history_limit_preserves_excess_pins_across_reload() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("clipboard.sqlite3");
+        let (store, _) = super::storage::Store::start(path.clone()).unwrap();
+        let mut history = History::default();
+        let clip = |n| Prepared::new(Payload::Text(format!("example {n}"))).unwrap();
+        for n in 0..10 {
+            assert!(history.insert(clip(n), 10, super::MAX_BYTES));
+            history.entries[0].pinned = n % 5 != 0;
+        }
+        let limit = crate::appearance::MIN_CLIPBOARD_ITEMS as usize;
+        assert!(history.trim(limit));
+        assert!(!history.trim(limit));
+        store.write(Some(history.snapshot()));
+        assert!(store.flush().recv_blocking().unwrap());
+
+        let mut restored = History::load(&path).unwrap();
+        assert_eq!(restored.entries.len(), 8);
+        assert!(restored.entries.iter().all(|entry| entry.pinned));
+        assert!(!restored.trim(limit));
+        assert!(!restored.insert(clip(10), limit, super::MAX_BYTES));
+        assert!(restored.insert(clip(9), limit, super::MAX_BYTES));
+        assert_eq!(restored.entries.len(), 8);
+        assert!(restored.insert(clip(10), 10, super::MAX_BYTES));
     }
 
     #[test]

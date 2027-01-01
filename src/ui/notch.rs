@@ -284,10 +284,9 @@ struct ListImage {
 }
 
 impl ListImages {
-    fn clipboard_preview(&self, window: &mut Window, image: Option<&Arc<RenderImage>>) {
-        let id = image.map(|image| image.id.0);
+    fn retain_clipboard(&self, window: &mut Window, in_results: impl Fn(usize) -> bool) {
         self.images.borrow_mut().retain(|&key, entry| {
-            if entry.page == Page::Clipboard && Some(key) != id {
+            if entry.page == Page::Clipboard && !in_results(key) {
                 let _ = window.drop_image(entry.image.clone());
                 return false;
             }
