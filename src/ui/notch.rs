@@ -2459,6 +2459,13 @@ pub(super) fn shoulders(
     .size_full()
 }
 
+impl Notch {
+    pub(crate) fn switcher_bounds(&self, window: &Window) -> Bounds<Pixels> {
+        let local = self.visible_bounds(window.viewport_size());
+        Bounds::new(window.bounds().origin + local.origin, local.size)
+    }
+}
+
 impl Render for Notch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(watch) = &self.clipboard.watch {

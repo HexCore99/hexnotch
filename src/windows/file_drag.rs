@@ -493,7 +493,9 @@ impl ClipboardOffer {
                 return self.drag_here(label, state);
             }
         }
-        if let Some(paths) = &self.files && elevated {
+        if let Some(paths) = &self.files
+            && elevated
+        {
             let copied = desktop::drag(
                 paths,
                 label,
@@ -509,7 +511,9 @@ impl ClipboardOffer {
     }
 
     fn whatsapp_video(self) -> Result<Self> {
-        let original = self.attachment.ok_or(::windows::Win32::Foundation::E_INVALIDARG)?;
+        let original = self
+            .attachment
+            .ok_or(::windows::Win32::Foundation::E_INVALIDARG)?;
         let video = super::whatsapp::video(&std::fs::read(original)?)?;
         let mut offer = Self::files(&[video.to_path_buf()])?;
         offer.attachment = Some(video);

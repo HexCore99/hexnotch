@@ -96,27 +96,29 @@ fn main() {
         ui::observe_wallpaper(&appearance, cx);
         ui::switcher::observe(&appearance, cx);
 
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                display_id: Some(monitor.display_id),
-                titlebar: None,
-                kind: WindowKind::PopUp,
-                // The notch animates on hover without taking keyboard focus.
-                inactive_frame_interval: None,
-                is_resizable: false,
-                is_minimizable: false,
-                window_background: WindowBackgroundAppearance::Transparent,
-                ..Default::default()
-            },
-            |window, cx| {
-                window.set_window_title("HexNotch");
-                windows::window::configure_window(window)
-                    .expect("Failed to remove the window border");
-                cx.new(|cx| Notch::new(width, height, displays, appearance, window, cx))
-            },
-        )
-        .expect("Failed to open the notch window");
+        let notch = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    display_id: Some(monitor.display_id),
+                    titlebar: None,
+                    kind: WindowKind::PopUp,
+                    // The notch animates on hover without taking keyboard focus.
+                    inactive_frame_interval: None,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    window.set_window_title("HexNotch");
+                    windows::window::configure_window(window)
+                        .expect("Failed to remove the window border");
+                    cx.new(|cx| Notch::new(width, height, displays, appearance, window, cx))
+                },
+            )
+            .expect("Failed to open the notch window");
+        ui::switcher::attach_notch(notch, cx);
         cx.activate(true);
         update::confirm_startup();
     });

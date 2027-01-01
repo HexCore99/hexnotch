@@ -65,6 +65,33 @@ pub struct Spot {
     pub shows: f32,
 }
 
+impl Spot {
+    pub fn interpolate(self, to: Self, t: f32) -> Self {
+        Self {
+            rect: RectF {
+                x: mix(self.rect.x, to.rect.x, t),
+                y: mix(self.rect.y, to.rect.y, t),
+                w: mix(self.rect.w, to.rect.w, t),
+                h: mix(self.rect.h, to.rect.h, t),
+            },
+            scale: mix(self.scale, to.scale, t),
+            shows: mix(self.shows, to.shows, t),
+        }
+    }
+}
+
+/// A physical neighbour: short rows stop at their edges, rings wrap around.
+pub fn neighbour(index: usize, by: i32, n: usize) -> Option<usize> {
+    if n < 2 {
+        return None;
+    }
+    let next = index as i32 + by;
+    if n < RING && !(0..n as i32).contains(&next) {
+        return None;
+    }
+    Some(next.rem_euclid(n as i32) as usize)
+}
+
 /// Where the card `d` from the middle is, around `centre`; `open` (0 to 1) is
 /// how far the row has spread out.
 pub fn spot(d: f32, size: (f32, f32), centre: (f32, f32), open: f32) -> Spot {
@@ -79,7 +106,7 @@ pub fn spot(d: f32, size: (f32, f32), centre: (f32, f32), open: f32) -> Spot {
     Spot {
         rect: RectF {
             x: centre.0 + x * mix(0.72, 1.0, open) - w / 2.0,
-            y: centre.1 - h / 2.0,
+            y: centre.1 - h / 2.0 + 18.0 * far.min(1.0) * open,
             w,
             h,
         },
@@ -178,6 +205,22 @@ mod tests {
 
     const SIZE: (f32, f32) = (600.0, 416.0);
     const MIDDLE: (f32, f32) = (850.0, 500.0);
+
+    #[test]
+    fn swapping_interpolates_geometry_and_respects_row_edges() {
+        let a = spot(-1., SIZE, MIDDLE, 1.);
+        let b = spot(0., SIZE, MIDDLE, 1.);
+        assert_eq!(a.interpolate(b, 0.), a);
+        assert_eq!(a.interpolate(b, 1.), b);
+        let mid = a.interpolate(b, 0.5);
+        assert!(mid.rect.x > a.rect.x && mid.rect.x < b.rect.x);
+        assert!(mid.rect.w > a.rect.w && mid.rect.w < b.rect.w);
+        assert_eq!(neighbour(0, -1, 3), None);
+        assert_eq!(neighbour(2, 1, 3), None);
+        assert_eq!(neighbour(0, -1, 8), Some(7));
+        assert_eq!(neighbour(7, 1, 8), Some(0));
+        assert_eq!(neighbour(0, 1, 1), None);
+    }
 
     #[test]
     fn the_chosen_window_is_large_in_the_middle_and_the_others_beside_it() {

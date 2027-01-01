@@ -520,6 +520,23 @@ impl Notch {
                 .overflow_y_scroll()
                 .track_scroll(&p.scroll)
                 .children(p.rows.iter().enumerate().map(|(i, r)| {
+                    let power_style = match &r.target {
+                        Target::PowerScheme(id) => power_appearance(&native::power::Plan {
+                            id: *id,
+                            name: r.name.clone(),
+                        }),
+                        _ => None,
+                    };
+                    let (icon, color, light, dark) =
+                        power_style.unwrap_or(("battery.svg", t.accent(), t.selected, t.selected));
+                    let power_selected = kind == Kind::Power && r.selected;
+                    let face = if power_selected {
+                        if t.light() { light } else { dark }
+                    } else if r.selected {
+                        t.selected
+                    } else {
+                        t.card
+                    };
                     let operation = p.wifi_operation.as_ref().filter(|op| op.index == i);
                     let status = if let Some(operation) = operation {
                         if operation.disconnect {
@@ -541,7 +558,22 @@ impl Notch {
                         .items_center()
                         .gap(px(12.))
                         .rounded_lg()
-                        .bg(rgb(if r.selected { t.selected } else { t.card }))
+                        .bg(rgb(face))
+                        .when(kind == Kind::Power, |row| {
+                            row.border_1()
+                                .border_color(rgb(if power_selected { color } else { face }))
+                                .child(
+                                    div()
+                                        .size(px(25.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .bg(rgb(color))
+                                        .child(t.icon(icon, 14.).text_color(rgb(0xffffff))),
+                                )
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -556,7 +588,8 @@ impl Notch {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .text_color(rgb(t.muted()))
+                                .text_color(rgb(if power_selected { color } else { t.muted() }))
+                                .when(power_selected, |status| status.child("✓"))
                                 .when_some(operation, |d, op| {
                                     d.child(connection_spinner(op.started, t.accent()))
                                 })
@@ -564,7 +597,9 @@ impl Notch {
                         )
                         .when(!busy, |d| {
                             d.cursor_pointer()
-                                .hover(|d| d.bg(rgb(t.hover)))
+                                .hover(move |d| {
+                                    d.bg(rgb(if power_selected { face } else { t.hover }))
+                                })
                                 .on_press(cx.listener(move |n, _, w, cx| n.choose_device(i, w, cx)))
                         })
                 })),

@@ -449,6 +449,33 @@ pub enum MusicLayout {
     Panorama,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitcherLayout {
+    AllWindows,
+    #[default]
+    #[serde(other)]
+    Carousel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SwitcherSettings {
+    pub layout: SwitcherLayout,
+    pub remember_order: bool,
+    pub focus_single_match: bool,
+}
+
+impl Default for SwitcherSettings {
+    fn default() -> Self {
+        Self {
+            layout: SwitcherLayout::Carousel,
+            remember_order: true,
+            focus_single_match: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
@@ -478,6 +505,7 @@ pub struct AppearanceSettings {
     pub open_on_startup: bool,
     pub run_as_administrator: bool,
     pub alt_tab: bool,
+    pub switcher: SwitcherSettings,
     pub error_reporting: bool,
     pub auto_minimal: bool,
     pub always_minimal: bool,
@@ -535,6 +563,7 @@ impl Default for AppearanceSettings {
             open_on_startup: true,
             run_as_administrator: false,
             alt_tab: false,
+            switcher: SwitcherSettings::default(),
             error_reporting: false,
             auto_minimal: false,
             always_minimal: false,
@@ -999,6 +1028,7 @@ mod tests {
             open_on_startup: true,
             run_as_administrator: false,
             alt_tab: false,
+            switcher: SwitcherSettings::default(),
             error_reporting: false,
             auto_minimal: false,
             always_minimal: false,
@@ -1358,6 +1388,7 @@ mod tests {
             open_on_startup: false,
             run_as_administrator: true,
             alt_tab: true,
+            switcher: SwitcherSettings::default(),
             error_reporting: true,
             auto_minimal: true,
             always_minimal: true,

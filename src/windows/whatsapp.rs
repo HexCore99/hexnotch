@@ -1,7 +1,7 @@
 //! WhatsApp Desktop flattens GIF files, including when dropped. Encode one
 //! silent H.264 track for this destination only. Keep the original in history.
-use std::{io::Cursor, path::Path, ptr};
 use image::{AnimationDecoder, ImageDecoder, codecs::gif::GifDecoder};
+use std::{io::Cursor, path::Path, ptr};
 use windows::{
     Win32::{
         Foundation::{E_FAIL, E_INVALIDARG, HMODULE},
@@ -15,7 +15,9 @@ use windows::{
 };
 
 pub(super) fn is_whatsapp(pid: u32) -> bool {
-    super::screen_time::process_path(pid).as_deref().is_some_and(whatsapp_path)
+    super::screen_time::process_path(pid)
+        .as_deref()
+        .is_some_and(whatsapp_path)
 }
 
 fn whatsapp_path(path: &Path) -> bool {
@@ -28,7 +30,12 @@ fn whatsapp_path(path: &Path) -> bool {
 // without the Media Feature Pack can still start and use HexNotch.
 type Create<T> = unsafe extern "system" fn(*mut Option<T>) -> HRESULT;
 type CreateBuffer = unsafe extern "system" fn(u32, *mut Option<IMFMediaBuffer>) -> HRESULT;
-type CreateWriter = unsafe extern "system" fn(PCWSTR, *mut std::ffi::c_void, *mut std::ffi::c_void, *mut Option<IMFSinkWriter>) -> HRESULT;
+type CreateWriter = unsafe extern "system" fn(
+    PCWSTR,
+    *mut std::ffi::c_void,
+    *mut std::ffi::c_void,
+    *mut Option<IMFSinkWriter>,
+) -> HRESULT;
 type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type Shutdown = unsafe extern "system" fn() -> HRESULT;
 
@@ -45,14 +52,22 @@ struct Encoder {
 impl Encoder {
     fn start() -> Result<Self> {
         unsafe {
-            let platform = Owned::new(LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?);
-            let writer_library = Owned::new(LoadLibraryExW(w!("mfreadwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?);
+            let platform = Owned::new(LoadLibraryExW(
+                w!("mfplat.dll"),
+                None,
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )?);
+            let writer_library = Owned::new(LoadLibraryExW(
+                w!("mfreadwrite.dll"),
+                None,
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )?);
             // Signatures match the Windows SDK. Output interfaces use the
             // nullable, pointer-sized COM representation from windows-rs.
             macro_rules! function {
                 ($lib:expr, $name:literal, $ty:ty) => {
                     std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(
-                        GetProcAddress(*$lib, s!($name)).ok_or(E_FAIL)?
+                        GetProcAddress(*$lib, s!($name)).ok_or(E_FAIL)?,
                     )
                 };
             }
@@ -67,7 +82,15 @@ impl Encoder {
                 CoUninitialize();
                 return Err(error);
             }
-            Ok(Self {media_type, sample, buffer, writer, shutdown, _writer_library: writer_library, _platform:platform})
+            Ok(Self {
+                media_type,
+                sample,
+                buffer,
+                writer,
+                shutdown,
+                _writer_library: writer_library,
+                _platform: platform,
+            })
         }
     }
 
@@ -84,7 +107,10 @@ impl Encoder {
             ty.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             if output {
                 ty.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-                ty.SetUINT32(&MF_MT_AVG_BITRATE, (width * height * 8).clamp(400_000, 3_000_000))?;
+                ty.SetUINT32(
+                    &MF_MT_AVG_BITRATE,
+                    (width * height * 8).clamp(400_000, 3_000_000),
+                )?;
             } else {
                 ty.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
                 ty.SetUINT32(&MF_MT_DEFAULT_STRIDE, width * 4)?;
@@ -133,19 +159,29 @@ fn video_size(w: u32, h: u32) -> (u32, u32) {
 /// Synchronous and thread-local. Always called from a background task.
 pub(super) fn video(bytes: &[u8]) -> Result<tempfile::TempPath> {
     let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|_| E_INVALIDARG)?;
-    let (w,h) = decoder.dimensions();
+    let (w, h) = decoder.dimensions();
     let area = u64::from(w) * u64::from(h);
     if area == 0 || area > 16_000_000 {
         return Err(E_INVALIDARG.into());
     }
-    let (width, height) = video_size(w,h);
-    let path = tempfile::Builder::new().prefix("HexNotch-").suffix(".mp4")
-        .tempfile().map_err(windows::core::Error::from)?.into_temp_path();
+    let (width, height) = video_size(w, h);
+    let path = tempfile::Builder::new()
+        .prefix("HexNotch-")
+        .suffix(".mp4")
+        .tempfile()
+        .map_err(windows::core::Error::from)?
+        .into_temp_path();
     let encoder = Encoder::start()?;
     let url = HSTRING::from(path.as_os_str());
     let mut writer = None;
     let (writer, stream) = unsafe {
-        (encoder.writer)(PCWSTR(url.as_ptr()), ptr::null_mut(), ptr::null_mut(), &mut writer).ok()?;
+        (encoder.writer)(
+            PCWSTR(url.as_ptr()),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut writer,
+        )
+        .ok()?;
         let writer = writer.ok_or(E_FAIL)?;
         let stream = writer.AddStream(&encoder.format(width, height, true)?)?;
         writer.SetInputMediaType(stream, &encoder.format(width, height, false)?, None)?;
@@ -168,11 +204,16 @@ pub(super) fn video(bytes: &[u8]) -> Result<tempfile::TempPath> {
             return Err(E_INVALIDARG.into());
         }
         let mut pixels = frame.into_buffer();
-        if (w,h) != (width,height) {
-            pixels = image::imageops::resize(&pixels, width, height, image::imageops::FilterType::Triangle);
+        if (w, h) != (width, height) {
+            pixels = image::imageops::resize(
+                &pixels,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            );
         }
         for pixel in pixels.pixels_mut() {
-            pixel.0.swap(0,2);
+            pixel.0.swap(0, 2);
         }
         let sample = encoder.frame(&pixels, time, duration)?;
         unsafe { writer.WriteSample(stream, &sample)? };
@@ -191,10 +232,18 @@ mod tests {
 
     #[test]
     fn only_whatsapp_desktop_processes_use_video() {
-        for name in [r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe", "whatsapp.EXE"] {
+        for name in [
+            r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop\WhatsApp.Root.exe",
+            "whatsapp.EXE",
+        ] {
             assert!(whatsapp_path(Path::new(name)));
         }
-        for name in ["Discord.exe","brave.exe","msedgewebview2.exe","NotWhatsApp.exe"] {
+        for name in [
+            "Discord.exe",
+            "brave.exe",
+            "msedgewebview2.exe",
+            "NotWhatsApp.exe",
+        ] {
             assert!(!whatsapp_path(Path::new(name)));
         }
     }
@@ -206,13 +255,21 @@ mod tests {
         {
             let mut enc = image::codecs::gif::GifEncoder::new(&mut bytes);
             for (r, delay) in [(245, 100), (15, 300), (110, 200)] {
-                let image = image::RgbaImage::from_fn(161,101,|_,y| image::Rgba([r,if y<50 {220} else {20},10,255]));
-                enc.encode_frame(image::Frame::from_parts(image,0,0,image::Delay::from_numer_denom_ms(delay,1))).unwrap();
+                let image = image::RgbaImage::from_fn(161, 101, |_, y| {
+                    image::Rgba([r, if y < 50 { 220 } else { 20 }, 10, 255])
+                });
+                enc.encode_frame(image::Frame::from_parts(
+                    image,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(delay, 1),
+                ))
+                .unwrap();
             }
         }
         let path = video(&bytes).unwrap();
         let mp4 = std::fs::read(&path).unwrap();
-        assert_eq!(&mp4[4..8],b"ftyp");
+        assert_eq!(&mp4[4..8], b"ftyp");
         assert!(mp4.windows(4).any(|x| x == b"avc1"));
         let name = path.to_path_buf();
         drop(path);

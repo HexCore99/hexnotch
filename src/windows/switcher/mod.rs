@@ -1,6 +1,6 @@
 //! Win32 tasks and live, compositor-owned previews for the Alt+Tab popup.
 mod keys;
-pub use keys::{Command, Hook};
+pub use keys::{Command, Hook, Session};
 
 use super::{app_icons, display, screen_time, window};
 use gpui::{Bounds, DisplayId, Pixels, Window};
@@ -76,6 +76,15 @@ pub struct Target {
 }
 
 impl Target {
+    #[cfg(test)]
+    pub fn identity_fixture(id: isize) -> Self {
+        Self {
+            handle: id,
+            pid: 1,
+            thread: 1,
+        }
+    }
+
     #[cfg(test)]
     pub fn fixture(window: &Window) -> Self {
         Self::new(window::window_hwnd(window).unwrap())

@@ -1,3 +1,4 @@
+mod alt_tab;
 mod animation;
 mod appearance;
 mod changelog;
@@ -54,6 +55,7 @@ fn settings_icon(path: &'static str, size: f32) -> Svg {
 pub(super) enum Page {
     General,
     Shortcuts,
+    AltTab,
     Update,
     Appearance,
     Pages,
@@ -76,6 +78,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::AltTab => "Better Alt+Tab",
             Self::Appearance => "Appearance",
             Self::Animation => "Animation",
             Self::Popups => "Popups",
@@ -99,6 +102,7 @@ impl Page {
     fn description(self) -> &'static str {
         match self {
             Self::General => "Set startup, idle behavior and music playback preferences.",
+            Self::AltTab => "Find, focus and arrange your open windows.",
             Self::Appearance => "Choose a screen edge and adjust the notch theme, shape and size.",
             Self::Pages => "Drag a page to reorder it. Use its switch to show or hide it.",
             Self::Display => "Choose a monitor or let the notch follow your pointer.",
@@ -132,6 +136,7 @@ pub struct SettingsView {
     scrolls: std::collections::HashMap<Page, ScrollHandle>,
     transition: Option<(std::time::Instant, f32)>,
     general_page: Entity<GeneralPage>,
+    alt_tab_page: Entity<alt_tab::AltTabPage>,
     appearance_page: Entity<AppearancePage>,
     animation_page: Entity<AnimationPage>,
     popups_page: Entity<popups::PopupsPage>,
@@ -216,6 +221,7 @@ impl SettingsView {
                         transition: None,
                         shortcuts: shortcuts::Shortcuts::new(appearance.clone(), hotkeys, cx),
                         general_page: cx.new(|cx| GeneralPage::new(appearance.clone(), cx)),
+                        alt_tab_page: cx.new(|_| alt_tab::AltTabPage::new(appearance.clone())),
                         appearance_page: cx.new(|cx| AppearancePage::new(appearance.clone(), cx)),
                         pages: cx
                             .new(|cx| pages::Pages::new(appearance.clone(), notch.clone(), cx)),
@@ -307,6 +313,7 @@ impl Render for SettingsView {
         }
         let content = match self.page {
             Page::General => self.general_page.clone().into_any_element(),
+            Page::AltTab => self.alt_tab_page.clone().into_any_element(),
             Page::Appearance => self.appearance_page.clone().into_any_element(),
             Page::Pages => self.pages.clone().into_any_element(),
             Page::Popups => self.popups_page.clone().into_any_element(),

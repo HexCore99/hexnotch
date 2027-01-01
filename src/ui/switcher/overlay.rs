@@ -3,14 +3,20 @@ use super::{
     *,
 };
 use crate::{
-    appearance::Background,
+    appearance::{SwitcherLayout, SwitcherSettings},
     ui::{notifications::render_image, palette::Palette},
-    windows::{display::Monitor, switcher::Thumbnail},
+    windows::{display::Monitor, switcher::Thumbnail, window::CaptureVisibility},
 };
 use std::sync::Arc;
 
-const OPEN: f32 = 0.22;
+const OPEN: f32 = 0.30;
 const FLIGHT: f32 = 0.12;
+const SWAP: f32 = 0.26;
+
+struct CardMotion {
+    from: Spot,
+    start: Instant,
+}
 
 struct Flight {
     start: Instant,
@@ -21,11 +27,23 @@ struct Flight {
 struct Card {
     title: SharedString,
     requested_icon: bool,
+    requested_thumbnail: bool,
     icon: Option<Arc<RenderImage>>,
     accent: Option<u32>,
     thumbnail: Option<(Thumbnail, f32)>,
     preview: Option<Bounds<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+    pose: Option<Spot>,
+    motion: Option<CardMotion>,
+}
+
+struct Drag {
+    index: usize,
+    start: Point<Pixels>,
+    pointer: Point<Pixels>,
+    moved: bool,
+    over: Option<usize>,
+    grab: (f32, f32),
 }
 
 pub(super) struct Overlay {
@@ -33,9 +51,18 @@ pub(super) struct Overlay {
     cards: Vec<Card>,
     palette: Palette,
     monitor: Monitor,
+    options: SwitcherSettings,
+    session: Session,
+    anchor: RectF,
+    _notch_hidden: Option<CaptureVisibility>,
+    search_bounds: Option<Bounds<Pixels>>,
+    reset_bounds: Option<Bounds<Pixels>>,
+    drag: Option<Drag>,
+    search_revision: u64,
     opened: Instant,
     last_frame: Instant,
     flight: Option<Flight>,
+    columns: usize,
 }
 
 fn ease(t: f32) -> f32 {
@@ -45,7 +72,8 @@ fn ease(t: f32) -> f32 {
 impl Overlay {
     pub(super) fn open(
         selection: Selection,
-        theme: Background,
+        settings: AppearanceSettings,
+        session: Session,
         cx: &mut App,
     ) -> Option<WindowHandle<Self>> {
         let monitor = switcher::monitor()?;
@@ -62,6 +90,41 @@ impl Overlay {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
+        // Borrow the actual notch's painted bounds, then hide it for the morph.
+        // The guard restores it on every exit, including failed overlay creation.
+        let notch = cx.default_global::<Service>().notch;
+        let source = notch.and_then(|handle| {
+            handle
+                .update(cx, |view, w, _| {
+                    (
+                        view.switcher_bounds(w),
+                        CaptureVisibility::hide(w).ok().flatten(),
+                    )
+                })
+                .ok()
+        });
+        let mut anchor = RectF {
+            x: f32::from(monitor.bounds.size.width) / 2. - 80.,
+            y: 0.,
+            w: 160.,
+            h: 30.,
+        };
+        let mut hidden = None;
+        if let Some((bounds, guard)) = source {
+            if monitor.bounds.intersects(&bounds) {
+                let origin = bounds.origin - monitor.bounds.origin;
+                anchor = RectF {
+                    x: f32::from(origin.x),
+                    y: f32::from(origin.y),
+                    w: f32::from(bounds.size.width),
+                    h: f32::from(bounds.size.height),
+                };
+            }
+            hidden = guard;
+        }
+        if !session.active() {
+            session.start();
+        }
         cx.open_window(options, |window, cx| {
             window.set_window_title("HexNotch Alt+Tab");
             if let Err(error) = switcher::configure(window, &monitor) {
@@ -69,27 +132,39 @@ impl Overlay {
             }
             cx.new(|_| {
                 let cards = selection
-                    .targets
+                    .titles
                     .iter()
-                    .map(|_| Card {
-                        title: SharedString::default(),
+                    .map(|title| Card {
+                        title: title.clone().into(),
                         requested_icon: false,
+                        requested_thumbnail: false,
                         icon: None,
                         accent: None,
                         thumbnail: None,
                         preview: None,
                         bounds: None,
+                        pose: None,
+                        motion: None,
                     })
                     .collect();
                 let now = Instant::now();
                 Self {
                     selection,
                     cards,
-                    palette: theme.into(),
+                    palette: settings.background.into(),
                     monitor,
+                    options: settings.switcher,
+                    session,
+                    anchor,
+                    _notch_hidden: hidden,
+                    search_bounds: None,
+                    reset_bounds: None,
+                    drag: None,
+                    search_revision: 0,
                     opened: now,
                     last_frame: now,
                     flight: None,
+                    columns: 1,
                 }
             })
         })
@@ -121,7 +196,20 @@ impl Overlay {
         .detach();
     }
 
+    fn remember(&self, cx: &mut App) {
+        if self.options.remember_order {
+            cx.default_global::<Service>().order = self
+                .selection
+                .order
+                .iter()
+                .map(|&i| self.selection.targets[i])
+                .collect();
+        }
+    }
+
     pub(super) fn dismiss(&mut self, window: &mut Window) {
+        self.session.end();
+        self._notch_hidden = None;
         for card in self.cards.drain(..) {
             card.release(window);
         }
@@ -134,13 +222,30 @@ impl Overlay {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.flight.is_some() || self.cards.is_empty() {
+        if self.flight.is_some() {
             return;
         }
-        let chosen = self.selection.row.chosen(self.cards.len());
         match command {
             Command::Start(_) => (),
             Command::Cancel => self.dismiss(window),
+            Command::Text(c) => self.search(Some(c), window, cx),
+            Command::Backspace => self.search(None, window, cx),
+            Command::Number(number) => {
+                if number < self.selection.visible.len() {
+                    self.selection
+                        .row
+                        .go_to(number, self.selection.visible.len());
+                    self.accept(window, cx);
+                }
+            }
+            Command::Vertical(by) => {
+                let stride = if self.options.layout == SwitcherLayout::AllWindows {
+                    self.columns as i32
+                } else {
+                    1
+                };
+                self.command(Command::Step(by * stride), window, cx);
+            }
             Command::Step(by) => {
                 if !self.selection.row.is_moving() {
                     self.last_frame = Instant::now();
@@ -148,39 +253,86 @@ impl Overlay {
                 self.selection.step(by);
                 cx.notify();
             }
-            Command::Close => self.close(chosen, window, cx),
-            Command::Accept => {
-                let target = self.selection.chosen();
-                if !cx.reduce_motion()
-                    && let Some(from) = self.cards[chosen].preview
-                    && let Some(to) = target.destination(&self.monitor)
-                {
-                    switcher::click_through(window);
-                    self.flight = Some(Flight {
-                        from,
-                        to,
-                        start: Instant::now(),
-                    });
-                    for (i, card) in self.cards.iter_mut().enumerate() {
-                        if i != chosen {
-                            card.thumbnail = None;
-                        }
-                    }
-                    // Also dismiss if the newly active app stops our frame callbacks.
-                    cx.spawn_in(window, async move |this, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(160))
-                            .await;
-                        let _ = this.update_in(cx, |view, window, _| view.dismiss(window));
-                    })
-                    .detach();
-                    cx.notify();
-                } else {
-                    self.dismiss(window);
+            Command::Close => {
+                if let Some(chosen) = self.selection.index() {
+                    self.close(chosen, window, cx);
                 }
-                target.activate();
             }
+            Command::Accept => self.accept(window, cx),
         }
+    }
+
+    fn search(&mut self, text: Option<char>, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.pin();
+        self.drag = None;
+        if self.selection.query.len() < 256 || text.is_none() {
+            self.selection.search(text);
+        }
+        self.last_frame = Instant::now();
+        self.search_revision += 1;
+        // A short pause avoids committing an intermediate prefix while typing.
+        if self.options.focus_single_match
+            && !self.selection.query.trim().is_empty()
+            && self.selection.visible.len() == 1
+        {
+            let revision = self.search_revision;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(650))
+                    .await;
+                let _ = this.update_in(cx, |view, w, cx| {
+                    if revision == view.search_revision
+                        && view.session.active()
+                        && view.drag.is_none()
+                    {
+                        view.accept(w, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chosen) = self.selection.index() else {
+            self.dismiss(window);
+            return;
+        };
+        let target = self.selection.targets[chosen];
+        if !target.valid() {
+            self.close(chosen, window, cx);
+            return;
+        }
+        self.session.end();
+        self.remember(cx);
+        if !cx.reduce_motion()
+            && let Some(from) = self.cards[chosen].preview
+            && let Some(to) = target.destination(&self.monitor)
+        {
+            switcher::click_through(window);
+            self.flight = Some(Flight {
+                from,
+                to,
+                start: Instant::now(),
+            });
+            for (i, card) in self.cards.iter_mut().enumerate() {
+                if i != chosen {
+                    card.thumbnail = None;
+                }
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(160))
+                    .await;
+                let _ = this.update_in(cx, |view, window, _| view.dismiss(window));
+            })
+            .detach();
+            cx.notify();
+        } else {
+            self.dismiss(window);
+        }
+        target.activate();
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -190,6 +342,8 @@ impl Overlay {
         }
         self.cards.remove(index).release(window);
         self.selection.remove(index);
+        self.search_revision += 1;
+        self.drag = None;
         if self.cards.is_empty() {
             self.dismiss(window);
         } else {
@@ -197,19 +351,214 @@ impl Overlay {
         }
     }
 
+    fn hit(&self, position: Point<Pixels>) -> Option<usize> {
+        self.hit_except(position, None)
+    }
+
+    fn hit_except(&self, position: Point<Pixels>, except: Option<usize>) -> Option<usize> {
+        self.selection
+            .index()
+            .filter(|i| Some(*i) != except)
+            .filter(|&i| self.cards[i].bounds.is_some_and(|b| b.contains(&position)))
+            .or_else(|| {
+                self.cards
+                    .iter()
+                    .enumerate()
+                    .find(|(i, c)| {
+                        Some(*i) != except && c.bounds.is_some_and(|b| b.contains(&position))
+                    })
+                    .map(|(i, _)| i)
+            })
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.flight.is_some() {
+            return;
+        }
+        if self
+            .search_bounds
+            .is_some_and(|b| b.contains(&event.position))
+        {
+            self.session.pin();
+            cx.notify();
+            return;
+        }
+        if let Some(index) = self.hit(event.position) {
+            let bounds = self.cards[index].bounds.unwrap();
+            self.drag = Some(Drag {
+                index,
+                start: event.position,
+                pointer: event.position,
+                moved: false,
+                over: None,
+                grab: (
+                    f32::from(event.position.x - bounds.left()) / f32::from(bounds.size.width),
+                    f32::from(event.position.y - bounds.top()) / f32::from(bounds.size.height),
+                ),
+            });
+        }
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let over = self.hit_except(event.position, self.drag.as_ref().map(|d| d.index));
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.finish_carousel_drag();
+            cx.notify();
+            return;
+        }
+        let delta = event.position - drag.start;
+        if !drag.moved && delta.x.abs().max(delta.y.abs()) < px(6.) {
+            return;
+        }
+        self.session.pin();
+        let movement = f32::from(event.position.x - drag.pointer.x);
+        drag.moved = true;
+        drag.pointer = event.position;
+        drag.over = over.filter(|&i| i != drag.index);
+        if self.options.layout == SwitcherLayout::Carousel {
+            for _ in 0..self.selection.visible.len().saturating_sub(1) {
+                if !self.swap_carousel_neighbour(movement) {
+                    break;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn animate_card(&mut self, index: usize) {
+        self.cards[index].motion = self.cards[index].pose.map(|from| CardMotion {
+            from,
+            start: Instant::now(),
+        });
+    }
+
+    fn finish_carousel_drag(&mut self) {
+        if let Some(drag) = self.drag.take()
+            && drag.moved
+            && self.options.layout == SwitcherLayout::Carousel
+        {
+            self.animate_card(drag.index);
+        }
+    }
+
+    fn swap_carousel_neighbour(&mut self, movement: f32) -> bool {
+        let Some(drag) = &self.drag else {
+            return false;
+        };
+        let index = drag.index;
+        let Some(pose) = self.cards[index].pose else {
+            return false;
+        };
+        let centre = f32::from(drag.pointer.x) + (0.5 - drag.grab.0) * pose.rect.w;
+        let screen = self.monitor.bounds.size;
+        let screen = (f32::from(screen.width), f32::from(screen.height));
+        let n = self.selection.visible.len();
+        let from = self
+            .selection
+            .visible
+            .iter()
+            .position(|&i| i == index)
+            .unwrap();
+        let slot = |pos| {
+            let at = spot(
+                distance(pos, self.selection.row.pos, n),
+                card_size(screen),
+                (screen.0 / 2., screen.1 * 0.53),
+                1.,
+            );
+            at.rect.x + at.rect.w / 2.
+        };
+        let x = slot(from);
+        for direction in [-1, 1] {
+            if movement * direction as f32 <= 0. {
+                continue;
+            }
+            let Some(to) = carousel::neighbour(from, direction, n) else {
+                continue;
+            };
+            let next = slot(to);
+            let side = direction as f32;
+            // Separate the two thresholds so a small pointer jitter cannot
+            // immediately undo the exchange underneath the user's hand.
+            let threshold = (x + next) / 2. + side * 24.;
+            if (next - x) * side > 0. && (centre - threshold) * side > 0. {
+                let neighbour = self.selection.visible[to];
+                self.animate_card(index);
+                self.animate_card(neighbour);
+                self.selection.swap_slots(from, to);
+                self.drag.as_mut().unwrap().over = None;
+                return true;
+            }
+        }
+        false
+    }
+
     fn click(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.flight.is_some() {
             return;
         }
-        let hit = self
-            .cards
-            .iter()
-            .position(|card| card.bounds.is_some_and(|b| b.contains(&event.position)));
-        match (event.button, hit) {
+        if event.button == MouseButton::Left
+            && let Some(drag) = self.drag.take()
+            && drag.moved
+        {
+            if self.options.layout == SwitcherLayout::Carousel {
+                self.animate_card(drag.index);
+                self.remember(cx);
+                cx.notify();
+                return;
+            }
+            if let Some(to) = drag.over {
+                let from = self
+                    .selection
+                    .visible
+                    .iter()
+                    .position(|&i| i == drag.index)
+                    .unwrap();
+                let to = self
+                    .selection
+                    .visible
+                    .iter()
+                    .position(|&i| i == to)
+                    .unwrap();
+                self.selection.reorder(from, to);
+                self.remember(cx);
+            }
+            cx.notify();
+            return;
+        }
+        if event.button == MouseButton::Left {
+            if self
+                .search_bounds
+                .is_some_and(|b| b.contains(&event.position))
+            {
+                return;
+            }
+            if self
+                .reset_bounds
+                .is_some_and(|b| b.contains(&event.position))
+            {
+                self.session.pin();
+                cx.default_global::<Service>().order.clear();
+                let (tasks, _) = switcher::tasks();
+                self.selection.restore_order(&tasks);
+                cx.notify();
+                return;
+            }
+        }
+        match (event.button, self.hit(event.position)) {
             (MouseButton::Middle, Some(index)) => self.close(index, window, cx),
             (MouseButton::Left, Some(index)) => {
-                self.selection.row.go_to(index, self.cards.len());
-                self.command(Command::Accept, window, cx);
+                let pos = self
+                    .selection
+                    .visible
+                    .iter()
+                    .position(|&i| i == index)
+                    .unwrap();
+                self.selection.row.go_to(pos, self.selection.visible.len());
+                self.accept(window, cx);
             }
             (MouseButton::Left, None) => self.dismiss(window),
             _ => {}
@@ -217,10 +566,86 @@ impl Overlay {
     }
 
     fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            return;
+        }
         let y = event.delta.pixel_delta(window.line_height()).y;
         if y != px(0.) {
             self.command(Command::Step(if y > px(0.) { -1 } else { 1 }), window, cx);
         }
+    }
+
+    fn header(&mut self, screen: (f32, f32), open: f32, fade: f32) -> Div {
+        let p = self.palette;
+        let w = 440_f32.min(screen.0 - 48.);
+        let destination = RectF {
+            x: (screen.0 - w) / 2.,
+            y: 38.,
+            w,
+            h: 54.,
+        };
+        let from = self.anchor;
+        let mix = |a: f32, b: f32| a + (b - a) * open;
+        let r = RectF {
+            x: mix(from.x, destination.x),
+            y: mix(from.y, destination.y),
+            w: mix(from.w, w),
+            h: mix(from.h, 54.),
+        };
+        self.search_bounds = Some(r.bounds());
+        let query = if self.selection.query.is_empty() {
+            "Type to filter windows".to_owned()
+        } else {
+            format!("{}▏", self.selection.query)
+        };
+        div()
+            .absolute()
+            .left(px(r.x))
+            .top(px(r.y))
+            .w(px(r.w))
+            .h(px(r.h))
+            .rounded(px(mix(12., 20.)))
+            .bg(rgba(p.fill()))
+            .border_1()
+            .border_color(rgb(p.border))
+            .shadow(vec![BoxShadow {
+                color: rgba(0x00000040).into(),
+                blur_radius: px(28.),
+                spread_radius: px(0.),
+                offset: point(px(0.), px(8.)),
+                inset: false,
+            }])
+            .opacity(fade)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(18.))
+            .child(p.icon("search.svg", 17.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(14.))
+                    .text_color(rgb(if self.selection.query.is_empty() {
+                        p.muted()
+                    } else {
+                        p.ink()
+                    }))
+                    .child(query),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.muted()))
+                    .whitespace_nowrap()
+                    .child(format!(
+                        "{} / {}",
+                        self.selection.visible.len(),
+                        self.cards.len()
+                    )),
+            )
     }
 }
 
@@ -229,7 +654,6 @@ impl Render for Overlay {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
-        let row = &mut self.selection.row;
         let mut open = ease(now.duration_since(self.opened).as_secs_f32() / OPEN);
         let mut fade = 1.;
         let mut flying = None;
@@ -245,51 +669,106 @@ impl Render for Overlay {
                 ),
             ));
         } else if cx.reduce_motion() {
-            row.arrive();
+            self.selection.row.arrive();
             open = 1.;
         } else {
-            row.step(dt);
+            self.selection.row.step(dt);
         }
-        if fade > 0. && (open < 1. || row.is_moving() || flying.is_some()) {
+        if fade > 0. && (open < 1. || self.selection.row.is_moving() || flying.is_some()) {
             window.request_animation_frame();
         }
         let mut root = div()
             .relative()
             .size_full()
-            .bg(rgba((120. * open * fade) as u32))
+            .bg(rgba((165. * open * fade) as u32))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::click))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::click))
             .on_scroll(cx.listener(Self::wheel));
         let screen = self.monitor.bounds.size;
         let screen = (f32::from(screen.width), f32::from(screen.height));
+        let n = self.selection.visible.len();
+        let chosen = self.selection.index();
+        let grid = self.options.layout == SwitcherLayout::AllWindows;
+        let (cols, capacity, grid_size) = grid_geometry(screen, n);
+        self.columns = cols;
+        let page = self.selection.row.chosen(n) / capacity;
         let size = card_size(screen);
-        let n = self.cards.len();
-        let chosen = row.chosen(n);
-        for (index, card) in self.cards.iter_mut().enumerate() {
-            let d = distance(index, row.pos, n);
-            let at = spot(d, size, (screen.0 / 2., screen.1 / 2.), open);
-            let visible = at.shows > 0.001 && at.rect.x < screen.0 && at.rect.x + at.rect.w > 0.;
-            if !visible {
-                card.bounds = None;
-                card.preview = None;
-                card.thumbnail = None;
-                continue;
-            }
-            // Only visible cards need live DWM resources. Read the icon once
-            // per task, even if it leaves the screen and scrolls back in.
-            if card.bounds.is_none() && flying.is_none() {
-                let target = self.selection.targets[index];
-                card.title = target.title().into();
-                card.thumbnail = Thumbnail::register(window, target);
-                if !card.requested_icon {
-                    card.requested_icon = true;
-                    Self::load_icon(target, cx);
+        let mut paint_order: Vec<_> = self.selection.visible.iter().copied().enumerate().collect();
+        // Lift the selected and dragged surfaces above their neighbours.
+        paint_order.sort_by_key(|&(_, i)| {
+            (
+                Some(i) == chosen,
+                self.drag.as_ref().is_some_and(|d| d.moved && d.index == i),
+            )
+        });
+        for card in &mut self.cards {
+            card.bounds = None;
+        }
+        for (pos, index) in paint_order {
+            let d = distance(pos, self.selection.row.pos, n);
+            let mut at = if grid {
+                if pos / capacity != page {
+                    continue;
+                }
+                grid_spot(
+                    pos % capacity,
+                    cols,
+                    grid_size,
+                    screen,
+                    (1. - (pos as f32 - self.selection.row.pos).abs()).clamp(0., 1.),
+                    open,
+                )
+            } else {
+                spot(d, size, (screen.0 / 2., screen.1 * 0.53), open)
+            };
+            let is_dragged = self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.moved && drag.index == index);
+            if !grid {
+                let card = &mut self.cards[index];
+                if let Some(motion) = &card.motion {
+                    let t = now.duration_since(motion.start).as_secs_f32() / SWAP;
+                    if t < 1. && !cx.reduce_motion() {
+                        at = motion.from.interpolate(at, ease(t));
+                        window.request_animation_frame();
+                    } else {
+                        card.motion = None;
+                    }
                 }
             }
+            if let Some(drag) = &self.drag
+                && is_dragged
+            {
+                if grid {
+                    at.rect.x += f32::from(drag.pointer.x - drag.start.x);
+                    at.rect.y += f32::from(drag.pointer.y - drag.start.y);
+                } else {
+                    at.rect.x = f32::from(drag.pointer.x) - drag.grab.0 * at.rect.w;
+                    at.rect.y = f32::from(drag.pointer.y) - drag.grab.1 * at.rect.h;
+                }
+            }
+            let visible = at.shows > 0.001 && at.rect.x < screen.0 && at.rect.x + at.rect.w > 0.;
+            if !visible {
+                continue;
+            }
+            let card = &mut self.cards[index];
+            let target = self.selection.targets[index];
+            if !card.requested_thumbnail && flying.is_none() {
+                card.thumbnail = Thumbnail::register(window, target);
+                card.requested_thumbnail = true;
+            }
+            if !card.requested_icon && flying.is_none() {
+                card.requested_icon = true;
+                Self::load_icon(target, cx);
+            }
             card.bounds = Some(at.rect.bounds());
+            card.pose = Some(at);
             if let Some((thumb, ratio)) = &mut card.thumbnail {
                 let bounds = flying
-                    .filter(|_| index == chosen)
+                    .filter(|_| Some(index) == chosen)
                     .unwrap_or_else(|| picture(at).fit(*ratio));
                 card.preview = thumb
                     .place(
@@ -300,10 +779,162 @@ impl Render for Overlay {
                     .then_some(bounds);
             }
             if fade > 0. {
-                root = root.child(card.draw(at, d, fade, self.palette));
+                let selected = if grid {
+                    chosen == Some(index)
+                } else {
+                    d.abs() < 0.5
+                };
+                root = root.child(card.draw(at, selected, fade, self.palette, pos + 1, is_dragged));
+                if grid
+                    && self
+                        .drag
+                        .as_ref()
+                        .is_some_and(|drag| drag.moved && drag.over == Some(index))
+                {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px(at.rect.x - 5.))
+                            .top(px(at.rect.y - 5.))
+                            .w(px(at.rect.w + 10.))
+                            .h(px(at.rect.h + 10.))
+                            .rounded(px(16.))
+                            .border_2()
+                            .border_color(rgb(self.palette.accent())),
+                    );
+                }
             }
         }
+        // Offscreen and filtered windows own no live compositor resources.
+        for card in &mut self.cards {
+            if card.bounds.is_none() {
+                card.preview = None;
+                card.thumbnail = None;
+                card.requested_thumbnail = false;
+                card.pose = None;
+                card.motion = None;
+            }
+        }
+        if fade > 0. {
+            root = root.child(self.header(screen, open, fade));
+            if n == 0 {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .top(px(screen.1 * 0.45))
+                        .w_full()
+                        .text_center()
+                        .text_size(px(18.))
+                        .text_color(rgb(0xffffff))
+                        .child("No matching windows")
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(13.))
+                                .text_color(rgb(0xd0d0d8))
+                                .child("Backspace to edit your search · Esc to cancel"),
+                        ),
+                );
+            }
+            let reset = RectF {
+                x: screen.0 - 146.,
+                y: if screen.0 < 900. { 99. } else { 44. },
+                w: 112.,
+                h: 34.,
+            };
+            self.reset_bounds = Some(reset.bounds());
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(reset.x))
+                    .top(px(reset.y))
+                    .w(px(reset.w))
+                    .h(px(reset.h))
+                    .rounded(px(11.))
+                    .bg(rgb(self.palette.control))
+                    .text_color(rgb(self.palette.ink()))
+                    .text_size(px(11.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .opacity(open * fade)
+                    .child("Reset order"),
+            );
+            let hint = if self.session.pinned() {
+                "Type to filter · 1–9 jump · Enter focuses · Drag to reorder · Esc cancels"
+            } else {
+                "Release Alt to switch · Type to search · 1–9 jump · Drag to reorder"
+            };
+            root =
+                root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(30.))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.))
+                        .opacity(open * fade)
+                        .when(grid && n > capacity, |d| {
+                            d.child(div().text_size(px(12.)).text_color(rgb(0xffffff)).child(
+                                format!(
+                                    "Page {} of {} · Tab or scroll to continue",
+                                    page + 1,
+                                    n.div_ceil(capacity)
+                                ),
+                            ))
+                        })
+                        .child(
+                            div()
+                                .rounded_full()
+                                .px(px(18.))
+                                .py(px(10.))
+                                .bg(rgba(self.palette.fill()))
+                                .text_color(rgb(self.palette.muted()))
+                                .text_size(px(12.))
+                                .child(hint),
+                        ),
+                );
+        }
         root
+    }
+}
+
+// Bound the grid to useful preview sizes. Very large sessions page with selection.
+fn grid_geometry(screen: (f32, f32), n: usize) -> (usize, usize, (f32, f32)) {
+    let cols = ((screen.0 - 72.) / 240.).floor().clamp(2., 6.) as usize;
+    let cols = cols.min(n.max(1));
+    let rows = ((screen.1 - 210.) / 170.).floor().max(1.) as usize;
+    let rows = rows.min(n.max(1).div_ceil(cols));
+    let w = ((screen.0 - 96. - (cols - 1) as f32 * 24.) / cols as f32).min(330.);
+    let h =
+        ((screen.1 - 220. - (rows - 1) as f32 * 24.) / rows as f32).min(w * 0.62 + carousel::HEAD);
+    (cols, cols * rows, (w, h))
+}
+
+fn grid_spot(
+    pos: usize,
+    cols: usize,
+    (w, h): (f32, f32),
+    screen: (f32, f32),
+    selected: f32,
+    open: f32,
+) -> Spot {
+    let scale = 0.96 + 0.065 * selected;
+    let x = (screen.0 - (w * cols as f32 + (cols - 1) as f32 * 24.)) / 2.
+        + (pos % cols) as f32 * (w + 24.);
+    let y = 148. + (pos / cols) as f32 * (h + 24.) - 9. * selected;
+    Spot {
+        rect: RectF {
+            x: x + (w - w * scale) / 2.,
+            y: y + (1. - open) * 28.,
+            w: w * scale,
+            h: h * scale,
+        },
+        scale: (w * scale / 600.).max(0.60),
+        shows: open,
     }
 }
 
@@ -313,7 +944,6 @@ impl Card {
             let _ = window.drop_image(icon);
         }
     }
-
     fn icon(&self, width: f32, p: Palette) -> AnyElement {
         match &self.icon {
             Some(image) => img(image.clone())
@@ -323,23 +953,41 @@ impl Card {
             None => p.icon("task-all.svg", width).flex_none().into_any_element(),
         }
     }
-
-    fn draw(&self, at: Spot, d: f32, fade: f32, p: Palette) -> Div {
+    fn draw(
+        &self,
+        at: Spot,
+        selected: bool,
+        fade: f32,
+        p: Palette,
+        number: usize,
+        dragged: bool,
+    ) -> Div {
         let r = at.rect;
         let k = at.scale;
-        let light = (1. - d.abs()).clamp(0., 1.);
         let accent = self.accent.unwrap_or(p.accent());
-        let text = (14.5 * k).max(11.5);
         let title = div()
             .flex()
             .items_center()
-            .gap(px(9. * k))
+            .gap(px(8. * k))
             .h(px(carousel::HEAD * k))
-            .px(px(15. * k))
-            .text_size(px(text))
+            .px(px(12. * k))
+            .text_size(px((14. * k).max(11.)))
             .text_color(rgb(p.ink()))
-            .when(light > 0.5, |el| el.font_weight(FontWeight::SEMIBOLD))
-            .child(self.icon(24. * k, p))
+            .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(px(21.))
+                    .h(px(21.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.))
+                    .bg(rgb(if selected { p.selected } else { p.control }))
+                    .child(number.to_string()),
+            )
+            .child(self.icon((22. * k).max(14.), p))
             .child(
                 div()
                     .flex_1()
@@ -354,24 +1002,20 @@ impl Card {
             .w(px(r.w))
             .h(px(r.h))
             .cursor_pointer()
-            .rounded(px(22. * k))
+            .rounded(px((18. * k).max(12.)))
             .opacity(at.shows * fade)
-            .bg(rgba(
-                p.with_surface_color(p.card, 0.85)
-                    .with_surface_color(accent, 0.14 * light)
-                    .fill(),
-            ))
-            .border(px(1. + light))
-            .border_color(if light > 0.5 {
-                rgb(accent)
+            .bg(rgba(p.with_surface_color(p.card, 0.95).fill()))
+            .border(px(if selected || dragged { 2. } else { 1. }))
+            .border_color(rgb(if selected || dragged {
+                accent
             } else {
-                rgb(p.border)
-            })
+                p.border
+            }))
             .shadow(vec![BoxShadow {
-                color: rgba((accent << 8) | (100. * light) as u32).into(),
-                blur_radius: px(38. * k),
-                spread_radius: px(2. * k),
-                offset: Default::default(),
+                color: rgba(if selected { 0x00000070 } else { 0x00000030 }).into(),
+                blur_radius: px(if selected { 38. } else { 18. }),
+                spread_radius: px(0.),
+                offset: point(px(0.), px(8.)),
                 inset: false,
             }])
             .child(title)
@@ -382,7 +1026,7 @@ impl Card {
                         .items_center()
                         .justify_center()
                         .h(px(picture(at).h))
-                        .child(self.icon(84. * k, p)),
+                        .child(self.icon(64. * k, p)),
                 )
             })
     }
@@ -413,9 +1057,47 @@ fn icon_color(pixels: &image::RgbaImage) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appearance::Background;
     use std::prelude::v1::test;
 
     struct Fixture(u32);
+
+    fn snapshot(name: &str) {
+        let Some(directory) = std::env::var_os("HEXNOTCH_SWITCHER_QA_DIR") else {
+            return;
+        };
+        use std::os::windows::process::CommandExt;
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let result = std::process::Command::new("powershell.exe")
+            .creation_flags(0x08000000)
+            .args([
+                "-NoProfile",
+                "-Command",
+                r#"
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+$rect = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$bitmap = [System.Drawing.Bitmap]::new($rect.Width, $rect.Height)
+$graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+$graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
+$bitmap.Save($env:HEXNOTCH_QA_SHOT)
+$graphics.Dispose()
+$bitmap.Dispose()
+"#,
+            ])
+            .env("HEXNOTCH_QA_SHOT", directory.join(format!("{name}.png")))
+            .status()
+            .unwrap();
+        assert!(result.success());
+    }
+
+    fn options(background: Background, layout: SwitcherLayout) -> AppearanceSettings {
+        let mut settings = AppearanceSettings::default();
+        settings.background = background;
+        settings.switcher.layout = layout;
+        settings
+    }
 
     #[test]
     fn portrait_and_wide_previews_stay_centered() {
@@ -430,6 +1112,25 @@ mod tests {
             assert_eq!(fit.center(), room.bounds().center());
             assert!(fit.size.width <= px(room.w) && fit.size.height <= px(room.h));
             assert_eq!(fit.size.width, fit.size.height * ratio);
+        }
+    }
+
+    #[test]
+    fn grid_pages_fit_with_a_raised_selected_card() {
+        for screen in [(910., 512.), (1366., 768.), (1707., 1067.), (3440., 1440.)] {
+            for n in [1, 3, 12, 80] {
+                let (cols, capacity, size) = grid_geometry(screen, n);
+                for pos in 0..capacity.min(n) {
+                    let normal = grid_spot(pos, cols, size, screen, 0., 1.).rect;
+                    let raised = grid_spot(pos, cols, size, screen, 1., 1.).rect;
+                    assert!(raised.w > normal.w && raised.y < normal.y);
+                    assert!(raised.x > 0. && raised.x + raised.w < screen.0);
+                    assert!(
+                        raised.y > 110. && raised.y + raised.h < screen.1 - 65.,
+                        "{screen:?}: {raised:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -494,7 +1195,14 @@ mod tests {
                     assert!(targets.iter().all(|t| live.contains(t)));
                     let selection = Selection::new(targets, true, 1).unwrap();
                     let handle = cx
-                        .update(|cx| Overlay::open(selection.clone(), Background::Black, cx))
+                        .update(|cx| {
+                            Overlay::open(
+                                selection.clone(),
+                                options(Background::Black, SwitcherLayout::Carousel),
+                                Session::default(),
+                                cx,
+                            )
+                        })
                         .unwrap();
                     for (index, by) in [(1, 1), (2, -1), (1, 0)] {
                         cx.background_executor()
@@ -511,6 +1219,9 @@ mod tests {
                                     view.last_frame - view.opened,
                                     w.viewport_size()
                                 );
+                                if index == 1 && by == 1 {
+                                    snapshot("carousel");
+                                }
                                 if by == 0 {
                                     switcher::click_backdrop(w);
                                 } else {
@@ -526,8 +1237,173 @@ mod tests {
                         handle.update(cx, |_, _, _| ()).is_err(),
                         "click should cancel"
                     );
+                    let swap = cx
+                        .update(|cx| {
+                            Overlay::open(
+                                selection.clone(),
+                                options(Background::Black, SwitcherLayout::Carousel),
+                                Session::default(),
+                                cx,
+                            )
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    let (centre, left_width) = swap
+                        .update(cx, |view, w, cx| {
+                            let centre = view.cards[1].bounds.unwrap().center();
+                            let left = view.cards[0].bounds.unwrap();
+                            let edge = point((centre.x + left.center().x) / 2. - px(26.), centre.y);
+                            view.mouse_down(
+                                &MouseDownEvent {
+                                    button: MouseButton::Left,
+                                    position: centre,
+                                    ..Default::default()
+                                },
+                                w,
+                                cx,
+                            );
+                            view.mouse_move(
+                                &MouseMoveEvent {
+                                    pressed_button: Some(MouseButton::Left),
+                                    position: edge,
+                                    ..Default::default()
+                                },
+                                w,
+                                cx,
+                            );
+                            assert_eq!(view.selection.order, [1, 0, 2]);
+                            assert_eq!(
+                                view.selection.index(),
+                                Some(0),
+                                "left neighbour should occupy the focused slot"
+                            );
+                            view.mouse_move(
+                                &MouseMoveEvent {
+                                    pressed_button: Some(MouseButton::Left),
+                                    position: edge + point(px(1.), px(0.)),
+                                    ..Default::default()
+                                },
+                                w,
+                                cx,
+                            );
+                            assert_eq!(
+                                view.selection.order,
+                                [1, 0, 2],
+                                "small mouse jitter must not undo the swap"
+                            );
+                            view.mouse_move(
+                                &MouseMoveEvent {
+                                    pressed_button: Some(MouseButton::Left),
+                                    position: left.center(),
+                                    ..Default::default()
+                                },
+                                w,
+                                cx,
+                            );
+                            (centre, left.size.width)
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(80))
+                        .await;
+                    swap.update(cx, |view, _, _| {
+                        let neighbour = view.cards[0].bounds.unwrap();
+                        assert!(
+                            neighbour.size.width > left_width
+                                && neighbour.size.width
+                                    < px(card_size((
+                                        f32::from(monitor.bounds.size.width),
+                                        f32::from(monitor.bounds.size.height)
+                                    ))
+                                    .0),
+                            "neighbour should be growing between its two sizes"
+                        );
+                        assert!(neighbour.center().x < centre.x);
+                        snapshot("carousel-swap-left-moving");
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(350))
+                        .await;
+                    swap.update(cx, |view, w, cx| {
+                        assert!(
+                            (view.cards[0].bounds.unwrap().center().x - centre.x).abs() < px(1.)
+                        );
+                        snapshot("carousel-swap-left");
+                        view.mouse_move(
+                            &MouseMoveEvent {
+                                pressed_button: Some(MouseButton::Left),
+                                position: centre + point(px(20.), px(0.)),
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert_eq!(view.selection.order, [0, 1, 2]);
+                        assert_eq!(
+                            view.selection.index(),
+                            Some(1),
+                            "dragging back should exchange the same neighbours"
+                        );
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(80))
+                        .await;
+                    swap.update(cx, |view, w, cx| {
+                        snapshot("carousel-swap-right-moving");
+                        let pointer = view.drag.as_ref().unwrap().pointer;
+                        view.click(
+                            &MouseUpEvent {
+                                button: MouseButton::Left,
+                                position: pointer,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert!(
+                            view.cards[1].motion.is_some(),
+                            "release should animate into the final slot"
+                        );
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    let last_frame = swap
+                        .update(cx, |view, _, _| {
+                            assert!(view.cards.iter().all(|c| c.motion.is_none()));
+                            assert!(
+                                (view.cards[1].bounds.unwrap().center().x - centre.x).abs()
+                                    < px(1.)
+                            );
+                            snapshot("carousel-swap-settled");
+                            view.last_frame
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(350))
+                        .await;
+                    swap.update(cx, |view, w, _| {
+                        assert_eq!(
+                            view.last_frame, last_frame,
+                            "swap animations must stop scheduling frames after settling"
+                        );
+                        view.dismiss(w);
+                    })
+                    .unwrap();
                     let light = cx
-                        .update(|cx| Overlay::open(selection, Background::Light, cx))
+                        .update(|cx| {
+                            Overlay::open(
+                                selection,
+                                options(Background::Light, SwitcherLayout::Carousel),
+                                Session::default(),
+                                cx,
+                            )
+                        })
                         .unwrap();
                     cx.background_executor()
                         .timer(Duration::from_millis(900))
@@ -544,7 +1420,7 @@ mod tests {
                         .await;
                     let chosen = light
                         .update(cx, |view, w, cx| {
-                            let target = view.selection.chosen();
+                            let target = view.selection.chosen().unwrap();
                             view.command(Command::Accept, w, cx);
                             target
                         })
@@ -558,6 +1434,239 @@ mod tests {
                         active && tasks.first() == Some(&chosen),
                         "selected fixture should have focus"
                     );
+                    // A larger session exercises paging, filtering and drag identity.
+                    let targets = cx.update(|cx| {
+                        (0..12)
+                            .map(|i| {
+                                let handle = cx
+                                    .open_window(
+                                        WindowOptions {
+                                            focus: false,
+                                            window_bounds: Some(WindowBounds::Windowed(
+                                                Bounds::centered_at(
+                                                    monitor.bounds.center(),
+                                                    size(px(800.), px(500.)),
+                                                ),
+                                            )),
+                                            ..Default::default()
+                                        },
+                                        |w, cx| {
+                                            w.set_window_title(&format!(
+                                                "Workspace {} — {}",
+                                                i + 1,
+                                                if i == 4 { "Research notes" } else { "Project" }
+                                            ));
+                                            cx.new(|_| {
+                                                Fixture([0x4156a6, 0x26796c, 0xac4677][i % 3])
+                                            })
+                                        },
+                                    )
+                                    .unwrap();
+                                handle.update(cx, |_, w, _| Target::fixture(w)).unwrap()
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    let session = Session::default();
+                    let grid = cx
+                        .update(|cx| {
+                            Overlay::open(
+                                Selection::new(targets.clone(), true, 1).unwrap(),
+                                options(Background::Cream, SwitcherLayout::AllWindows),
+                                session.clone(),
+                                cx,
+                            )
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1200))
+                        .await;
+                    let last_frame = grid
+                        .update(cx, |view, _, _| {
+                            assert!(view.cards[1].preview.is_some());
+                            snapshot("grid");
+                            view.last_frame
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(800))
+                        .await;
+                    grid.update(cx, |view, w, cx| {
+                        assert_eq!(
+                            view.last_frame, last_frame,
+                            "settled switcher must stop requesting frames"
+                        );
+                        let start = view.cards[0].bounds.unwrap().center();
+                        let end = view.cards[2].bounds.unwrap().center();
+                        view.mouse_down(
+                            &MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: start,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        view.mouse_move(
+                            &MouseMoveEvent {
+                                pressed_button: Some(MouseButton::Left),
+                                position: end,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert_eq!(view.drag.as_ref().unwrap().over, Some(2));
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(350))
+                        .await;
+                    grid.update(cx, |view, w, cx| {
+                        let drag = view.drag.as_ref().unwrap();
+                        assert_eq!(
+                            view.hit_except(drag.pointer, Some(0)),
+                            Some(2),
+                            "dragged preview must not hide the drop target"
+                        );
+                        let end = drag.pointer;
+                        snapshot("drag");
+                        view.click(
+                            &MouseUpEvent {
+                                button: MouseButton::Left,
+                                position: end,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert_eq!(&view.selection.order[..3], &[1, 2, 0]);
+                        assert!(session.pinned());
+                        for c in "research".chars() {
+                            view.command(Command::Text(c), w, cx);
+                        }
+                        assert_eq!(view.selection.visible, [4]);
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(700))
+                        .await;
+                    grid.update(cx, |view, w, cx| {
+                        assert!(view.cards[4].preview.is_some());
+                        assert!(
+                            view.cards
+                                .iter()
+                                .enumerate()
+                                .all(|(i, c)| i == 4 || c.thumbnail.is_none())
+                        );
+                        snapshot("search");
+                        view.command(Command::Text('z'), w, cx);
+                        assert!(view.selection.visible.is_empty());
+                        view.command(Command::Backspace, w, cx);
+                        assert_eq!(view.selection.visible, [4]);
+                        view.command(Command::Number(0), w, cx);
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    assert!(!session.active());
+                    assert!(grid.update(cx, |_, _, _| ()).is_err());
+                    assert_eq!(
+                        switcher::tasks().0.first(),
+                        Some(&targets[4]),
+                        "number shortcut should focus the filtered target"
+                    );
+                    let auto = cx
+                        .update(|cx| {
+                            let mut options = options(Background::Black, SwitcherLayout::Carousel);
+                            options.switcher.focus_single_match = true;
+                            Overlay::open(
+                                Selection::new(targets.clone(), true, 1).unwrap(),
+                                options,
+                                Session::default(),
+                                cx,
+                            )
+                        })
+                        .unwrap();
+                    auto.update(cx, |view, w, cx| {
+                        for c in "research".chars() {
+                            view.command(Command::Text(c), w, cx);
+                        }
+                        view.command(Command::Text('x'), w, cx);
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(800))
+                        .await;
+                    auto.update(cx, |view, w, cx| {
+                        assert!(
+                            view.selection.visible.is_empty(),
+                            "stale single-match task must not accept a changed query"
+                        );
+                        view.command(Command::Backspace, w, cx);
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1000))
+                        .await;
+                    assert!(
+                        auto.update(cx, |_, _, _| ()).is_err(),
+                        "single match should focus after the pause"
+                    );
+                    if std::env::var_os("HEXNOTCH_SWITCHER_QA_DIR").is_some() {
+                        let settings = cx.update(|cx| {
+                            let host = cx
+                                .open_window(
+                                    WindowOptions {
+                                        focus: false,
+                                        ..Default::default()
+                                    },
+                                    |_, cx| cx.new(|_| Fixture(0x11131b)),
+                                )
+                                .unwrap();
+                            let hotkeys = host
+                                .update(cx, |_, w, _| Hotkeys::install(w, Default::default()).0)
+                                .unwrap();
+                            let appearance = cx.new(|_| AppearanceSettings::default());
+                            let updates = cx.new(crate::ui::updates::Updates::new);
+                            let fps = cx.new(|_| false);
+                            let settings = crate::ui::settings::SettingsView::open(
+                                WeakEntity::new_invalid(),
+                                appearance,
+                                updates,
+                                hotkeys,
+                                fps,
+                                crate::ui::settings::Page::AltTab,
+                                cx,
+                            )
+                            .unwrap();
+                            (settings, host)
+                        });
+                        cx.background_executor()
+                            .timer(Duration::from_millis(800))
+                            .await;
+                        snapshot("settings");
+                        if let Ok(ms) = std::env::var("HEXNOTCH_QA_SETTINGS_HOLD_MS") {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(ms.parse().unwrap_or(0)))
+                                .await;
+                        }
+                        settings.0.update(cx, |_, w, _| w.remove_window()).unwrap();
+                        settings.1.update(cx, |_, w, _| w.remove_window()).unwrap();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(300))
+                            .await;
+                    }
+                    // Destroy native fixtures while GPUI's accessibility thread
+                    // locals are still alive, before COM tears the test thread down.
+                    cx.update(|cx| {
+                        for handle in cx.windows() {
+                            let _ = handle.update(cx, |_, w, _| w.remove_window());
+                        }
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
                     cx.update(|cx| cx.quit());
                 })
                 .detach();
