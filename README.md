@@ -134,7 +134,7 @@ Tap Alt+Tab to return to the previous window, or hold Alt after pressing Tab to 
 
 Start typing to filter window titles, or drag a card to rearrange the windows. Either action keeps the switcher open after releasing Alt. Press Enter to focus the selected window, or **1–9** to focus a numbered result directly. Backspace edits the search. Esc or a click outside the controls cancels. Delete or a middle click asks a window to close.
 
-In Carousel, dragging across a left or right neighbour swaps the two windows immediately with an animation. The neighbour takes the dragged window's slot, and the dragged card settles into its new place when released.
+In Carousel, the dragged window stays selected and centred. Drag left to move the left neighbour behind it to the right, or drag right for the reverse. In All windows, cards smoothly move into their new positions as you drag; the dragged preview follows the pointer and settles into the marked slot on release.
 
 **Remember my order** keeps your arrangement while those windows are open in the current HexNotch session; **Reset order** returns to the current Windows stacking order. You can also enable **Focus a single match automatically**, which switches after a 650 ms pause when one search result remains.
 

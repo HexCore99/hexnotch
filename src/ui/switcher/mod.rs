@@ -258,8 +258,10 @@ impl Selection {
         let b = self.order.iter().position(|&i| i == target).unwrap();
         self.order.swap(a, b);
         self.visible.swap(from, to);
-        // Keep the centre slot still: the neighbour takes the dragged card's
-        // place, rather than the whole carousel following the dragged window.
+        self.row.go_to(to, self.visible.len());
+        self.row.arrive();
+        // Keep the dragged identity selected and centred as its neighbour
+        // crosses behind it to the other side.
     }
 
     fn remove(&mut self, index: usize) {
@@ -363,15 +365,14 @@ mod tests {
     }
 
     #[test]
-    fn carousel_swaps_only_the_two_slots_and_keeps_the_centre_still() {
+    fn carousel_exchange_keeps_the_dragged_window_selected() {
         let mut s = selection();
         s.step(1);
         s.row.arrive();
-        let row = s.row;
         s.swap_slots(1, 0);
         assert_eq!(s.order, [1, 0, 2, 3]);
-        assert_eq!(s.index(), Some(0));
-        assert_eq!(s.row, row);
+        assert_eq!(s.index(), Some(1));
+        assert_eq!(s.row.pos, 0.);
         s.swap_slots(0, 1);
         assert_eq!(s.order, [0, 1, 2, 3]);
         assert_eq!(s.index(), Some(1));
@@ -380,6 +381,7 @@ mod tests {
         s.swap_slots(0, 1);
         assert_eq!(s.order, [3, 1, 2, 0]);
         assert_eq!(s.visible, [3, 0]);
+        assert_eq!(s.index(), Some(0));
     }
 }
 

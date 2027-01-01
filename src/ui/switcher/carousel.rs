@@ -92,6 +92,11 @@ pub fn neighbour(index: usize, by: i32, n: usize) -> Option<usize> {
     Some(next.rem_euclid(n as i32) as usize)
 }
 
+/// Pointer travel for one exchange while the dragged preview stays centred.
+pub fn drag_step(card_width: f32) -> f32 {
+    (card_width * 0.22).clamp(72., 160.)
+}
+
 /// Where the card `d` from the middle is, around `centre`; `open` (0 to 1) is
 /// how far the row has spread out.
 pub fn spot(d: f32, size: (f32, f32), centre: (f32, f32), open: f32) -> Spot {
