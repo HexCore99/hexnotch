@@ -65,18 +65,63 @@ pub struct Spot {
     pub shows: f32,
 }
 
-impl Spot {
-    pub fn interpolate(self, to: Self, t: f32) -> Self {
+/// A critically damped spring for preview geometry. Retargeting preserves its
+/// velocity, so repeated exchanges and reversals do not restart from rest.
+#[derive(Clone, Copy, Debug)]
+pub struct Motion {
+    pose: Spot,
+    velocity: [f32; 6],
+}
+
+impl Motion {
+    pub fn new(pose: Spot) -> Self {
         Self {
-            rect: RectF {
-                x: mix(self.rect.x, to.rect.x, t),
-                y: mix(self.rect.y, to.rect.y, t),
-                w: mix(self.rect.w, to.rect.w, t),
-                h: mix(self.rect.h, to.rect.h, t),
-            },
-            scale: mix(self.scale, to.scale, t),
-            shows: mix(self.shows, to.shows, t),
+            pose,
+            velocity: [0.; 6],
         }
+    }
+
+    pub fn restart(&mut self, pose: Spot) {
+        self.pose = pose;
+    }
+
+    pub fn pose(&self) -> Spot {
+        self.pose
+    }
+
+    pub fn step(&mut self, target: Spot, dt: f32) -> bool {
+        let values = |s: Spot| [s.rect.x, s.rect.y, s.rect.w, s.rect.h, s.scale, s.shows];
+        let goal = values(target);
+        let mut position = values(self.pose);
+        let dt = dt.clamp(0., 0.1);
+        let omega = 22.;
+        let decay = (-omega * dt).exp();
+        let mut moving = false;
+        for i in 0..6 {
+            let offset = position[i] - goal[i];
+            let change = self.velocity[i] + omega * offset;
+            position[i] = goal[i] + (offset + change * dt) * decay;
+            self.velocity[i] = (self.velocity[i] - omega * change * dt) * decay;
+            let tolerance = if i < 4 { 0.25 } else { 0.0005 };
+            moving |= (position[i] - goal[i]).abs() > tolerance
+                || self.velocity[i].abs() > tolerance * omega;
+        }
+        if moving {
+            self.pose = Spot {
+                rect: RectF {
+                    x: position[0],
+                    y: position[1],
+                    w: position[2],
+                    h: position[3],
+                },
+                scale: position[4],
+                shows: position[5],
+            };
+        } else {
+            self.pose = target;
+            self.velocity = [0.; 6];
+        }
+        moving
     }
 }
 
@@ -95,6 +140,16 @@ pub fn neighbour(index: usize, by: i32, n: usize) -> Option<usize> {
 /// Pointer travel for one exchange while the dragged preview stays centred.
 pub fn drag_step(card_width: f32) -> f32 {
     (card_width * 0.22).clamp(72., 160.)
+}
+
+pub fn hold_direction(travel: f32, threshold: f32, previous: i32) -> i32 {
+    if travel < -threshold || (previous < 0 && travel < -threshold * 0.65) {
+        -1
+    } else if travel > threshold || (previous > 0 && travel > threshold * 0.65) {
+        1
+    } else {
+        0
+    }
 }
 
 /// Where the card `d` from the middle is, around `centre`; `open` (0 to 1) is
@@ -212,19 +267,68 @@ mod tests {
     const MIDDLE: (f32, f32) = (850.0, 500.0);
 
     #[test]
-    fn swapping_interpolates_geometry_and_respects_row_edges() {
-        let a = spot(-1., SIZE, MIDDLE, 1.);
-        let b = spot(0., SIZE, MIDDLE, 1.);
-        assert_eq!(a.interpolate(b, 0.), a);
-        assert_eq!(a.interpolate(b, 1.), b);
-        let mid = a.interpolate(b, 0.5);
-        assert!(mid.rect.x > a.rect.x && mid.rect.x < b.rect.x);
-        assert!(mid.rect.w > a.rect.w && mid.rect.w < b.rect.w);
+    fn drag_neighbours_and_hold_dead_zone_are_stable() {
         assert_eq!(neighbour(0, -1, 3), None);
         assert_eq!(neighbour(2, 1, 3), None);
         assert_eq!(neighbour(0, -1, 8), Some(7));
         assert_eq!(neighbour(7, 1, 8), Some(0));
         assert_eq!(neighbour(0, 1, 1), None);
+        assert_eq!(hold_direction(-161., 160., 0), -1);
+        assert_eq!(hold_direction(-159., 160., -1), -1);
+        assert_eq!(hold_direction(-100., 160., -1), 0);
+        assert_eq!(hold_direction(161., 160., -1), 1);
+        assert_eq!(hold_direction(159., 160., 1), 1);
+        assert_eq!(hold_direction(0., 160., 1), 0);
+    }
+
+    #[test]
+    fn preview_spring_retargets_without_resetting_its_momentum_and_stops() {
+        let left = spot(-1., SIZE, MIDDLE, 1.);
+        let right = spot(1., SIZE, MIDDLE, 1.);
+        let mut motion = Motion::new(left);
+        for _ in 0..6 {
+            assert!(motion.step(right, 1. / 60.));
+        }
+        let before = motion.pose();
+        assert!(before.rect.x > left.rect.x && before.rect.x < right.rect.x);
+        motion.restart(before);
+        let mut from_rest = Motion::new(before);
+        motion.step(right, 1. / 60.);
+        from_rest.step(right, 1. / 60.);
+        assert!(
+            motion.pose().rect.x > from_rest.pose().rect.x,
+            "retargeting must preserve forward velocity"
+        );
+        let before_reverse = motion.pose();
+        motion.restart(before_reverse);
+        motion.step(left, 1. / 240.);
+        assert!(
+            (motion.pose().rect.x - before_reverse.rect.x).abs() < 30.,
+            "reversing must not jump to the new target"
+        );
+        for _ in 0..120 {
+            motion.step(left, 1. / 60.);
+        }
+        assert_eq!(motion.pose(), left);
+        assert!(!motion.step(left, 1. / 60.));
+    }
+
+    #[test]
+    fn spring_geometry_is_independent_of_refresh_rate() {
+        let start = spot(-1., SIZE, MIDDLE, 1.);
+        let target = spot(0., SIZE, MIDDLE, 1.);
+        let mut poses = Vec::new();
+        for fps in [60, 120, 240] {
+            let mut motion = Motion::new(start);
+            for _ in 0..fps / 5 {
+                motion.step(target, 1. / fps as f32);
+            }
+            poses.push(motion.pose());
+        }
+        for pose in &poses[1..] {
+            assert!((pose.rect.x - poses[0].rect.x).abs() < 0.01);
+            assert!((pose.rect.w - poses[0].rect.w).abs() < 0.01);
+        }
     }
 
     #[test]

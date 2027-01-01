@@ -264,6 +264,38 @@ impl Selection {
         // crosses behind it to the other side.
     }
 
+    fn cycle_around(&mut self, anchor: usize, direction: i32) -> bool {
+        let slots: Vec<_> = self
+            .visible
+            .iter()
+            .copied()
+            .filter(|&i| i != anchor)
+            .collect();
+        if slots.len() < 2 {
+            return false;
+        }
+        let mut rotated = slots.clone();
+        if direction < 0 {
+            rotated.rotate_right(1);
+        } else {
+            rotated.rotate_left(1);
+        }
+        let positions: Vec<_> = slots
+            .iter()
+            .map(|i| self.order.iter().position(|v| v == i).unwrap())
+            .collect();
+        for (pos, value) in positions.into_iter().zip(rotated.iter().copied()) {
+            self.order[pos] = value;
+        }
+        let mut next = rotated.into_iter();
+        for value in &mut self.visible {
+            if *value != anchor {
+                *value = next.next().unwrap();
+            }
+        }
+        true
+    }
+
     fn remove(&mut self, index: usize) {
         let position = self.row.chosen(self.visible.len());
         self.targets.remove(index);
@@ -382,6 +414,30 @@ mod tests {
         assert_eq!(s.order, [3, 1, 2, 0]);
         assert_eq!(s.visible, [3, 0]);
         assert_eq!(s.index(), Some(0));
+    }
+
+    #[test]
+    fn held_carousel_cycles_neighbours_forever_without_moving_the_anchor() {
+        let mut s = selection();
+        s.step(1);
+        s.row.arrive();
+        let before = s.order.clone();
+        for _ in 0..3 {
+            assert!(s.cycle_around(1, -1));
+            assert_eq!(s.index(), Some(1));
+            assert_eq!(s.row.pos, 1.);
+        }
+        assert_eq!(s.order, before, "a full turn should restore the order");
+        s.cycle_around(1, -1);
+        assert_ne!(s.order, before);
+        s.cycle_around(1, 1);
+        assert_eq!(s.order, before);
+        s.query = "notes".into();
+        s.refilter(None);
+        assert!(
+            !s.cycle_around(0, -1),
+            "one neighbouring result cannot be cycled"
+        );
     }
 }
 

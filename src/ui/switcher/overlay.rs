@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 const OPEN: f32 = 0.30;
 const FLIGHT: f32 = 0.12;
-const SWAP: f32 = 0.26;
+const HOLD_REPEAT: Duration = Duration::from_millis(360);
 
-struct CardMotion {
-    from: Spot,
-    start: Instant,
+struct Hold {
+    direction: i32,
+    next_at: Instant,
 }
 
 struct Flight {
@@ -34,7 +34,7 @@ struct Card {
     preview: Option<Bounds<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
     pose: Option<Spot>,
-    motion: Option<CardMotion>,
+    motion: Option<carousel::Motion>,
 }
 
 struct Drag {
@@ -42,7 +42,7 @@ struct Drag {
     start: Point<Pixels>,
     pointer: Point<Pixels>,
     moved: bool,
-    carousel_origin: Pixels,
+    hold: Option<Hold>,
     grab: (f32, f32),
 }
 
@@ -400,7 +400,7 @@ impl Overlay {
                 start: event.position,
                 pointer: event.position,
                 moved: false,
-                carousel_origin: event.position.x,
+                hold: None,
                 grab: (
                     f32::from(event.position.x - bounds.left()) / f32::from(bounds.size.width),
                     f32::from(event.position.y - bounds.top()) / f32::from(bounds.size.height),
@@ -430,11 +430,7 @@ impl Overlay {
             self.begin_drag();
         }
         if self.options.layout == SwitcherLayout::Carousel {
-            for _ in 0..self.selection.visible.len().saturating_sub(1) {
-                if !self.move_carousel_drag() {
-                    break;
-                }
-            }
+            self.update_carousel_hold(Instant::now());
         } else {
             self.move_grid_drag();
         }
@@ -442,10 +438,14 @@ impl Overlay {
     }
 
     fn animate_card(&mut self, index: usize) {
-        self.cards[index].motion = self.cards[index].pose.map(|from| CardMotion {
-            from,
-            start: Instant::now(),
-        });
+        let card = &mut self.cards[index];
+        if let Some(pose) = card.pose {
+            if let Some(motion) = &mut card.motion {
+                motion.restart(pose);
+            } else {
+                card.motion = Some(carousel::Motion::new(pose));
+            }
+        }
     }
 
     fn animate_cards(&mut self) {
@@ -463,8 +463,13 @@ impl Overlay {
             .position(|&i| i == index)
             .unwrap();
         self.animate_cards();
-        self.selection.row.go_to(pos, self.selection.visible.len());
-        self.selection.row.arrive();
+        if self.options.layout == SwitcherLayout::Carousel && self.selection.visible.len() < 6 {
+            self.selection
+                .reorder(pos, (self.selection.visible.len() - 1) / 2);
+        } else {
+            self.selection.row.go_to(pos, self.selection.visible.len());
+            self.selection.row.arrive();
+        }
         self.search_revision += 1;
         // Re-register this preview last so its compositor surface stays above
         // the cards passing behind it, including when dragging a side card.
@@ -477,40 +482,85 @@ impl Overlay {
         if let Some(drag) = self.drag.take()
             && drag.moved
         {
+            // A free grid card followed the pointer directly; do not reuse the
+            // layout spring's velocity when it is released into its slot.
+            if self.options.layout == SwitcherLayout::AllWindows {
+                self.cards[drag.index].motion = None;
+            }
             self.animate_card(drag.index);
             self.remember(cx);
         }
     }
 
-    fn move_carousel_drag(&mut self) -> bool {
+    fn update_carousel_hold(&mut self, now: Instant) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let screen = self.monitor.bounds.size;
+        let step =
+            carousel::drag_step(card_size((f32::from(screen.width), f32::from(screen.height))).0);
+        let travel = f32::from(drag.pointer.x - drag.start.x);
+        let direction =
+            carousel::hold_direction(travel, step, drag.hold.as_ref().map_or(0, |h| h.direction));
+        if direction == 0 {
+            self.drag.as_mut().unwrap().hold = None;
+            return;
+        }
+        if drag.hold.as_ref().is_some_and(|h| h.direction == direction) {
+            return;
+        }
+        if self.exchange_carousel(direction) {
+            self.drag.as_mut().unwrap().hold = (self.selection.visible.len() > 2).then_some(Hold {
+                direction,
+                next_at: now + HOLD_REPEAT,
+            });
+        }
+    }
+
+    fn exchange_carousel(&mut self, direction: i32) -> bool {
         let Some(drag) = &self.drag else {
             return false;
         };
-        let screen = self.monitor.bounds.size;
-        let screen = (f32::from(screen.width), f32::from(screen.height));
-        let step = carousel::drag_step(card_size(screen).0);
-        let travel = f32::from(drag.pointer.x - drag.carousel_origin);
-        let direction = if travel < -step {
-            -1
-        } else if travel > step {
-            1
-        } else {
+        let index = drag.index;
+        let n = self.selection.visible.len();
+        if n < 2 {
             return false;
-        };
-        let from = self
-            .selection
-            .visible
-            .iter()
-            .position(|&i| i == drag.index)
-            .unwrap();
-        let Some(to) = carousel::neighbour(from, direction, self.selection.visible.len()) else {
-            self.drag.as_mut().unwrap().carousel_origin = drag.pointer.x;
-            return false;
-        };
+        }
         self.animate_cards();
-        self.selection.swap_slots(from, to);
-        self.drag.as_mut().unwrap().carousel_origin += px(step * direction as f32);
-        true
+        if n > 2 {
+            self.selection.cycle_around(index, direction)
+        } else {
+            let from = self
+                .selection
+                .visible
+                .iter()
+                .position(|&i| i == index)
+                .unwrap();
+            let Some(to) = carousel::neighbour(from, direction, n) else {
+                return false;
+            };
+            self.selection.swap_slots(from, to);
+            true
+        }
+    }
+
+    fn tick_carousel_hold(&mut self, now: Instant) {
+        let Some(hold) = self.drag.as_ref().and_then(|d| d.hold.as_ref()) else {
+            return;
+        };
+        if now >= hold.next_at {
+            let direction = hold.direction;
+            if self.exchange_carousel(direction) {
+                // One exchange after a delayed frame; never burst through a
+                // backlog of missed repeats after a desktop pause.
+                self.drag.as_mut().unwrap().hold = Some(Hold {
+                    direction,
+                    next_at: now + HOLD_REPEAT,
+                });
+            } else {
+                self.drag.as_mut().unwrap().hold = None;
+            }
+        }
     }
 
     fn move_grid_drag(&mut self) {
@@ -672,6 +722,9 @@ impl Render for Overlay {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
+        if self.options.layout == SwitcherLayout::Carousel && self.flight.is_none() {
+            self.tick_carousel_hold(now);
+        }
         let mut open = ease(now.duration_since(self.opened).as_secs_f32() / OPEN);
         let mut fade = 1.;
         let mut flying = None;
@@ -692,7 +745,9 @@ impl Render for Overlay {
         } else {
             self.selection.row.step(dt);
         }
-        if fade > 0. && (open < 1. || self.selection.row.is_moving() || flying.is_some()) {
+        let holding = self.drag.as_ref().is_some_and(|d| d.hold.is_some());
+        if fade > 0. && (open < 1. || self.selection.row.is_moving() || flying.is_some() || holding)
+        {
             window.request_animation_frame();
         }
         let mut root = div()
@@ -777,11 +832,15 @@ impl Render for Overlay {
                 .is_some_and(|drag| drag.moved && drag.index == index);
             {
                 let card = &mut self.cards[index];
-                if let Some(motion) = &card.motion {
-                    let t = now.duration_since(motion.start).as_secs_f32() / SWAP;
-                    if t < 1. && !cx.reduce_motion() && motion.from != at {
-                        at = motion.from.interpolate(at, ease(t));
-                        window.request_animation_frame();
+                if let Some(motion) = &mut card.motion {
+                    if !cx.reduce_motion() {
+                        let moving = motion.step(at, dt);
+                        at = motion.pose();
+                        if moving {
+                            window.request_animation_frame();
+                        } else {
+                            card.motion = None;
+                        }
                     } else {
                         card.motion = None;
                     }
@@ -1342,16 +1401,12 @@ $bitmap.Dispose()
                                 w,
                                 cx,
                             );
-                            assert_eq!(view.selection.order, [1, 0, 2]);
-                            assert_eq!(
-                                view.selection.index(),
-                                Some(1),
-                                "dragged window must remain selected"
-                            );
+                            assert_eq!(view.selection.order, [2, 1, 0]);
+                            assert_eq!(view.selection.index(), Some(1));
                             view.mouse_move(
                                 &MouseMoveEvent {
                                     pressed_button: Some(MouseButton::Left),
-                                    position: pointer + point(px(1.), px(0.)),
+                                    position: centre - point(px(step - 1.), px(0.)),
                                     ..Default::default()
                                 },
                                 w,
@@ -1359,8 +1414,12 @@ $bitmap.Dispose()
                             );
                             assert_eq!(
                                 view.selection.order,
-                                [1, 0, 2],
-                                "small pointer jitter must not reverse the exchange"
+                                [2, 1, 0],
+                                "threshold jitter must not repeat immediately"
+                            );
+                            assert_eq!(
+                                view.drag.as_ref().unwrap().hold.as_ref().unwrap().direction,
+                                -1
                             );
                             (centre, left.left(), left.size.width, step)
                         })
@@ -1368,58 +1427,109 @@ $bitmap.Dispose()
                     cx.background_executor()
                         .timer(Duration::from_millis(80))
                         .await;
-                    swap.update(cx, |view, _, _| {
-                        let neighbour = view.cards[0].bounds.unwrap();
-                        assert!(
-                            neighbour.left() > left_x,
-                            "left neighbour should be moving to the right"
-                        );
-                        assert!(
-                            (neighbour.size.width - side_width).abs() < px(1.),
-                            "passing neighbour must stay a side preview"
-                        );
-                        assert!(
-                            (view.cards[1].bounds.unwrap().center().x - centre.x).abs() < px(1.),
-                            "dragged preview must stay centred during the exchange"
-                        );
-                        assert!(view.cards[0].motion.is_some());
-                        snapshot("carousel-centred-left-moving");
-                    })
-                    .unwrap();
-                    cx.background_executor()
-                        .timer(Duration::from_millis(350))
-                        .await;
                     swap.update(cx, |view, w, cx| {
-                        assert!(
-                            view.cards[0].bounds.unwrap().center().x > centre.x,
-                            "left neighbour should finish on the right"
-                        );
+                        let neighbour = view.cards[0].bounds.unwrap();
+                        assert!(neighbour.left() > left_x);
+                        assert!((neighbour.size.width - side_width).abs() < px(1.));
                         assert!(
                             (view.cards[1].bounds.unwrap().center().x - centre.x).abs() < px(1.)
                         );
-                        snapshot("carousel-centred-left");
                         view.mouse_move(
                             &MouseMoveEvent {
                                 pressed_button: Some(MouseButton::Left),
-                                position: centre + point(px(4.), px(0.)),
+                                position: centre,
                                 ..Default::default()
                             },
                             w,
                             cx,
                         );
-                        assert_eq!(view.selection.order, [0, 1, 2]);
-                        assert_eq!(view.selection.index(), Some(1));
-                        assert!(step > 0.);
+                        assert!(
+                            view.drag.as_ref().unwrap().hold.is_none(),
+                            "returning to centre must stop repetition"
+                        );
+                        snapshot("carousel-hold-left-moving");
                     })
                     .unwrap();
                     cx.background_executor()
-                        .timer(Duration::from_millis(80))
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    let first_repeat = swap
+                        .update(cx, |view, w, cx| {
+                            assert!(view.cards[0].bounds.unwrap().center().x > centre.x);
+                            assert_eq!(view.selection.order, [2, 1, 0]);
+                            assert!(view.cards.iter().all(|c| c.motion.is_none()));
+                            snapshot("carousel-hold-left-settled");
+                            view.mouse_move(
+                                &MouseMoveEvent {
+                                    pressed_button: Some(MouseButton::Left),
+                                    position: centre + point(px(step + 4.), px(0.)),
+                                    ..Default::default()
+                                },
+                                w,
+                                cx,
+                            );
+                            assert_eq!(view.selection.order, [0, 1, 2]);
+                            assert_eq!(view.selection.index(), Some(1));
+                            view.drag.as_ref().unwrap().hold.as_ref().unwrap().next_at
+                        })
+                        .unwrap();
+                    // No more mouse movements: frame-driven holding must keep
+                    // exchanging neighbours even with just three windows.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1100))
                         .await;
                     swap.update(cx, |view, w, cx| {
+                        let hold = view.drag.as_ref().unwrap().hold.as_ref().unwrap();
+                        assert!(
+                            hold.next_at >= first_repeat + HOLD_REPEAT * 2,
+                            "stationary hold must advance multiple repeat deadlines"
+                        );
+                        assert_eq!(view.selection.index(), Some(1));
                         assert!(
                             (view.cards[1].bounds.unwrap().center().x - centre.x).abs() < px(1.)
                         );
-                        snapshot("carousel-centred-right-moving");
+                        view.mouse_move(
+                            &MouseMoveEvent {
+                                pressed_button: Some(MouseButton::Left),
+                                position: centre,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert!(view.drag.as_ref().unwrap().hold.is_none());
+                        snapshot("carousel-hold-right-moving");
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    let (last_frame, order) = swap
+                        .update(cx, |view, _, _| {
+                            assert!(view.cards.iter().all(|c| c.motion.is_none()));
+                            snapshot("carousel-hold-stopped");
+                            (view.last_frame, view.selection.order.clone())
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    swap.update(cx, |view, w, cx| {
+                        assert_eq!(
+                            view.last_frame, last_frame,
+                            "centred hold must stop scheduling frames after settling"
+                        );
+                        assert_eq!(view.selection.order, order);
+                        view.mouse_move(
+                            &MouseMoveEvent {
+                                pressed_button: Some(MouseButton::Left),
+                                position: centre - point(px(step + 4.), px(0.)),
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        assert!(view.drag.as_ref().unwrap().hold.is_some());
                         let pointer = view.drag.as_ref().unwrap().pointer;
                         view.click(
                             &MouseUpEvent {
@@ -1430,30 +1540,26 @@ $bitmap.Dispose()
                             w,
                             cx,
                         );
+                        assert!(
+                            view.drag.is_none(),
+                            "releasing off centre must cancel the repeat"
+                        );
                     })
                     .unwrap();
                     cx.background_executor()
                         .timer(Duration::from_millis(900))
                         .await;
-                    let last_frame = swap
+                    let (last_frame, order) = swap
                         .update(cx, |view, _, _| {
-                            assert!(view.cards.iter().all(|c| c.motion.is_none()));
-                            assert!(
-                                (view.cards[1].bounds.unwrap().center().x - centre.x).abs()
-                                    < px(1.)
-                            );
-                            snapshot("carousel-centred-settled");
-                            view.last_frame
+                            (view.last_frame, view.selection.order.clone())
                         })
                         .unwrap();
                     cx.background_executor()
-                        .timer(Duration::from_millis(350))
+                        .timer(Duration::from_millis(400))
                         .await;
                     swap.update(cx, |view, w, _| {
-                        assert_eq!(
-                            view.last_frame, last_frame,
-                            "carousel must stop scheduling frames when settled"
-                        );
+                        assert_eq!(view.last_frame, last_frame, "released drag must stay idle");
+                        assert_eq!(view.selection.order, order);
                         view.dismiss(w);
                     })
                     .unwrap();
@@ -1618,7 +1724,7 @@ $bitmap.Dispose()
                     })
                     .unwrap();
                     cx.background_executor()
-                        .timer(Duration::from_millis(350))
+                        .timer(Duration::from_millis(650))
                         .await;
                     grid.update(cx, |view, w, cx| {
                         assert_eq!(&view.selection.order[..3], &[1, 2, 0]);
