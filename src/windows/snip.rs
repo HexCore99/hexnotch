@@ -10,6 +10,7 @@ use windows::{
     core::{PCWSTR, Result},
 };
 
+mod pin_view;
 mod toast;
 pub use toast::handle_activation;
 pub(super) use toast::{PREFIX as FOLDER_PROTOCOL, open_folder};

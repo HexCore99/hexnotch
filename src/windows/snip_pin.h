@@ -1,11 +1,19 @@
 #pragma once
 
+struct PinView {
+    float zoom{1.f}, centerX{.5f}, centerY{.5f};
+};
+
+extern "C" bool hexnotch_pin_zoom(PinView *, RECT, SIZE, POINT, float);
+extern "C" RECT hexnotch_pin_image_rect(const PinView *, RECT, SIZE);
+extern "C" void hexnotch_pin_paint(HWND, const void *, bool (*)(const void *, HDC));
+
 // Included in the capture worker's private namespace after the export helpers.
 struct PinnedImage {
     enum Action { ZoomOut, ZoomIn, Copy, Save, TogglePin, Close, Count };
     HWND window{};
     Image image;
-    float zoom{1.f};
+    PinView view;
     UINT accent{}, surface{0x29292e}, foreground{0xffffff};
     bool hovered{}, focused{}, topmost{true}, trackingNonClient{};
     int hover{-1}, pressed{-1}, keyboard{-1};
@@ -68,9 +76,17 @@ struct PinnedImage {
 
     void paint(HDC dc, RECT area) const {
         Graphics g(dc);
-        g.SetInterpolationMode(zoom == 1.f ? InterpolationModeNearestNeighbor
-                                          : InterpolationModeHighQualityBicubic);
-        g.DrawImage(image.get(), asRect(area), 0, 0, image->GetWidth(), image->GetHeight(), UnitPixel);
+        const auto source = imageSize();
+        const auto destination = hexnotch_pin_image_rect(&view, area, source);
+        if (destination.left > area.left || destination.top > area.top ||
+            destination.right < area.right || destination.bottom < area.bottom) {
+            SolidBrush background(rgb(surface));
+            g.FillRectangle(&background, asRect(area));
+        }
+        g.SetInterpolationMode(width(destination) == source.cx && height(destination) == source.cy
+                                   ? InterpolationModeNearestNeighbor
+                                   : InterpolationModeHighQualityBicubic);
+        g.DrawImage(image.get(), asRect(destination), 0, 0, source.cx, source.cy, UnitPixel);
         if (hovered) {
             const auto boxes = controls(area);
             RECT bar = boxes[0];
@@ -132,19 +148,20 @@ struct PinnedImage {
         }
     }
 
-    void setZoom(float next) {
-        const float maximum = std::min(6.f, 16000.f / float(std::max(image->GetWidth(), image->GetHeight())));
-        zoom = std::clamp(next, std::min(.08f, maximum), maximum);
-        SetWindowPos(window, nullptr, 0, 0, std::max(1, int(std::round(image->GetWidth() * zoom))),
-                     std::max(1, int(std::round(image->GetHeight() * zoom))),
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        hover = keyboard = -1;
-        InvalidateRect(window, nullptr, FALSE);
+    SIZE imageSize() const {
+        return {LONG(image->GetWidth()), LONG(image->GetHeight())};
+    }
+
+    void zoomBy(RECT area, POINT focus, float steps) {
+        if (hexnotch_pin_zoom(&view, area, imageSize(), focus, steps))
+            InvalidateRect(window, nullptr, FALSE);
     }
 
     void action(int command, bool saveAs = false) {
         if (command == ZoomOut || command == ZoomIn) {
-            setZoom(zoom * (command == ZoomOut ? 1.f / 1.15f : 1.15f));
+            const auto area = client();
+            zoomBy(area, {(area.left + area.right) / 2, (area.top + area.bottom) / 2},
+                   command == ZoomOut ? -1.f : 1.f);
         } else if (command == Copy) {
             if (copyImage(window, *image))
                 notify(L"Copied to clipboard", L"Pinned snip");
@@ -218,21 +235,21 @@ struct PinnedImage {
             info.ptMaxTrackSize = {16000, 16000};
             return 0;
         }
-        case WM_SIZE: {
-            const auto area = client();
-            if (image && width(area) > 0 && height(area) > 0)
-                zoom = std::min(float(width(area)) / image->GetWidth(), float(height(area)) / image->GetHeight());
+        case WM_SIZE:
             hover = keyboard = -1;
             InvalidateRect(window, nullptr, FALSE);
             return 0;
-        }
-        case WM_PAINT: {
-            PAINTSTRUCT ps{};
-            auto dc = BeginPaint(window, &ps);
-            paint(dc, client());
-            EndPaint(window, &ps);
+        case WM_PAINT:
+            hexnotch_pin_paint(window, this, [](const void *context, HDC dc) noexcept {
+                try {
+                    const auto &pin = *static_cast<const PinnedImage *>(context);
+                    pin.paint(dc, pin.client());
+                    return true;
+                } catch (...) {
+                    return false;
+                }
+            });
             return 0;
-        }
         case WM_NCMOUSEMOVE:
         case WM_MOUSEMOVE: {
             const bool nonClient = msg == WM_NCMOUSEMOVE;
@@ -301,9 +318,12 @@ struct PinnedImage {
             pressed = -1;
             InvalidateRect(window, nullptr, FALSE);
             return 0;
-        case WM_MOUSEWHEEL:
-            setZoom(zoom * std::pow(1.15f, GET_WHEEL_DELTA_WPARAM(wp) / 120.f));
+        case WM_MOUSEWHEEL: {
+            POINT focus{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(window, &focus);
+            zoomBy(client(), focus, GET_WHEEL_DELTA_WPARAM(wp) / float(WHEEL_DELTA));
             return 0;
+        }
         case WM_CONTEXTMENU: {
             auto menu = CreatePopupMenu();
             if (!menu)
