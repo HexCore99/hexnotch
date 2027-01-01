@@ -26,6 +26,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/windows/snip_annotations.h");
         println!("cargo:rerun-if-changed=src/windows/snip_toolbar.h");
         println!("cargo:rerun-if-changed=src/windows/snip_settings.h");
+        println!("cargo:rerun-if-changed=src/windows/snip_pin.h");
         cc::Build::new()
             .cpp(true)
             .std("c++17")

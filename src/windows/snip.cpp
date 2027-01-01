@@ -133,91 +133,7 @@ bool saveImage(HWND owner, Bitmap &image, const Preferences &prefs, std::wstring
     return false;
 }
 
-struct PinnedImage {
-    HWND window{};
-    Image image;
-    float zoom{1.f};
-    Shortcuts bindings;
-
-    ~PinnedImage() {
-        if (window)
-            DestroyWindow(window);
-    }
-
-    LRESULT message(UINT msg, WPARAM wp, LPARAM lp) {
-        switch (msg) {
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps{};
-            auto dc = BeginPaint(window, &ps);
-            RECT client{};
-            GetClientRect(window, &client);
-            {
-                Graphics g(dc);
-                g.SetInterpolationMode(zoom == 1.f ? InterpolationModeNearestNeighbor
-                                                   : InterpolationModeHighQualityBicubic);
-                g.DrawImage(image.get(), asRect(client), 0, 0, image->GetWidth(),
-                            image->GetHeight(), UnitPixel);
-            }
-            EndPaint(window, &ps);
-            return 0;
-        }
-        case WM_LBUTTONDOWN: {
-            POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            ClientToScreen(window, &p);
-            SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y));
-            return 0;
-        }
-        case WM_MOUSEWHEEL: {
-            const float maximum =
-                std::min(6.f, 16000.f / float(std::max(image->GetWidth(), image->GetHeight())));
-            zoom = std::clamp(zoom * std::pow(1.15f, GET_WHEEL_DELTA_WPARAM(wp) / 120.f),
-                              std::min(.08f, maximum), maximum);
-            SetWindowPos(window, nullptr, 0, 0, std::max(1, int(image->GetWidth() * zoom)),
-                         std::max(1, int(image->GetHeight() * zoom)),
-                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-            InvalidateRect(window, nullptr, FALSE);
-            return 0;
-        }
-        case WM_CONTEXTMENU: {
-            auto menu = CreatePopupMenu();
-            if (!menu)
-                return 0;
-            AppendMenuW(menu, MF_STRING, 1, L"&Copy image");
-            AppendMenuW(menu, MF_STRING, 2, L"&Save PNG…");
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, 3, L"C&lose pin");
-            POINT p{};
-            GetCursorPos(&p);
-            const auto chosen =
-                TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, window, nullptr);
-            DestroyMenu(menu);
-            if (chosen == 1) {
-                if (copyImage(window, *image))
-                    notify(L"Copied to clipboard", L"Pinned snip");
-                else
-                    error(window, L"Could not copy the pinned image.");
-            } else if (chosen == 2) {
-                std::wstring saved;
-                if (saveImage(window, *image, Preferences::load(), saved))
-                    notifySaved(saved);
-            }
-            if (chosen == 3)
-                DestroyWindow(window);
-            return 0;
-        }
-        case WM_SYSKEYDOWN:
-        case WM_KEYDOWN:
-            if (auto action = bindings.match(wp); action == size_t(Tool::Close) || action == Exit) {
-                DestroyWindow(window);
-                return 0;
-            }
-            break;
-        }
-        return DefWindowProcW(window, msg, wp, lp);
-    }
-};
+#include "snip_pin.h"
 
 LRESULT CALLBACK pinProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
     try {
@@ -986,9 +902,12 @@ struct Capture {
         } else {
             auto next = std::make_unique<PinnedImage>();
             next->image = std::move(image);
+            next->accent = theme.accent;
+            next->surface = theme.surface;
+            next->foreground = theme.ink;
             next->bindings = bindings;
             if (!CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW, pinClass, L"HexNotch | Pinned snip", WS_POPUP,
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW, pinClass, L"HexSnip | Pinned snip", WS_POPUP | WS_THICKFRAME,
                     desktop.screen.left + crop.left, desktop.screen.top + crop.top, width(crop),
                     height(crop), nullptr, nullptr, GetModuleHandleW(nullptr), next.get())) {
                 error(window, L"Could not pin this snip.");
