@@ -35,8 +35,15 @@ pub fn distance(i: usize, pos: f32, n: usize) -> f32 {
     if n < RING {
         return d;
     }
+    ring_distance(i, pos, n)
+}
+
+fn ring_distance(i: usize, pos: f32, n: usize) -> f32 {
+    if n == 0 {
+        return 0.;
+    }
     let n = n as f32;
-    (d + n / 2.0).rem_euclid(n) - n / 2.0
+    (i as f32 - pos + n / 2.).rem_euclid(n) - n / 2.
 }
 
 fn mix(a: f32, b: f32, t: f32) -> f32 {
@@ -125,18 +132,6 @@ impl Motion {
     }
 }
 
-/// A physical neighbour: short rows stop at their edges, rings wrap around.
-pub fn neighbour(index: usize, by: i32, n: usize) -> Option<usize> {
-    if n < 2 {
-        return None;
-    }
-    let next = index as i32 + by;
-    if n < RING && !(0..n as i32).contains(&next) {
-        return None;
-    }
-    Some(next.rem_euclid(n as i32) as usize)
-}
-
 /// Pointer travel for one exchange while the dragged preview stays centred.
 pub fn drag_step(card_width: f32) -> f32 {
     (card_width * 0.22).clamp(72., 160.)
@@ -192,6 +187,7 @@ pub struct Row {
     pub pos: f32,
     speed: f32,
     target: f32,
+    circular: bool,
 }
 
 impl Row {
@@ -202,13 +198,14 @@ impl Row {
             pos: 0.0,
             speed: 0.0,
             target: to,
+            circular: false,
         }
     }
 
     /// `by` windows further (or back).
     pub fn go(&mut self, by: i32, n: usize) {
         self.target += by as f32;
-        if n < RING {
+        if n < RING && !self.circular {
             // A short row turns around at its ends.
             let whole = self.target.rem_euclid(n.max(1) as f32);
             self.target = whole;
@@ -217,11 +214,33 @@ impl Row {
 
     /// Straight to window `i`, the short way.
     pub fn go_to(&mut self, i: usize, n: usize) {
-        self.target = if n < RING {
+        self.target = if n < RING && !self.circular {
             i as f32
         } else {
-            self.target + distance(i, self.target, n).round()
+            self.target + self.offset(i, self.target, n).round()
         };
+    }
+
+    pub fn enable_circular(&mut self) {
+        self.circular = true;
+    }
+
+    pub fn clear(&mut self) {
+        self.pos = 0.;
+        self.speed = 0.;
+        self.target = 0.;
+    }
+
+    fn offset(&self, i: usize, pos: f32, n: usize) -> f32 {
+        if self.circular {
+            ring_distance(i, pos, n)
+        } else {
+            distance(i, pos, n)
+        }
+    }
+
+    pub fn distance(&self, i: usize, n: usize) -> f32 {
+        self.offset(i, self.pos, n)
     }
 
     /// The window it goes to.
@@ -267,12 +286,23 @@ mod tests {
     const MIDDLE: (f32, f32) = (850.0, 500.0);
 
     #[test]
-    fn drag_neighbours_and_hold_dead_zone_are_stable() {
-        assert_eq!(neighbour(0, -1, 3), None);
-        assert_eq!(neighbour(2, 1, 3), None);
-        assert_eq!(neighbour(0, -1, 8), Some(7));
-        assert_eq!(neighbour(7, 1, 8), Some(0));
-        assert_eq!(neighbour(0, 1, 1), None);
+    fn short_carousels_wrap_numbers_without_moving_the_selected_preview() {
+        let mut row = Row::default();
+        row.enable_circular();
+        row.go(-1, 3);
+        row.arrive();
+        assert_eq!(row.chosen(3), 2);
+        assert_eq!(row.distance(2, 3), 0.);
+        assert_eq!(row.distance(0, 3), 1.);
+        row.clear();
+        row.go_to(2, 3);
+        row.arrive();
+        assert_eq!(row.pos, -1.);
+        assert_eq!(row.distance(2, 3), 0.);
+    }
+
+    #[test]
+    fn hold_dead_zone_is_stable() {
         assert_eq!(hold_direction(-161., 160., 0), -1);
         assert_eq!(hold_direction(-159., 160., -1), -1);
         assert_eq!(hold_direction(-100., 160., -1), 0);

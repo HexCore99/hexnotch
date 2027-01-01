@@ -5,7 +5,7 @@ use std::{
     cell::RefCell,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 use windows::Win32::{
@@ -27,27 +27,71 @@ pub enum Command {
     Number(usize),
 }
 
-/// Shared lifecycle, including mouse dismissal and search that outlives Alt.
+/// Generation-scoped lifecycle. A delayed close from a previous switch cannot
+/// release keyboard ownership belonging to a newer Alt+Tab session.
 #[derive(Clone, Default)]
-pub struct Session(Arc<(AtomicBool, AtomicBool)>);
+pub struct Session {
+    shared: Arc<AtomicU64>,
+    generation: u64,
+}
 impl Session {
+    fn matches(&self, state: u64) -> bool {
+        self.generation == 0 || state & !3 == self.generation
+    }
     pub fn active(&self) -> bool {
-        self.0.0.load(Ordering::Relaxed)
+        let state = self.shared.load(Ordering::Acquire);
+        self.matches(state) && state & 1 != 0
     }
     pub fn pinned(&self) -> bool {
-        self.0.1.load(Ordering::Relaxed)
+        let state = self.shared.load(Ordering::Acquire);
+        self.matches(state) && state & 2 != 0
     }
-    pub fn start(&self) {
-        self.0.1.store(false, Ordering::Relaxed);
-        self.0.0.store(true, Ordering::Relaxed);
+    pub fn begin(&self) -> Self {
+        let previous = self
+            .shared
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                Some((state & !3).wrapping_add(4) | 1)
+            })
+            .unwrap();
+        Self {
+            shared: self.shared.clone(),
+            generation: (previous & !3).wrapping_add(4),
+        }
+    }
+    pub fn for_overlay(&self) -> Self {
+        if self.generation == 0 {
+            self.begin()
+        } else {
+            self.clone()
+        }
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        self.generation == other.generation && Arc::ptr_eq(&self.shared, &other.shared)
     }
     pub fn pin(&self) {
-        self.0.1.store(true, Ordering::Relaxed);
+        let _ = self
+            .shared
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                self.matches(state).then_some(state | 2)
+            });
     }
     pub fn end(&self) {
-        self.0.0.store(false, Ordering::Relaxed);
+        let _ = self
+            .shared
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                self.matches(state).then_some(state & !3)
+            });
     }
 }
+
+pub struct Input {
+    pub command: Command,
+    pub session: Session,
+}
+
+// Only our menu-suppression keys bypass the hook. Remappers, accessibility
+// tools and remote keyboards must get the same Alt+Tab handling as hardware.
+const MENU_MASK: usize = 0x484E_4154;
 
 #[derive(Default)]
 struct State {
@@ -133,17 +177,17 @@ impl State {
 }
 
 thread_local! {
-    static INPUT_STATE: RefCell<Option<(State, Sender<Command>, Session)>> = const { RefCell::new(None) };
+    static INPUT_STATE: RefCell<Option<(State, Sender<Input>, Session)>> = const { RefCell::new(None) };
 }
 
 pub struct Hook {
     thread: u32,
-    receive: Receiver<Command>,
+    receive: Receiver<Input>,
     session: Session,
 }
 
 impl Hook {
-    pub fn install() -> Result<(Self, Receiver<Command>), String> {
+    pub fn install() -> Result<(Self, Receiver<Input>), String> {
         let (send, receive) = async_channel::unbounded();
         let (ready, started) = std::sync::mpsc::channel();
         let session = Session::default();
@@ -205,17 +249,13 @@ unsafe extern "system" fn on_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // WH_KEYBOARD_LL supplies this structure for the duration of the callback.
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
-        if !k.flags.contains(LLKHF_INJECTED) {
+        if k.dwExtraInfo != MENU_MASK {
             let key = VIRTUAL_KEY(k.vkCode as u16);
             let up = k.flags.contains(LLKHF_UP);
             let alt = k.flags.contains(LLKHF_ALTDOWN);
             let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0.into()) < 0 };
             let tab = key == VK_TAB && alt && !up;
-            let reserved = tab
-                && (down(VK_CONTROL)
-                    || down(VK_LWIN)
-                    || down(VK_RWIN)
-                    || super::shell_switcher(unsafe { GetForegroundWindow() }));
+            let reserved = tab && (down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN));
             let (eat, start) = INPUT_STATE.with_borrow_mut(|slot| {
                 let Some((state, tx, session)) = slot else {
                     return (false, false);
@@ -231,13 +271,18 @@ unsafe extern "system" fn on_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     command = translated_char(k).map(Command::Text);
                 }
                 match command {
-                    Some(Command::Start(_)) => session.start(),
+                    Some(Command::Start(_)) => *session = session.begin(),
                     Some(Command::Text(_) | Command::Backspace) => session.pin(),
                     Some(Command::Accept | Command::Cancel) => session.end(),
                     _ => {}
                 }
                 if let Some(command) = command
-                    && tx.try_send(command).is_err()
+                    && tx
+                        .try_send(Input {
+                            command,
+                            session: session.clone(),
+                        })
+                        .is_err()
                 {
                     return (false, false);
                 }
@@ -301,6 +346,7 @@ fn mask_menu() {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(0xe8),
                 dwFlags: flags,
+                dwExtraInfo: MENU_MASK,
                 ..Default::default()
             },
         },
@@ -314,8 +360,49 @@ fn mask_menu() {
 }
 
 #[cfg(test)]
+pub fn send_test_keys(keys: &[(u16, bool)]) -> bool {
+    let input: Vec<_> = keys
+        .iter()
+        .map(|&(key, up)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(key),
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
+                    dwExtraInfo: 0x484E_5154,
+                    ..Default::default()
+                },
+            },
+        })
+        .collect();
+    unsafe { SendInput(&input, size_of::<INPUT>() as i32) == input.len() as u32 }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_close_and_pin_cannot_change_a_newer_session() {
+        let observer = Session::default();
+        let old = observer.begin();
+        old.pin();
+        let current = observer.begin();
+        assert!(!old.active());
+        old.end();
+        old.pin();
+        assert!(current.active());
+        assert!(!current.pinned());
+        current.pin();
+        old.end();
+        assert!(current.active() && current.pinned());
+        current.end();
+        assert!(!observer.active());
+    }
 
     #[test]
     fn search_can_outlive_alt_and_enter_balances_its_key_up() {

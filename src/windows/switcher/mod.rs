@@ -1,5 +1,7 @@
 //! Win32 tasks and live, compositor-owned previews for the Alt+Tab popup.
 mod keys;
+#[cfg(test)]
+pub use keys::send_test_keys;
 pub use keys::{Command, Hook, Session};
 
 use super::{app_icons, display, screen_time, window};
@@ -26,9 +28,10 @@ fn class(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len as usize])
 }
 
-fn shell_switcher(hwnd: HWND) -> bool {
+#[cfg(test)]
+pub fn native_switcher_active() -> bool {
     matches!(
-        class(hwnd).as_str(),
+        class(unsafe { GetForegroundWindow() }).as_str(),
         "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow"
     )
 }

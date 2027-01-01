@@ -1,5 +1,5 @@
 use super::{
-    carousel::{self, Spot, card_size, distance, picture, spot},
+    carousel::{self, Spot, card_size, picture, spot},
     *,
 };
 use crate::{
@@ -122,9 +122,7 @@ impl Overlay {
             }
             hidden = guard;
         }
-        if !session.active() {
-            session.start();
-        }
+        let session = session.for_overlay();
         cx.open_window(options, |window, cx| {
             window.set_window_title("HexNotch Alt+Tab");
             if let Err(error) = switcher::configure(window, &monitor) {
@@ -463,13 +461,11 @@ impl Overlay {
             .position(|&i| i == index)
             .unwrap();
         self.animate_cards();
-        if self.options.layout == SwitcherLayout::Carousel && self.selection.visible.len() < 6 {
-            self.selection
-                .reorder(pos, (self.selection.visible.len() - 1) / 2);
-        } else {
-            self.selection.row.go_to(pos, self.selection.visible.len());
-            self.selection.row.arrive();
+        if self.options.layout == SwitcherLayout::Carousel {
+            self.selection.row.enable_circular();
         }
+        self.selection.row.go_to(pos, self.selection.visible.len());
+        self.selection.row.arrive();
         self.search_revision += 1;
         // Re-register this preview last so its compositor surface stays above
         // the cards passing behind it, including when dragging a side card.
@@ -510,7 +506,7 @@ impl Overlay {
             return;
         }
         if self.exchange_carousel(direction) {
-            self.drag.as_mut().unwrap().hold = (self.selection.visible.len() > 2).then_some(Hold {
+            self.drag.as_mut().unwrap().hold = (self.selection.visible.len() > 1).then_some(Hold {
                 direction,
                 next_at: now + HOLD_REPEAT,
             });
@@ -527,21 +523,7 @@ impl Overlay {
             return false;
         }
         self.animate_cards();
-        if n > 2 {
-            self.selection.cycle_around(index, direction)
-        } else {
-            let from = self
-                .selection
-                .visible
-                .iter()
-                .position(|&i| i == index)
-                .unwrap();
-            let Some(to) = carousel::neighbour(from, direction, n) else {
-                return false;
-            };
-            self.selection.swap_slots(from, to);
-            true
-        }
+        self.selection.cycle_around(index, direction)
     }
 
     fn tick_carousel_hold(&mut self, now: Instant) {
@@ -568,8 +550,7 @@ impl Overlay {
             return;
         };
         let n = self.selection.visible.len();
-        let screen = self.monitor.bounds.size;
-        let screen = (f32::from(screen.width), f32::from(screen.height));
+        let screen = self.grid_screen();
         let (_, capacity, _) = grid_geometry(screen, n);
         let from = self
             .selection
@@ -708,12 +689,32 @@ impl Overlay {
                     .text_size(px(11.))
                     .text_color(rgb(p.muted()))
                     .whitespace_nowrap()
-                    .child(format!(
-                        "{} / {}",
-                        self.selection.visible.len(),
-                        self.cards.len()
-                    )),
+                    .child(if self.selection.visible.is_empty() {
+                        "0 matches".to_owned()
+                    } else {
+                        format!(
+                            "{} of {}",
+                            self.selection
+                                .index()
+                                .and_then(|i| self.selection.number(i))
+                                .unwrap_or(0),
+                            self.selection.visible.len()
+                        )
+                    }),
             )
+    }
+}
+
+impl Overlay {
+    fn bottom_inset(&self) -> Pixels {
+        (self.monitor.bounds.bottom() - self.monitor.work_area.bottom()).max(px(0.))
+    }
+
+    fn grid_screen(&self) -> (f32, f32) {
+        (
+            f32::from(self.monitor.bounds.size.width),
+            f32::from(self.monitor.bounds.size.height - self.bottom_inset()),
+        )
     }
 }
 
@@ -764,7 +765,7 @@ impl Render for Overlay {
         let n = self.selection.visible.len();
         let chosen = self.selection.index();
         let grid = self.options.layout == SwitcherLayout::AllWindows;
-        let (cols, capacity, grid_size) = grid_geometry(screen, n);
+        let (cols, capacity, grid_size) = grid_geometry(self.grid_screen(), n);
         self.columns = cols;
         let page = self.selection.row.chosen(n) / capacity;
         let size = card_size(screen);
@@ -810,19 +811,14 @@ impl Render for Overlay {
             card.bounds = None;
         }
         for (pos, index) in paint_order {
-            let d = distance(pos, self.selection.row.pos, n);
+            let d = self.selection.row.distance(pos, n);
+            let emphasis = grid_focus(&self.selection.row, pos, n);
+            let focus_opacity = if grid { 0.66 + 0.34 * emphasis } else { 1. };
             let mut at = if grid {
                 if pos / capacity != page {
                     continue;
                 }
-                grid_spot(
-                    pos % capacity,
-                    cols,
-                    grid_size,
-                    screen,
-                    (1. - (pos as f32 - self.selection.row.pos).abs()).clamp(0., 1.),
-                    open,
-                )
+                grid_spot(pos % capacity, cols, grid_size, screen, emphasis, open)
             } else {
                 spot(d, size, (screen.0 / 2., screen.1 * 0.53), open)
             };
@@ -877,7 +873,11 @@ impl Render for Overlay {
                     .place(
                         bounds,
                         self.monitor.scale,
-                        if flying.is_some() { 1. } else { at.shows },
+                        if flying.is_some() {
+                            1.
+                        } else {
+                            at.shows * focus_opacity
+                        },
                     )
                     .then_some(bounds);
             }
@@ -946,45 +946,63 @@ impl Render for Overlay {
                     .opacity(open * fade)
                     .child("Reset order"),
             );
-            let hint = if self.session.pinned() {
-                "Type to filter · 1–9 jump · Enter focuses · Drag to reorder · Esc cancels"
-            } else {
-                "Release Alt to switch · Type to search · 1–9 jump · Drag to reorder"
-            };
-            root =
-                root.child(
-                    div()
-                        .absolute()
-                        .bottom(px(30.))
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(8.))
-                        .opacity(open * fade)
-                        .when(grid && n > capacity, |d| {
-                            d.child(div().text_size(px(12.)).text_color(rgb(0xffffff)).child(
-                                format!(
-                                    "Page {} of {} · Tab or scroll to continue",
-                                    page + 1,
-                                    n.div_ceil(capacity)
-                                ),
-                            ))
-                        })
-                        .child(
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(20.) + self.bottom_inset())
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(24.))
+                    .opacity(open * fade)
+                    .when(grid && n > capacity, |footer| {
+                        footer.child(
                             div()
-                                .rounded_full()
-                                .px(px(18.))
-                                .py(px(10.))
-                                .bg(rgba(self.palette.fill()))
-                                .text_color(rgb(self.palette.muted()))
-                                .text_size(px(12.))
-                                .child(hint),
-                        ),
-                );
+                                .text_size(px(11.))
+                                .text_color(rgba(0xffffffb0))
+                                .child(format!("Page {} / {}", page + 1, n.div_ceil(capacity))),
+                        )
+                    })
+                    .children([("Tab", "Next"), ("Enter", "Open"), ("Esc", "Cancel")].map(
+                        |(key, label)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .child(
+                                    div()
+                                        .h(px(22.))
+                                        .px(px(7.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(rgba(0xffffff2c))
+                                        .bg(rgba(0x15161be8))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(0xf3f3f5))
+                                        .child(key),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgba(0xffffffd0))
+                                        .child(label),
+                                )
+                        },
+                    )),
+            );
         }
         root
     }
+}
+
+// The row can accumulate several turns. Grid emphasis must follow the
+// wrapped distance, just like carousel geometry and the selected index.
+fn grid_focus(row: &Row, pos: usize, n: usize) -> f32 {
+    (1. - row.distance(pos, n).abs()).clamp(0., 1.)
 }
 
 // Bound the grid to useful preview sizes. Very large sessions page with selection.
@@ -1007,10 +1025,10 @@ fn grid_spot(
     selected: f32,
     open: f32,
 ) -> Spot {
-    let scale = 0.96 + 0.065 * selected;
+    let scale = 0.92 + 0.16 * selected;
     let x = (screen.0 - (w * cols as f32 + (cols - 1) as f32 * 24.)) / 2.
         + (pos % cols) as f32 * (w + 24.);
-    let y = 148. + (pos / cols) as f32 * (h + 24.) - 9. * selected;
+    let y = 148. + (pos / cols) as f32 * (h + 24.) - 16. * selected;
     Spot {
         rect: RectF {
             x: x + (w - w * scale) / 2.,
@@ -1070,7 +1088,7 @@ impl Card {
     ) -> Div {
         let r = at.rect;
         let k = at.scale;
-        let accent = self.accent.unwrap_or(p.accent());
+        let accent = p.accent();
         let title = div()
             .flex()
             .items_center()
@@ -1090,7 +1108,9 @@ impl Card {
                     .items_center()
                     .justify_center()
                     .text_size(px(11.))
-                    .bg(rgb(if selected { p.selected } else { p.control }))
+                    .bg(rgb(if selected { accent } else { p.control }))
+                    .text_color(rgb(if selected { p.on_accent() } else { p.ink() }))
+                    .font_weight(FontWeight::BOLD)
                     .child(number.to_string()),
             )
             .child(self.icon((22. * k).max(14.), p))
@@ -1100,7 +1120,21 @@ impl Card {
                     .min_w_0()
                     .truncate()
                     .child(self.title.clone()),
-            );
+            )
+            .when(selected, |title| {
+                title.child(
+                    div()
+                        .flex_none()
+                        .rounded_full()
+                        .px(px(7.))
+                        .py(px(2.))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(rgb(accent))
+                        .text_color(rgb(p.on_accent()))
+                        .child("Selected"),
+                )
+            });
         div()
             .absolute()
             .left(px(r.x))
@@ -1110,15 +1144,27 @@ impl Card {
             .cursor_pointer()
             .rounded(px((18. * k).max(12.)))
             .opacity(at.shows * fade)
-            .bg(rgba(p.with_surface_color(p.card, 0.95).fill()))
-            .border(px(if selected || dragged { 2. } else { 1. }))
+            .bg(rgba(
+                p.with_surface_color(p.card, 0.95)
+                    .with_surface_color(
+                        self.accent.unwrap_or(accent),
+                        if selected { 0.12 } else { 0. },
+                    )
+                    .fill(),
+            ))
+            .border(px(if selected || dragged { 3. } else { 1. }))
             .border_color(rgb(if selected || dragged {
                 accent
             } else {
                 p.border
             }))
             .shadow(vec![BoxShadow {
-                color: rgba(if selected { 0x00000070 } else { 0x00000030 }).into(),
+                color: rgba(if selected {
+                    (accent << 8) | 105
+                } else {
+                    0x00000030
+                })
+                .into(),
                 blur_radius: px(if selected { 38. } else { 18. }),
                 spread_radius: px(0.),
                 offset: point(px(0.), px(8.)),
@@ -1167,6 +1213,13 @@ mod tests {
     use std::prelude::v1::test;
 
     struct Fixture(u32);
+
+    fn fixture_input() {
+        // Direct view commands are scripted rather than physical input. Give
+        // the fixture the same last-input foreground eligibility as the hook's
+        // menu mask, without typing into the user's foreground application.
+        assert!(switcher::send_test_keys(&[(0xe8, false), (0xe8, true)]));
+    }
 
     fn snapshot(name: &str) {
         let Some(directory) = std::env::var_os("HEXNOTCH_SWITCHER_QA_DIR") else {
@@ -1255,6 +1308,37 @@ $bitmap.Dispose()
         assert_eq!(grid_slot_at(screen, n, 0, point(px(100.), px(60.))), None);
     }
 
+    #[test]
+    fn grid_focus_stays_zoomed_after_multiple_forward_and_reverse_cycles() {
+        for n in [3, 6, 12, 40] {
+            let mut row = Row::default();
+            for direction in [1, -1] {
+                for _ in 0..n * 3 {
+                    row.go(direction, n);
+                    row.arrive();
+                    let chosen = row.chosen(n);
+                    assert_eq!(grid_focus(&row, chosen, n), 1.);
+                    for pos in 0..n {
+                        if pos != chosen {
+                            assert_eq!(grid_focus(&row, pos, n), 0.);
+                        }
+                    }
+                    let selected = grid_spot(
+                        0,
+                        1,
+                        (250., 170.),
+                        (1366., 768.),
+                        grid_focus(&row, chosen, n),
+                        1.,
+                    )
+                    .rect;
+                    let normal = grid_spot(0, 1, (250., 170.), (1366., 768.), 0., 1.).rect;
+                    assert!(selected.w > normal.w && selected.y < normal.y);
+                }
+            }
+        }
+    }
+
     impl Render for Fixture {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
@@ -1265,6 +1349,125 @@ $bitmap.Dispose()
                 .justify_center()
                 .child(div().size(px(120.)).rounded_full().bg(rgba(0xffffff90)))
         }
+    }
+
+    #[test]
+    #[ignore = "injects keyboard input on the interactive desktop"]
+    fn live_keyboard() {
+        use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+            VK_A, VK_ESCAPE, VK_MENU, VK_SHIFT, VK_TAB,
+        };
+        struct ReleaseKeys;
+        impl Drop for ReleaseKeys {
+            fn drop(&mut self) {
+                let _ = switcher::send_test_keys(&[
+                    (VK_ESCAPE.0, false),
+                    (VK_ESCAPE.0, true),
+                    (VK_TAB.0, true),
+                    (VK_SHIFT.0, true),
+                    (VK_MENU.0, true),
+                ]);
+            }
+        }
+        let _release = ReleaseKeys;
+        gpui_platform::application().with_assets(crate::icons::Icons).run(|cx| {
+            let mut targets = Vec::new();
+            for title in ["Keyboard notes", "Keyboard browser", "Keyboard terminal", "Keyboard files", "Keyboard mail", "Keyboard calendar", "Keyboard editor", "Keyboard settings"] {
+                let window = cx.open_window(WindowOptions { focus: false, ..Default::default() }, |w, cx| {
+                    w.set_window_title(title);
+                    cx.new(|_| Fixture(0x26796c))
+                }).unwrap();
+                targets.push(window.update(cx, |_, w, _| Target::fixture(w)).unwrap());
+            }
+            let settings = cx.new(|_| AppearanceSettings::default());
+            observe(&settings, cx);
+            cx.spawn(async move |cx| {
+                for layout in [SwitcherLayout::AllWindows, SwitcherLayout::Carousel] {
+                    settings.update(cx, |s, cx| { s.alt_tab = true; s.switcher.layout = layout; cx.notify(); });
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    targets[0].activate();
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    assert!(switcher::send_test_keys(&[(VK_MENU.0, false), (VK_TAB.0, false), (VK_TAB.0, true)]));
+                    cx.background_executor().timer(Duration::from_millis(350)).await;
+                    let popup = cx.update(|cx| {
+                        let windows: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Overlay>()).collect();
+                        assert_eq!(windows.len(), 1, "injected Alt+Tab must open exactly one HexNotch switcher");
+                        windows[0]
+                    });
+                    assert!(!switcher::native_switcher_active());
+                    if layout == SwitcherLayout::AllWindows {
+                        let n = popup.update(cx, |view, _, _| view.selection.visible.len()).unwrap();
+                        assert!(n >= 6);
+                        for reverse in [false, true] {
+                            let mut keys = Vec::new();
+                            if reverse { keys.push((VK_SHIFT.0, false)); }
+                            for _ in 0..n * 2 { keys.extend([(VK_TAB.0, false), (VK_TAB.0, true)]); }
+                            if reverse { keys.push((VK_SHIFT.0, true)); }
+                            assert!(switcher::send_test_keys(&keys));
+                            cx.background_executor().timer(Duration::from_millis(1500)).await;
+                            popup.update(cx, |view, _, _| {
+                                assert!(!view.selection.row.is_moving());
+                                let pos = view.selection.row.chosen(n);
+                                let selected = view.selection.index().unwrap();
+                                let screen = view.monitor.bounds.size;
+                                let screen = (f32::from(screen.width), f32::from(screen.height));
+                                let (cols, capacity, size) = grid_geometry(view.grid_screen(), n);
+                                let expected = grid_spot(pos % capacity, cols, size, screen, 1., 1.).rect.bounds();
+                                let actual = view.cards[selected].bounds.unwrap();
+                                assert!((actual.size.width - expected.size.width).abs() < px(1.), "selected preview must stay zoomed after complete Tab cycles");
+                                assert!((actual.top() - expected.top()).abs() < px(1.), "selected preview must stay raised after wrapping");
+                                snapshot(if reverse { "grid-cycle-reverse" } else { "grid-cycle-forward" });
+                            }).unwrap();
+                            assert!(!switcher::native_switcher_active());
+                        }
+                    }
+                    let expected = popup.update(cx, |view, _, _| {
+                        assert_eq!(view.options.layout, layout);
+                        let number = view.selection.visible.iter().position(|&i| targets.contains(&view.selection.targets[i])).unwrap();
+                        assert!(number < 9);
+                        (number, view.selection.targets[view.selection.visible[number]])
+                    }).unwrap();
+                    assert!(switcher::send_test_keys(&[(0x31 + expected.0 as u16, false), (0x31 + expected.0 as u16, true), (VK_MENU.0, true)]));
+                    cx.background_executor().timer(Duration::from_millis(350)).await;
+                    assert!(popup.update(cx, |_, _, _| ()).is_err());
+                    assert_eq!(switcher::tasks().0.first(), Some(&expected.1));
+                    // Two very quick sessions queue their open/close messages
+                    // before the UI can finish the first one.
+                    for _ in 0..4 {
+                        assert!(switcher::send_test_keys(&[(VK_MENU.0, false), (VK_TAB.0, false), (VK_TAB.0, true), (VK_MENU.0, true)]));
+                    }
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    assert!(!switcher::native_switcher_active());
+                    assert!(switcher::send_test_keys(&[(VK_MENU.0, false), (VK_TAB.0, false), (VK_TAB.0, true)]));
+                    cx.background_executor().timer(Duration::from_millis(350)).await;
+                    let popup = cx.update(|cx| {
+                        let windows: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Overlay>()).collect();
+                        assert_eq!(windows.len(), 1, "rapid reopen must retain keyboard ownership");
+                        windows[0]
+                    });
+                    for _ in 0..5 { assert!(switcher::send_test_keys(&[(VK_TAB.0, false), (VK_TAB.0, true)])); }
+                    cx.background_executor().timer(Duration::from_millis(120)).await;
+                    assert!(!switcher::native_switcher_active());
+                    assert!(switcher::send_test_keys(&[(VK_A.0, false), (VK_A.0, true), (VK_MENU.0, true)]));
+                    cx.background_executor().timer(Duration::from_millis(120)).await;
+                    popup.update(cx, |view, _, _| {
+                        assert!(view.session.active() && view.session.pinned());
+                        assert_eq!(view.selection.query.to_lowercase(), "a");
+                    }).unwrap();
+                    assert!(switcher::send_test_keys(&[(VK_TAB.0, false), (VK_TAB.0, true)]));
+                    cx.background_executor().timer(Duration::from_millis(80)).await;
+                    assert!(!switcher::native_switcher_active());
+                    assert!(switcher::send_test_keys(&[(VK_ESCAPE.0, false), (VK_ESCAPE.0, true)]));
+                    cx.background_executor().timer(Duration::from_millis(120)).await;
+                    assert!(popup.update(cx, |_, _, _| ()).is_err());
+                    println!("Native keyboard path passed for {layout:?}: numbered focus, rapid reopen, repeated Tab, pinned search, cancel");
+                }
+                settings.update(cx, |s, cx| { s.alt_tab = false; cx.notify(); });
+                cx.update(|cx| { for handle in cx.windows() { let _ = handle.update(cx, |_, w, _| w.remove_window()); } });
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
     }
 
     #[test]
@@ -1401,7 +1604,8 @@ $bitmap.Dispose()
                                 w,
                                 cx,
                             );
-                            assert_eq!(view.selection.order, [2, 1, 0]);
+                            assert_eq!(view.selection.order, [1, 0, 2]);
+                            assert_eq!(view.selection.number(1), Some(1));
                             assert_eq!(view.selection.index(), Some(1));
                             view.mouse_move(
                                 &MouseMoveEvent {
@@ -1414,7 +1618,7 @@ $bitmap.Dispose()
                             );
                             assert_eq!(
                                 view.selection.order,
-                                [2, 1, 0],
+                                [1, 0, 2],
                                 "threshold jitter must not repeat immediately"
                             );
                             assert_eq!(
@@ -1456,7 +1660,7 @@ $bitmap.Dispose()
                     let first_repeat = swap
                         .update(cx, |view, w, cx| {
                             assert!(view.cards[0].bounds.unwrap().center().x > centre.x);
-                            assert_eq!(view.selection.order, [2, 1, 0]);
+                            assert_eq!(view.selection.order, [1, 0, 2]);
                             assert!(view.cards.iter().all(|c| c.motion.is_none()));
                             snapshot("carousel-hold-left-settled");
                             view.mouse_move(
@@ -1589,6 +1793,7 @@ $bitmap.Dispose()
                     let chosen = light
                         .update(cx, |view, w, cx| {
                             let target = view.selection.chosen().unwrap();
+                            fixture_input();
                             view.command(Command::Accept, w, cx);
                             target
                         })
@@ -1803,6 +2008,7 @@ $bitmap.Dispose()
                         assert!(view.selection.visible.is_empty());
                         view.command(Command::Backspace, w, cx);
                         assert_eq!(view.selection.visible, [4]);
+                        fixture_input();
                         view.command(Command::Number(0), w, cx);
                     })
                     .unwrap();

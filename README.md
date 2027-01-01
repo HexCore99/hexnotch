@@ -128,13 +128,13 @@ For the compact clock, choose **Ribbon**, **Glint**, or **Fan** as the ambient i
 
 ### Alt+Tab
 
-Turn on **Settings → Better Alt+Tab → Use HexNotch for Alt+Tab**. Choose **Carousel** for large previews or **All windows** for a grid. The selected window is larger and raised above its neighbours. Large grids page as you navigate.
+Turn on **Settings → Better Alt+Tab → Use HexNotch for Alt+Tab**. Choose **Carousel** for large previews or **All windows** for a grid. The selected window is larger and raised, with a strong frame and a “Selected” badge. Large grids page as you navigate.
 
 Tap Alt+Tab to return to the previous window, or hold Alt after pressing Tab to browse live previews on the active display. The notch animates into a search bar. Press Tab again to move forward, Shift+Tab to go back, or use the arrows or mouse wheel. Release Alt or click a card to switch.
 
 Start typing to filter window titles, or drag a card to rearrange the windows. Either action keeps the switcher open after releasing Alt. Press Enter to focus the selected window, or **1–9** to focus a numbered result directly. Backspace edits the search. Esc or a click outside the controls cancels. Delete or a middle click asks a window to close.
 
-In Carousel, the dragged window stays selected and centred. Drag left to move the left neighbour behind it to the right, or drag right for the reverse. Hold the drag to either side to keep cycling through the neighbouring windows; move back toward where you started or release the mouse to stop. Spring motion keeps repeated switches and reversals smooth. In All windows, cards smoothly move into their new positions as you drag; the dragged preview follows the pointer and settles into the marked slot on release.
+In Carousel, the dragged window stays selected and centred. Drag left to move the left neighbour behind it to the right, or drag right for the reverse. Hold the drag to either side to keep cycling through the neighbouring windows; move back toward where you started or release the mouse to stop. The window’s number and position counter change with its order, and number shortcuts always follow the displayed badges. Spring motion keeps repeated switches and reversals smooth. In All windows, cards smoothly move into their new positions as you drag; the dragged preview follows the pointer and settles into the marked slot on release.
 
 **Remember my order** keeps your arrangement while those windows are open in the current HexNotch session; **Reset order** returns to the current Windows stacking order. You can also enable **Focus a single match automatically**, which switches after a 650 ms pause when one search result remains.
 

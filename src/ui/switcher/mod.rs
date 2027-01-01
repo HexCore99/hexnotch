@@ -50,7 +50,7 @@ fn sync(settings: &Entity<AppearanceSettings>, cx: &mut App) {
             return;
         }
     };
-    let session = hook.session();
+    let mut session = hook.session();
     cx.default_global::<Service>().hook = Some(hook);
     let settings = settings.clone();
     cx.spawn(async move |cx| {
@@ -75,7 +75,14 @@ fn sync(settings: &Entity<AppearanceSettings>, cx: &mut App) {
                 break;
             }
             let command = match event {
-                Some(cmd) => cmd,
+                Some(event) => {
+                    if matches!(event.command, Command::Start(_)) {
+                        session = event.session;
+                    } else if !session.same(&event.session) {
+                        continue;
+                    }
+                    event.command
+                }
                 None if !session.active() => {
                     watching = false;
                     continue;
@@ -101,7 +108,6 @@ fn sync(settings: &Entity<AppearanceSettings>, cx: &mut App) {
                 if let Some(old) = popup.take() {
                     let _ = old.update(cx, |view, window, _| view.dismiss(window));
                 }
-                session.start();
                 show_at = Some(Instant::now() + SHOW_AFTER);
                 let (targets, active) = switcher::tasks();
                 let remembered = cx.update(|cx| cx.default_global::<Service>().order.clone());
@@ -220,7 +226,7 @@ impl Selection {
 
     fn refilter(&mut self, chosen: Option<usize>) {
         self.visible = filtered(&self.titles, &self.order, &self.query);
-        self.row = Row::default();
+        self.row.clear();
         if let Some(pos) = chosen.and_then(|i| self.visible.iter().position(|&v| v == i)) {
             self.row.go_to(pos, self.visible.len());
         }
@@ -264,35 +270,22 @@ impl Selection {
         // crosses behind it to the other side.
     }
 
-    fn cycle_around(&mut self, anchor: usize, direction: i32) -> bool {
-        let slots: Vec<_> = self
-            .visible
+    fn number(&self, index: usize) -> Option<usize> {
+        self.visible
             .iter()
-            .copied()
-            .filter(|&i| i != anchor)
-            .collect();
-        if slots.len() < 2 {
+            .position(|&i| i == index)
+            .map(|pos| pos + 1)
+    }
+
+    fn cycle_around(&mut self, anchor: usize, direction: i32) -> bool {
+        let n = self.visible.len();
+        if n < 2 {
             return false;
         }
-        let mut rotated = slots.clone();
-        if direction < 0 {
-            rotated.rotate_right(1);
-        } else {
-            rotated.rotate_left(1);
-        }
-        let positions: Vec<_> = slots
-            .iter()
-            .map(|i| self.order.iter().position(|v| v == i).unwrap())
-            .collect();
-        for (pos, value) in positions.into_iter().zip(rotated.iter().copied()) {
-            self.order[pos] = value;
-        }
-        let mut next = rotated.into_iter();
-        for value in &mut self.visible {
-            if *value != anchor {
-                *value = next.next().unwrap();
-            }
-        }
+        let from = self.visible.iter().position(|&i| i == anchor).unwrap();
+        let to = (from as i32 + direction).rem_euclid(n as i32) as usize;
+        self.row.enable_circular();
+        self.swap_slots(from, to);
         true
     }
 
@@ -417,27 +410,34 @@ mod tests {
     }
 
     #[test]
-    fn held_carousel_cycles_neighbours_forever_without_moving_the_anchor() {
+    fn held_carousel_changes_badges_and_keeps_the_dragged_identity_selected() {
         let mut s = selection();
         s.step(1);
         s.row.arrive();
         let before = s.order.clone();
-        for _ in 0..3 {
+        let mut numbers = Vec::new();
+        for _ in 0..4 {
             assert!(s.cycle_around(1, -1));
             assert_eq!(s.index(), Some(1));
-            assert_eq!(s.row.pos, 1.);
+            let number = s.number(1).unwrap();
+            assert_eq!(
+                s.visible[number - 1],
+                1,
+                "number shortcuts must select the displayed badge"
+            );
+            numbers.push(number);
+            assert_eq!(s.row.distance(number - 1, s.visible.len()), 0.);
         }
-        assert_eq!(s.order, before, "a full turn should restore the order");
-        s.cycle_around(1, -1);
-        assert_ne!(s.order, before);
-        s.cycle_around(1, 1);
+        assert_eq!(numbers, [1, 4, 3, 2]);
+        for _ in 0..4 {
+            s.cycle_around(1, 1);
+        }
         assert_eq!(s.order, before);
         s.query = "notes".into();
         s.refilter(None);
-        assert!(
-            !s.cycle_around(0, -1),
-            "one neighbouring result cannot be cycled"
-        );
+        assert!(s.cycle_around(0, -1));
+        assert_eq!(s.number(0), Some(2));
+        assert_eq!(s.index(), Some(0));
     }
 }
 
