@@ -15,6 +15,7 @@ mod prayer_times;
 mod scrollbar;
 mod settings;
 pub(crate) mod switcher;
+mod tooltip;
 mod updates;
 mod volume;
 

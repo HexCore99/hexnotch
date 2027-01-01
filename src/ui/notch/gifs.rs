@@ -13,7 +13,47 @@ use crate::windows::{
 use gpui::{prelude::*, *};
 use klipy::{COUNT, Item, Preview};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, time::Duration};
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+
+const HOVER_DELAY: Duration = Duration::from_millis(350);
+
+fn tile_at(
+    pointer: Point<Pixels>,
+    viewport: Bounds<Pixels>,
+    scroll: Pixels,
+    count: usize,
+) -> Option<usize> {
+    if !viewport.contains(&pointer) {
+        return None;
+    }
+    let width = (f32::from(viewport.size.width) - scrollbar::GUTTER - 10.) / 3.;
+    let x = f32::from(pointer.x - viewport.left());
+    let y = f32::from(pointer.y - viewport.top() - scroll);
+    if y < 0. || width <= 0. {
+        return None;
+    }
+    let col = (x / (width + 5.)) as usize;
+    let row = (y / 92.) as usize;
+    let index = row * 3 + col;
+    (col < 3 && index < count && x % (width + 5.) < width && y % 92. < 87.).then_some(index)
+}
+
+fn raised_rect(index: usize, viewport: Size<Pixels>, scroll: Pixels) -> Bounds<Pixels> {
+    let tile_width = (f32::from(viewport.width) - scrollbar::GUTTER - 10.) / 3.;
+    let width = (tile_width * 1.65)
+        .min(f32::from(viewport.width) - 16.)
+        .max(1.);
+    let height = 190f32.min(f32::from(viewport.height) - 16.).max(1.);
+    let x = (index % 3) as f32 * (tile_width + 5.) + tile_width / 2. - width / 2.;
+    let y = (index / 3) as f32 * 92. + f32::from(scroll) + 43.5 - height / 2. - 6.;
+    Bounds::new(
+        point(
+            px(x.clamp(8., (f32::from(viewport.width) - width - 8.).max(8.))),
+            px(y.clamp(8., (f32::from(viewport.height) - height - 8.).max(8.))),
+        ),
+        size(px(width), px(height)),
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -78,7 +118,12 @@ pub(super) struct Picker {
     tiles: Vec<Tile>,
     open: bool,
     session: u64,
-    hover_row: Option<usize>,
+    hover_index: Option<usize>,
+    raised: bool,
+    hover_preview: Option<Preview>,
+    hover_task: Option<Task<()>>,
+    grid_bounds: Rc<Cell<Bounds<Pixels>>>,
+    preview_bounds: Rc<Cell<Bounds<Pixels>>>,
     page: usize,
     more: bool,
     status: Option<&'static str>,
@@ -119,7 +164,12 @@ impl Picker {
             tiles: Vec::new(),
             open: false,
             session: 0,
-            hover_row: None,
+            hover_index: None,
+            raised: false,
+            hover_preview: None,
+            hover_task: None,
+            grid_bounds: Default::default(),
+            preview_bounds: Default::default(),
             page: 1,
             more: false,
             status: None,
@@ -144,22 +194,98 @@ impl Picker {
     }
 
     fn reset(&mut self) {
+        self.clear_hover();
         self.gesture = None;
         self.click = None;
         if self.preparing.take().is_some() {
             self.dragging = false;
         }
         self.tiles.clear();
-        self.hover_row = None;
         self.workers.clear();
         self.loading = None;
         self.scrolling = None;
         self.more = false;
         self.scroll = Default::default();
     }
+
+    fn clear_hover(&mut self) -> bool {
+        let changed = self.hover_index.take().is_some();
+        self.raised = false;
+        self.hover_task = None;
+        self.hover_preview = None;
+        self.preview_bounds.set(Bounds::default());
+        changed
+    }
 }
 
 impl Notch {
+    fn gif_hover_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.gifs.open
+            || event.pressed_button.is_some()
+            || self.gifs.dragging
+            || self.gifs.show_tips
+        {
+            return;
+        }
+        if self.gifs.raised && self.gifs.preview_bounds.get().contains(&event.position) {
+            return;
+        }
+        let index = tile_at(
+            event.position,
+            self.gifs.grid_bounds.get(),
+            self.gifs.scroll.0.borrow().base_handle.offset().y,
+            self.gifs.tiles.len(),
+        );
+        if self.gifs.hover_index == index {
+            return;
+        }
+        self.gifs.clear_hover();
+        self.gifs.hover_index = index;
+        if let Some(index) = index {
+            let session = self.gifs.session;
+            let item = self.gifs.tiles[index].item.clone();
+            self.gifs.hover_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HOVER_DELAY).await;
+                let play = this
+                    .update(cx, |n, cx| {
+                        if n.gifs.session != session
+                            || n.gifs.hover_index != Some(index)
+                            || !n.gifs.open
+                            || n.gifs.scrolling.is_some()
+                            || n.gifs.gesture.is_some()
+                        {
+                            return false;
+                        }
+                        n.gifs.raised = true;
+                        cx.notify();
+                        !cx.reduce_motion()
+                    })
+                    .unwrap_or(false);
+                if !play {
+                    return;
+                }
+                let slug = item.slug.clone();
+                let preview = cx
+                    .background_executor()
+                    .spawn(async move { item.hover_preview() })
+                    .await;
+                let _ = this.update(cx, |n, cx| {
+                    if n.gifs.session == session
+                        && n.gifs.hover_index == Some(index)
+                        && n.gifs
+                            .tiles
+                            .get(index)
+                            .is_some_and(|tile| tile.item.slug == slug)
+                    {
+                        n.gifs.hover_preview = preview.ok();
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        cx.notify();
+    }
+
     pub(super) fn close_gif_tips(&mut self, cx: &mut Context<Self>) -> bool {
         let was_open = std::mem::take(&mut self.gifs.show_tips);
         if was_open {
@@ -358,6 +484,7 @@ impl Notch {
         let item = tile.item.clone();
         let state = self.shelf.native.clone().unwrap_or_default();
         self.gifs.dragging = true;
+        self.gifs.clear_hover();
         cx.notify();
         self.gifs.preparing = Some(cx.spawn(async move |this, cx| {
             let slug = item.slug.clone();
@@ -506,7 +633,8 @@ impl Notch {
         owner: &Entity<Self>,
         i: usize,
         tile: &Tile,
-        tile_width: f32,
+        tile_size: Size<Pixels>,
+        raised: bool,
         animate: bool,
     ) -> Div {
         let theme = self.palette;
@@ -514,23 +642,39 @@ impl Notch {
         let right = item.clone();
         let slug = item.slug.clone();
         let selected = self.gifs.library.favorites.contains(&slug);
-        let hover = owner.clone();
         let star = owner.clone();
         let press = owner.clone();
         let click = owner.clone();
         let copy = owner.clone();
-        let picture = match &tile.preview {
-            Some(Ok(preview)) => {
+        let preview = tile.preview.as_ref().and_then(|p| p.as_ref().ok());
+        let preview = if raised {
+            self.gifs.hover_preview.as_ref().or(preview)
+        } else {
+            preview
+        };
+        let picture = match preview {
+            Some(preview) => {
                 let image = if animate {
                     preview.animation.as_ref().unwrap_or(&preview.poster)
                 } else {
                     &preview.poster
                 };
                 img(self.list_images.visible(Page::Gifs, image.clone()))
-                    .id(("gif-preview", i))
+                    .id((
+                        if raised {
+                            "gif-preview-raised"
+                        } else {
+                            "gif-preview"
+                        },
+                        i,
+                    ))
                     .size_full()
                     .rounded(px(9.))
-                    .object_fit(ObjectFit::Cover)
+                    .object_fit(if raised {
+                        ObjectFit::Contain
+                    } else {
+                        ObjectFit::Cover
+                    })
                     .into_any_element()
             }
             _ => div()
@@ -545,30 +689,26 @@ impl Notch {
         let credit = item.credit().map(str::to_owned);
         div()
             .relative()
-            .w(px(tile_width))
-            .h(px(87.))
+            .w(tile_size.width)
+            .h(tile_size.height)
             .rounded(px(9.))
             .overflow_hidden()
             .bg(rgb(theme.card))
             .child(
                 div()
-                    .id(("gif-select", i))
-                    .on_hover(move |inside, _, cx| {
-                        hover.update(cx, |n, cx| {
-                            let row = i / 3;
-                            if *inside {
-                                n.gifs.hover_row = Some(row);
-                            } else if n.gifs.hover_row == Some(row) {
-                                n.gifs.hover_row = None;
-                            }
-                            cx.notify();
-                        })
-                    })
+                    .id((
+                        if raised {
+                            "gif-select-raised"
+                        } else {
+                            "gif-select"
+                        },
+                        i,
+                    ))
                     .size_full()
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.83))
+                    .when(!raised, |d| d.hover(|s| s.opacity(0.83)))
                     .child(picture)
                     .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                         cx.stop_propagation();
@@ -610,7 +750,14 @@ impl Notch {
             })
             .child(
                 div()
-                    .id(("gif-favorite", i))
+                    .id((
+                        if raised {
+                            "gif-favorite-raised"
+                        } else {
+                            "gif-favorite"
+                        },
+                        i,
+                    ))
                     .absolute()
                     .top(px(4.))
                     .right(px(4.))
@@ -670,6 +817,15 @@ impl Notch {
             }),
         );
         let tile_width = (body - scrollbar::GUTTER - 10.) / 3.;
+        let grid_bounds = g.grid_bounds.clone();
+        // Capture pointer movement even when the raised player occludes the
+        // grid. A grid hover listener would dismiss its own preview on repaint.
+        let hover = cx.listener(|n, event: &MouseMoveEvent, _, cx| n.gif_hover_move(event, cx));
+        let leave = cx.listener(|n, _: &MouseExitEvent, _, cx| {
+            if n.gifs.clear_hover() {
+                cx.notify();
+            }
+        });
         let owner = cx.entity();
         let content = if let Some(msg) = g.status {
             filters::empty(theme, "gif.svg", msg).when(msg == crate::ui::klipy_key::MISSING, |d| {
@@ -688,19 +844,20 @@ impl Notch {
                 move |range, _, cx| {
                     let n = owner.read(cx);
                     let g = &n.gifs;
-                    let first = g
-                        .hover_row
-                        .filter(|r| range.contains(r))
-                        .unwrap_or(range.start);
                     range
                         .map(|row| {
-                            let animate = g.open
-                                && g.scrolling.is_none()
-                                && row == first
-                                && !cx.reduce_motion();
                             div().w_full().h(px(92.)).flex().gap(px(5.)).children(
                                 g.tiles.iter().enumerate().skip(row * 3).take(3).map(
-                                    |(i, tile)| n.gif_tile(&owner, i, tile, tile_width, animate),
+                                    |(i, tile)| {
+                                        n.gif_tile(
+                                            &owner,
+                                            i,
+                                            tile,
+                                            size(px(tile_width), px(87.)),
+                                            false,
+                                            false,
+                                        )
+                                    },
                                 ),
                             )
                         })
@@ -718,19 +875,47 @@ impl Notch {
         } else {
             g.notice
         };
-        let page_button = |label, width, enabled: bool| {
-            filters::segment(theme, label, width, false)
-                .bg(rgb(theme.control))
-                .border_1()
-                .border_color(rgb(theme.border))
-                .text_color(rgb(theme.ink()))
-                .when(!enabled, |button| button.opacity(0.45).cursor_default())
+        let icon_button = |label: &'static str, icon, enabled: bool| {
+            div()
+                .id(label)
+                .aria_label(label)
+                .tooltip(crate::ui::settings::tip(label))
+                .flex_none()
+                .size(px(30.))
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(theme.icon(icon, 15.))
+                .when(enabled, |button| {
+                    button.cursor_pointer().hover(|s| s.bg(rgb(theme.control)))
+                })
+                .when(!enabled, |button| button.opacity(0.35).cursor_default())
         };
         div()
             .id("gif-panel")
             .relative()
             .child(self.gif_hit_area(clipboard::GifArea::Panel))
-            .w(px(body))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                hover(event, window, cx);
+                            }
+                        });
+                        window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                leave(event, window, cx);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size(px(0.)),
+            )
+            .w(px(width))
             .h(px(height))
             .overflow_hidden()
             .flex()
@@ -739,6 +924,8 @@ impl Notch {
             .py(px(5.))
             .child(
                 div()
+                    .w(px(body))
+                    .mx(px(PAGE_ARROW_WIDTH))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -753,6 +940,10 @@ impl Notch {
                     )
                     .child(tabs)
                     .child(
+                        icon_button("Reload GIFs", "reload.svg", true)
+                            .on_press(cx.listener(|n, _, _, cx| n.load_gifs(cx))),
+                    )
+                    .child(
                         super::tips::button(theme, "GIF tips", 30., g.show_tips).on_press(
                             cx.listener(|notch, _, _, cx| {
                                 notch.gifs.show_tips = !notch.gifs.show_tips;
@@ -763,12 +954,125 @@ impl Notch {
             )
             .child(
                 div()
+                    .id("gif-grid-viewport")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(content)
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(body))
+                            .mx(px(PAGE_ARROW_WIDTH))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| grid_bounds.set(bounds),
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .child(content),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(PAGE_ARROW_WIDTH))
+                            .flex()
+                            .items_center()
+                            .child(
+                                icon_button("Previous GIF page", "chevron-left.svg", g.page > 1)
+                                    .w(px(PAGE_ARROW_WIDTH))
+                                    .when(g.page > 1, |button| {
+                                        button.on_press(cx.listener(|n, _, _, cx| {
+                                            n.gifs.page = n.gifs.page.saturating_sub(1).max(1);
+                                            n.load_gifs(cx);
+                                        }))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(PAGE_ARROW_WIDTH))
+                            .flex()
+                            .items_center()
+                            .child(
+                                icon_button("Next GIF page", "chevron-right.svg", g.more)
+                                    .w(px(PAGE_ARROW_WIDTH))
+                                    .when(g.more, |button| {
+                                        button.on_press(cx.listener(|n, _, _, cx| {
+                                            n.gifs.page += 1;
+                                            n.load_gifs(cx);
+                                        }))
+                                    }),
+                            ),
+                    )
+                    .when(g.raised, |grid| {
+                        let Some((index, tile)) =
+                            g.hover_index.and_then(|i| g.tiles.get(i).map(|t| (i, t)))
+                        else {
+                            return grid;
+                        };
+                        let rect = raised_rect(
+                            index,
+                            g.grid_bounds.get().size,
+                            g.scroll.0.borrow().base_handle.offset().y,
+                        );
+                        let bounds = g.preview_bounds.clone();
+                        let top = f32::from(rect.top());
+                        let preview = div()
+                            .id(("gif-raised", index))
+                            .absolute()
+                            .left(px(PAGE_ARROW_WIDTH) + rect.left())
+                            .top(rect.top())
+                            .w(rect.size.width)
+                            .h(rect.size.height)
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(rgb(theme.border))
+                            .shadow_lg()
+                            .occlude()
+                            .child(self.gif_tile(
+                                &cx.entity(),
+                                index,
+                                tile,
+                                rect.size,
+                                true,
+                                !cx.reduce_motion(),
+                            ))
+                            .child(
+                                canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            );
+                        grid.child(if cx.reduce_motion() {
+                            preview.into_any_element()
+                        } else {
+                            preview
+                                .with_animation(
+                                    ("gif-lift", index),
+                                    Animation::new(Duration::from_millis(140))
+                                        .with_easing(|t| 1. - (1. - t).powi(3)),
+                                    move |d, t| {
+                                        d.top(px(top + 6. * (1. - t))).opacity(0.5 + t * 0.5)
+                                    },
+                                )
+                                .into_any_element()
+                        })
+                    })
                     .on_scroll(cx.listener(|n, _, _, cx| {
+                        n.gifs.clear_hover();
                         n.gifs.scrolling = Some(cx.spawn(async |this, cx| {
                             cx.background_executor()
                                 .timer(Duration::from_millis(180))
@@ -781,58 +1085,92 @@ impl Notch {
                         cx.notify();
                     })),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_size(px(11.))
-                    .text_color(rgb(theme.muted()))
-                    .child(div().flex_1().truncate().children(notice))
-                    .when(g.page > 1, |d| {
-                        d.child(page_button("Back", 46., true).on_press(cx.listener(
-                            |n, _, _, cx| {
-                                n.gifs.page = n.gifs.page.saturating_sub(1).max(1);
-                                n.load_gifs(cx);
-                            },
-                        )))
-                    })
-                    .child(
-                        page_button("Reload", 58., true)
-                            .on_press(cx.listener(|n, _, _, cx| n.load_gifs(cx))),
-                    )
-                    .child(page_button("Next", 48., g.more).when(g.more, |button| {
-                        button.on_press(cx.listener(|n, _, _, cx| {
-                            n.gifs.page += 1;
-                            n.load_gifs(cx);
-                        }))
-                    })),
-            )
+            .when_some(notice, |panel, notice| {
+                panel.child(
+                    div()
+                        .absolute()
+                        .bottom(px(5.))
+                        .left(px(PAGE_ARROW_WIDTH))
+                        .right(px(PAGE_ARROW_WIDTH))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .bg(rgb(theme.control))
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.ink()))
+                        .truncate()
+                        .child(notice),
+                )
+            })
             .when(g.show_tips, |panel| {
-                panel.child(super::tips::popover(
-                    theme,
-                    "GIF tips",
-                    &[
-                        ("Left-click", "Copy and try to paste"),
-                        ("Right-click", "Copy the GIF link"),
-                        ("Drag", "Attach the GIF to another app"),
-                        ("Star", "Add or remove a favorite"),
-                    ],
-                    5.,
-                    30.,
-                    height,
-                    cx.listener(|notch, _, _, cx| {
-                        notch.close_gif_tips(cx);
-                    }),
-                ))
+                panel.child(
+                    super::tips::popover(
+                        theme,
+                        "GIF tips",
+                        &[
+                            ("Left-click", "Copy and try to paste"),
+                            ("Right-click", "Copy the GIF link"),
+                            ("Hover", "Play an uncropped preview"),
+                            ("Drag", "Attach the GIF to another app"),
+                            ("Star", "Add or remove a favorite"),
+                        ],
+                        5.,
+                        30.,
+                        height,
+                        cx.listener(|notch, _, _, cx| {
+                            notch.close_gif_tips(cx);
+                        }),
+                    )
+                    .right(px(PAGE_ARROW_WIDTH)),
+                )
             })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Library;
+    use super::{Library, raised_rect, tile_at};
+    use gpui::{Bounds, point, px, size};
+    #[test]
+    fn hover_hit_testing_excludes_gaps_scrollbar_and_offscreen_tiles() {
+        let viewport = Bounds::new(point(px(200.), px(40.)), size(px(480.), px(300.)));
+        assert_eq!(
+            tile_at(point(px(210.), px(50.)), viewport, px(0.), 12),
+            Some(0)
+        );
+        assert_eq!(
+            tile_at(point(px(210.), px(50.)), viewport, px(-92.), 12),
+            Some(3)
+        );
+        assert_eq!(
+            tile_at(point(px(357.), px(50.)), viewport, px(0.), 12),
+            None
+        );
+        assert_eq!(
+            tile_at(point(px(210.), px(129.)), viewport, px(0.), 12),
+            None
+        );
+        assert_eq!(
+            tile_at(point(px(678.), px(50.)), viewport, px(0.), 12),
+            None
+        );
+        assert_eq!(
+            tile_at(point(px(210.), px(50.)), viewport, px(-368.), 12),
+            None
+        );
+    }
+    #[test]
+    fn raised_previews_fit_inside_the_grid_at_every_edge_and_scroll_position() {
+        let viewport = size(px(480.), px(295.));
+        for scroll in [px(0.), px(-80.), px(-200.)] {
+            for index in 0..12 {
+                let rect = raised_rect(index, viewport, scroll);
+                assert!(rect.left() >= px(8.) && rect.right() <= viewport.width - px(8.));
+                assert!(rect.top() >= px(8.) && rect.bottom() <= viewport.height - px(8.));
+                assert!(rect.size.width > px(153.) && rect.size.height > px(87.));
+            }
+        }
+    }
     #[test]
     fn recent_is_unique_and_bounded() {
         let mut library = Library::default();

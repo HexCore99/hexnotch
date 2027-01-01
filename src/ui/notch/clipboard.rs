@@ -527,13 +527,13 @@ struct History {
 struct Filter {
     query: String,
     category: Category,
-    order: Vec<usize>,
+    order: Vec<(usize, bool)>,
     indices: Arc<[usize]>,
 }
 
 impl History {
-    // Entry contents are immutable; re-copy, deletion and trimming can change
-    // the order without changing the number of entries.
+    // Re-copy, deletion, trimming and pinning can change the displayed order
+    // without changing the number of entries.
     fn filtered(&self, category: Category, query: &str) -> Arc<[usize]> {
         let query = query.trim();
         let mut cached = self.filter.borrow_mut();
@@ -544,21 +544,23 @@ impl History {
                 .order
                 .iter()
                 .copied()
-                .eq(self.entries.iter().map(|e| e.id))
+                .eq(self.entries.iter().map(|e| (e.id, e.pinned)))
         {
             return filter.indices.clone();
         }
         let lower = query.to_lowercase();
-        let indices: Arc<[usize]> = self
+        let mut indices: Vec<usize> = self
             .entries
             .iter()
             .enumerate()
             .filter_map(|(i, entry)| entry.data.matches(category, &lower).then_some(i))
             .collect();
+        indices.sort_by_key(|&i| !self.entries[i].pinned);
+        let indices: Arc<[usize]> = indices.into();
         *cached = Some(Filter {
             category,
             query: query.to_owned(),
-            order: self.entries.iter().map(|e| e.id).collect(),
+            order: self.entries.iter().map(|e| (e.id, e.pinned)).collect(),
             indices: indices.clone(),
         });
         indices
@@ -2213,6 +2215,31 @@ mod tests {
         history.insert(text("first"), 3, super::MAX_BYTES);
         assert_eq!(&*history.filtered(Category::All, "FIRST"), &[0]);
         assert!(history.filtered(Category::Links, "FIRST").is_empty());
+    }
+
+    #[test]
+    fn pinned_clips_stay_above_recents_across_filtering_and_recopies() {
+        let mut history = History::default();
+        let text = |value: &str| Prepared::new(Payload::Text(value.into())).unwrap();
+        for value in ["clip first", "clip second", "https://example.com/clip"] {
+            history.insert(text(value), 10, super::MAX_BYTES);
+        }
+        assert_eq!(&*history.filtered(Category::All, ""), &[0, 1, 2]);
+        // Warm the cache before pinning so pin changes must invalidate it.
+        history.entries[2].pinned = true;
+        assert_eq!(&*history.filtered(Category::All, ""), &[2, 0, 1]);
+        history.entries[1].pinned = true;
+        assert_eq!(&*history.filtered(Category::All, ""), &[1, 2, 0]);
+        assert_eq!(&*history.filtered(Category::Text, "clip"), &[1, 2]);
+        assert_eq!(&*history.filtered(Category::Links, "clip"), &[0]);
+        assert_eq!(&*history.filtered(Category::All, "first"), &[2]);
+
+        history.insert(text("clip newest"), 10, super::MAX_BYTES);
+        assert_eq!(&*history.filtered(Category::All, ""), &[2, 3, 0, 1]);
+        history.insert(text("https://example.com/clip"), 10, super::MAX_BYTES);
+        assert_eq!(&*history.filtered(Category::All, ""), &[2, 3, 0, 1]);
+        history.entries[2].pinned = false;
+        assert_eq!(&*history.filtered(Category::All, ""), &[3, 0, 1, 2]);
     }
 
     #[test]

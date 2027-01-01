@@ -2319,7 +2319,7 @@ impl Notch {
             .map_or(0.0, |placement| placement.shift(surface_width))
     }
 
-    fn visible_bounds(&self, surface: Size<Pixels>) -> Bounds<Pixels> {
+    pub(in crate::ui) fn visible_bounds(&self, surface: Size<Pixels>) -> Bounds<Pixels> {
         if let Some(flight) = &self.flyout {
             let span = self.edge.dimensions(surface).width;
             return flight.client_bounds(self.edge, surface, self.shift(span));

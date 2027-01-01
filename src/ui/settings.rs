@@ -506,17 +506,21 @@ fn action(label: &'static str, enabled: bool) -> Stateful<Div> {
 
 struct Tip(SharedString);
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(px(260.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded_md()
-            .shadow_md()
-            .bg(rgb(0x414147))
-            .text_size(px(12.))
-            .text_color(rgb(0xffffff))
-            .child(self.0.clone())
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::tooltip::bounded(
+            div()
+                .max_w(px(260.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded_md()
+                .shadow_md()
+                .bg(rgb(0x414147))
+                .text_size(px(12.))
+                .text_color(rgb(0xffffff))
+                .child(self.0.clone()),
+            window,
+            cx,
+        )
     }
 }
 

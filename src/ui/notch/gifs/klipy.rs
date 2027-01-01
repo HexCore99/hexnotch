@@ -97,6 +97,14 @@ impl Item {
     pub fn preview(&self) -> Response<Preview> {
         decode(get(self.url(true)?, 3 * 1024 * 1024)?)
     }
+
+    pub fn hover_preview(&self) -> Response<Preview> {
+        decode_with_budget(
+            get(self.url(true)?, 3 * 1024 * 1024)?,
+            64 * 1024 * 1024,
+            true,
+        )
+    }
 }
 
 fn get(url: &str, limit: u64) -> Response<Vec<u8>> {
@@ -155,14 +163,25 @@ pub(super) struct Preview {
     pub animation: Option<Arc<RenderImage>>,
 }
 fn decode(bytes: Vec<u8>) -> Response<Preview> {
+    decode_with_budget(bytes, 4 * 1024 * 1024, false)
+}
+
+fn decode_with_budget(bytes: Vec<u8>, budget: u32, complete: bool) -> Response<Preview> {
     let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|_| "Invalid preview")?;
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > 640 || h > 640 {
         return Err("Preview too large");
     }
-    let limit = (4 * 1024 * 1024 / (w * h * 4)).min(120);
+    let limit = budget / (w * h * 4);
+    let limit = if complete { limit } else { limit.min(120) };
     let mut frames = Vec::new();
-    for frame in decoder.into_frames().take(limit as usize) {
+    for frame in decoder.into_frames() {
+        if frames.len() >= limit as usize {
+            if complete {
+                return Err("Preview too large");
+            }
+            break;
+        }
         let mut frame = frame.map_err(|_| "Invalid frame")?;
         for pixel in frame.buffer_mut().pixels_mut() {
             pixel.0.swap(0, 2);
@@ -179,6 +198,39 @@ fn decode(bytes: Vec<u8>) -> Response<Preview> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hover_decodes_the_whole_animation_and_rejects_excessive_memory() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for _ in 0..150 {
+                encoder
+                    .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                        2,
+                        2,
+                        image::Rgba([20, 80, 130, 255]),
+                    )))
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            decode(bytes.clone())
+                .unwrap()
+                .animation
+                .unwrap()
+                .frame_count(),
+            120
+        );
+        assert_eq!(
+            decode_with_budget(bytes.clone(), 64 * 1024 * 1024, true)
+                .unwrap()
+                .animation
+                .unwrap()
+                .frame_count(),
+            150
+        );
+        assert!(decode_with_budget(bytes, 16, true).is_err());
+    }
     #[test]
     fn selects_original_and_small_preview() {
         let json=br#"{"data":{"data":[{"slug":"cat","file":{"hd":{"gif":{"url":"https://static.klipy.com/full.gif?a=b"}},"xs":{"gif":{"url":"https://static.klipy.com/tiny.gif"}}}}],"has_next":true}}"#;
