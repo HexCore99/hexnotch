@@ -3167,6 +3167,14 @@ impl Notch {
                 .update(cx, |input, cx| input.focus_field(window, cx));
         }
 
+        if self.mode == Mode::Expanded(Some(Page::Clipboard))
+            && self.calendar.is_none()
+            && visible_page == Some(Page::Clipboard)
+            && page_body_visible
+        {
+            self.sync_clipboard_focus(window, cx);
+        }
+
         let radius = px((layout.closed_corners as f32 * (1. - expansion)
             + layout.open_corners as f32 * expansion)
             .min(self.height.min(self.width) / 2.));

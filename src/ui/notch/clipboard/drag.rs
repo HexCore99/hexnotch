@@ -74,13 +74,14 @@ impl Notch {
         let as_file = event.modifiers.control;
         let label = match payload.as_ref() {
             Payload::Text(_) if as_file => format!("{}  ·  UTF-8 .txt", entry.data.category.kind()),
+            Payload::Text(_) if entry.data.masked_code => entry.data.title.to_string(),
             Payload::Text(text) => format!(
                 "{}  ·  {}",
                 entry.data.category.kind(),
                 text.trim_start().chars().take(64).collect::<String>()
             ),
             Payload::Files(paths) => file_title(paths),
-            Payload::Gif(_) => entry.data.title.to_string(),
+            Payload::Gif(_) => entry.data.subtitle().to_string(),
             _ => entry
                 .data
                 .image_dimensions

@@ -298,6 +298,10 @@ impl TextInput {
         self.focus.focus(window, cx);
     }
 
+    pub(in crate::ui) fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     pub(in crate::ui) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.reset_caret();
         self.marked = None;
